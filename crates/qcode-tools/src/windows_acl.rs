@@ -64,7 +64,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     OPEN_EXISTING,
 };
 use windows_sys::Win32::System::Console::{
-    GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+    GetConsoleCP, GetConsoleWindow, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
@@ -1099,8 +1100,15 @@ impl TokenBuilder {
 ///
 /// 用来决定要不要为受限子进程规避控制台窗口：`qcd` 以 `DETACHED_PROCESS` 启动
 /// （没有控制台），而终端里跑的 `qc` 有。
+///
+/// 不能用 `GetConsoleWindow()` 单独判定：`helper_command` 给 helper 加了
+/// `CREATE_NO_WINDOW`，那会**分配**一个没有窗口的隐藏控制台——`GetConsoleWindow`
+/// 返回空，但控制台确实存在、也能被子进程继承。此时走 `DETACHED_PROCESS` 会让
+/// `pwsh` 这类必须挂在控制台上的程序彻底哑掉（不执行 `-Command`、退出码恒为 0、
+/// 无任何输出）。`GetConsoleCP()` 回答的是「有没有挂控制台」而不是「有没有窗口」，
+/// 正好补上这个洞：只有两者都空才是真的没有控制台。
 fn parent_has_console() -> bool {
-    unsafe { !GetConsoleWindow().is_null() }
+    unsafe { !GetConsoleWindow().is_null() || GetConsoleCP() != 0 }
 }
 
 /// `CreateProcessAsUserW` 的 flags：**只在没有控制台时才规避窗口**。

@@ -671,8 +671,8 @@ async fn drain(mut task: tokio::task::JoinHandle<()>) {
 /// the same way one that finishes does. The newline rule is the original one —
 /// `run_shell`'s output for a foreground command is unchanged by ADR-0106.
 fn combine(stdout: &[u8], stderr: &[u8]) -> String {
-    let stdout = String::from_utf8_lossy(stdout);
-    let stderr = String::from_utf8_lossy(stderr);
+    let stdout = decode_output(stdout);
+    let stderr = decode_output(stderr);
     let mut combined = String::new();
     combined.push_str(&stdout);
     if !stderr.is_empty() {
@@ -682,6 +682,51 @@ fn combine(stdout: &[u8], stderr: &[u8]) -> String {
         combined.push_str(&stderr);
     }
     combined
+}
+
+/// Decode a command's output bytes into text, without touching the command line.
+///
+/// The encoding of a shell's redirected output is whatever the machine says it
+/// is: pwsh and cmd on a Chinese Windows emit the ANSI code page (GBK) unless
+/// told otherwise, while Unix shells and UTF-8 systems emit UTF-8. Pinning the
+/// encoding by prepending `[Console]::OutputEncoding=...` to every command
+/// works but pollutes the command the user sees; decoding here is implicit and
+/// per-machine. UTF-8 is tried strictly first — a GBK stream is virtually never
+/// valid UTF-8 — and falls back to GBK, then strips ANSI CSI colour escapes that
+/// a pwsh on a (hidden) console would otherwise paint into the transcript.
+pub(crate) fn decode_output(bytes: &[u8]) -> String {
+    let text = match std::str::from_utf8(bytes) {
+        Ok(text) => text.to_owned(),
+        Err(_) => encoding_rs::GBK.decode(bytes).0.into_owned(),
+    };
+    strip_ansi(&text)
+}
+
+/// Remove ANSI CSI escape sequences (`ESC[...m` colour, and any other `ESC[`
+/// sequence): the transcript does not render them, so they can only show up as
+/// literal garbage to the model.
+fn strip_ansi(text: &str) -> String {
+    let bytes = text.as_bytes();
+    let mut out = String::with_capacity(text.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == 0x1b && bytes.get(index + 1) == Some(&b'[') {
+            // CSI: parameter bytes until the final byte (0x40..=0x7E).
+            index += 2;
+            while index < bytes.len() && !(0x40..=0x7e).contains(&bytes[index]) {
+                index += 1;
+            }
+            index += 1;
+        } else {
+            let character = text[index..]
+                .chars()
+                .next()
+                .expect("index is always on a char boundary");
+            out.push(character);
+            index += character.len_utf8();
+        }
+    }
+    out
 }
 
 #[cfg(unix)]
@@ -814,6 +859,37 @@ mod tests {
             RunShell::unsandboxed().approval(&ctx, &args),
             ApprovalClass::Shell
         );
+    }
+
+    #[test]
+    fn gbk_bytes_decode_as_gbk_not_lossy_utf8() {
+        // "中文测试" in GBK. Valid GBK, invalid UTF-8: the decoder must pick
+        // GBK instead of replacing bytes with U+FFFD.
+        let gbk: &[u8] = &[0xd6, 0xd0, 0xce, 0xc4, 0xb2, 0xe2, 0xca, 0xd4];
+        assert_eq!(decode_output(gbk), "中文测试");
+    }
+
+    #[test]
+    fn utf8_bytes_pass_through_unchanged() {
+        assert_eq!(decode_output("hello 世界".as_bytes()), "hello 世界");
+    }
+
+    #[test]
+    fn ansi_csi_escapes_are_stripped() {
+        assert_eq!(decode_output(b"\x1b[31;1mred\x1b[0m"), "red");
+        assert_eq!(decode_output(b"\x1b[1;32mgreen"), "green");
+        // A lone ESC that is not a CSI sequence stays.
+        assert_eq!(decode_output(b"a\x1bb"), "a\x1bb");
+    }
+
+    #[test]
+    fn ansi_escapes_inside_gbk_text_are_stripped_too() {
+        // Java's `-version` on a Chinese console: red CSI around GBK text.
+        let gbk: &[u8] = &[
+            0x1b, b'[', b'3', b'1', b';', b'1', b'm', 0xd6, 0xd0, 0xce, 0xc4, 0x1b, b'[', b'0',
+            b'm',
+        ];
+        assert_eq!(decode_output(gbk), "中文");
     }
 
     #[test]

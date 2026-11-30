@@ -21,6 +21,9 @@ regex.workspace = true
 similar.workspace = true
 reqwest.workspace = true
 tracing.workspace = true
+# GBK fallback for decoding command output on Chinese Windows (already in the
+# lock file through reqwest; pure Rust, no new download).
+encoding_rs = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

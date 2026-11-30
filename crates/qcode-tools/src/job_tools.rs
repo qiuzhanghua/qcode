@@ -204,12 +204,12 @@ impl Tool for JobRead {
         if read.is_empty() {
             text.push_str(&format!("{}\n", qcode_i18n::tr("tool.jobs.no_output")));
         } else {
-            text.push_str(&String::from_utf8_lossy(&read.out));
+            text.push_str(&crate::shell::decode_output(&read.out));
             if !read.err.is_empty() {
                 if !text.ends_with('\n') {
                     text.push('\n');
                 }
-                text.push_str(&String::from_utf8_lossy(&read.err));
+                text.push_str(&crate::shell::decode_output(&read.err));
                 if !text.ends_with('\n') {
                     text.push('\n');
                 }
