@@ -449,6 +449,7 @@ impl SetupView {
                                     credentials: lines(row, "credentials", cx),
                                     sandbox: row.selects.get("sandbox").cloned(),
                                 },
+                                skills: row.selects.get("skills").cloned(),
                             },
                             previous,
                         );
@@ -865,6 +866,13 @@ impl SetupView {
     /// Read the form's current value for `path`, the same way `build_config`
     /// would (bools → `self.bools`, selects → `self.selects`, else the input).
     fn field_value(&self, path: &[&str], cx: &Context<Self>) -> Option<String> {
+        // `skills.disabled` has no widget: the 技能 list's switches own it and
+        // write `self.config` directly (ADR-0110 §5). Without this branch
+        // `build_scalar` returns `None`, treats the widget as gone and silently
+        // skips the write.
+        if path == ["skills", "disabled"] {
+            return Some(self.config.skills.disabled.join("\n"));
+        }
         let key = path.join(".");
         if let Some(value) = self.bools.get(&key) {
             return Some(value.to_string());
@@ -892,6 +900,9 @@ const OPTIONAL_PATHS: &[&[&str]] = &[
     &["search", "base_url"],
     &["search", "api_key_command"],
     &["update", "base_url"],
+    // Every skill switched back on: remove the key rather than write
+    // `disabled = []`, so the file does not accumulate empty tables.
+    &["skills", "disabled"],
 ];
 
 /// Read one provider row's model catalog from the form. Rows without an id
@@ -964,6 +975,9 @@ pub(crate) struct McpRowCells {
     pub enabled: bool,
     pub timeout_secs: u64,
     pub grant: GrantCells,
+    /// `inherit` / `on` / `off` for the per-server `skills` switch
+    /// (ADR-0108 §1). Absent means the row predates the column.
+    pub skills: Option<String>,
 }
 
 /// Turn one `[mcp.servers]` row into a config entry.
@@ -990,6 +1004,7 @@ pub(crate) fn mcp_server_from_cells(
         enabled,
         timeout_secs,
         grant,
+        skills,
     } = cells;
     if name.trim().is_empty() {
         return None;
@@ -1023,6 +1038,20 @@ pub(crate) fn mcp_server_from_cells(
             .collect(),
         credentials: credential_presets(&grant.credentials).0,
         sandbox: parse_sandbox_mode(grant.sandbox.as_deref()),
+        // The column is the only source now: `inherit` clears the override
+        // instead of resurrecting the old value (ADR-0108 §1). A picker value
+        // the loader has never heard of keeps whatever the file had, so a
+        // hand-edited `skills = true` survives a visit to the settings screen.
+        skills: match skills.as_deref() {
+            Some("on") | Some("true") => Some(true),
+            Some("off") | Some("false") => Some(false),
+            // `inherit` clears the override; it must not resurrect the old
+            // value, or the picker's first option would be a no-op.
+            Some("inherit") | Some("") => None,
+            // No cell at all means a row that predates the column: keep what
+            // the file had. An unknown label is the same case.
+            None | Some(_) => previous.and_then(|old| old.skills),
+        },
     })
 }
 

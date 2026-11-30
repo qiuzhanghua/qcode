@@ -493,6 +493,14 @@ impl ConfigEdit {
 
         self.set_bool(&["skills", "enabled"], config.skills.enabled)?;
         self.set_path_array(&["skills", "roots"], &config.skills.roots)?;
+        // ADR-0108 §1: written only when it differs from the default, so a save
+        // by a user who never turned this on does not grow a key they did not
+        // write — the same rule as `[mcp] sandbox` just below (ADR-0065 §8).
+        if config.skills.mcp {
+            self.set_bool(&["skills", "mcp"], true)?;
+        } else {
+            self.remove(&["skills", "mcp"]);
+        }
 
         self.set_bool(&["search", "enabled"], config.search.enabled)?;
         self.set_str(&["search", "backend"], config.search.backend.name())?;
@@ -719,6 +727,12 @@ impl ConfigEdit {
             if let Some(mode) = server.sandbox {
                 table.insert("sandbox", Item::Value(Value::from(mode.label())));
             }
+            // ADR-0108 §1. `Some(false)` is meaningful (an explicit opt-out
+            // under a crate-wide `true`), so this writes whenever it is set and
+            // stays silent when it is not.
+            if let Some(skills) = server.skills {
+                table.insert("skills", Item::Value(Value::from(skills)));
+            }
             servers.push(table);
         }
         // The crate-wide MCP sandbox default. Written only when it differs from
@@ -875,6 +889,7 @@ fn set_scalar_value(edit: &mut ConfigEdit, keys: &[&str], value: &str) -> Result
         | ["sandbox", "extra_read"]
         | ["network", "allow"]
         | ["skills", "roots"]
+        | ["skills", "disabled"]
         | ["search", "api_key_command"] => {
             let values = value
                 .lines()
@@ -1435,6 +1450,57 @@ roots = ["~/skills"]
         assert!(!loaded.mcp.servers[0].enabled);
     }
 
+    /// ADR-0108 §1: the two switches survive a save, and the defaults do not
+    /// grow keys nobody wrote.
+    ///
+    /// Two failure modes this pins down. `apply_config` replaces the whole
+    /// `[[mcp.servers]]` array, so a field left out of the writer is dropped on
+    /// the next save — a hand-written `skills = true` would silently turn
+    /// itself off the first time anyone edited an unrelated field. And the
+    /// crate-wide `[skills] mcp` must stay absent while it is `false`, or every
+    /// save would add a key to a config file that never had it.
+    #[test]
+    fn skills_over_mcp_survives_a_save_and_stays_out_of_the_file_by_default() {
+        use qcode_mcp::McpServerConfig;
+
+        // Untouched: no `mcp` key appears anywhere.
+        let dir = temp();
+        let path = dir.path().join("config.toml");
+        let mut edit = ConfigEdit::open(&path).expect("open");
+        edit.apply_config(&crate::config::Config::default())
+            .expect("apply");
+        edit.save().expect("save");
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert!(
+            !text.contains("mcp = "),
+            "default must not be written: {text}"
+        );
+        let loaded = crate::config::load(&path).expect("valid");
+        assert!(!loaded.skills.mcp);
+
+        // Both switches set, both survive.
+        let mut config = crate::config::Config::default();
+        config.skills.mcp = true;
+        config.mcp.servers.push(McpServerConfig {
+            name: "github".to_string(),
+            command: Some("gh-mcp".to_string()),
+            skills: Some(false),
+            ..Default::default()
+        });
+        let dir = temp();
+        let path = dir.path().join("config.toml");
+        let mut edit = ConfigEdit::open(&path).expect("open");
+        edit.apply_config(&config).expect("apply");
+        edit.save().expect("save");
+        let loaded = crate::config::load(&path).expect("valid");
+        assert!(loaded.skills.mcp);
+        assert_eq!(
+            loaded.mcp.servers[0].skills,
+            Some(false),
+            "an explicit per-server opt-out must survive the round trip"
+        );
+    }
+
     #[test]
     fn set_scalar_round_trips_and_removes() {
         let dir = temp();
@@ -1470,6 +1536,25 @@ roots = ["~/skills"]
         );
         let text = std::fs::read_to_string(&path).expect("read");
         assert!(text.contains("# keep me"), "{text}");
+
+        // ADR-0110 §5: the 技能 switches write one name per line, and a name
+        // may carry `origin:` — the array branch must not mangle it.
+        set_scalar(
+            &path,
+            &["skills", "disabled"],
+            Some("pdf\nmcp:github:playwright-cli"),
+        )
+        .expect("disabled");
+        let loaded = crate::config::load(&path).expect("valid");
+        assert_eq!(
+            loaded.skills.disabled,
+            ["pdf".to_string(), "mcp:github:playwright-cli".to_string()]
+        );
+        // Empty means "nothing is disabled": the key goes away rather than
+        // leaving an empty array behind.
+        set_scalar(&path, &["skills", "disabled"], None).expect("remove disabled");
+        let loaded = crate::config::load(&path).expect("valid");
+        assert!(loaded.skills.disabled.is_empty());
 
         set_scalar(&path, &["default_provider"], None).expect("remove");
         let loaded = crate::config::load(&path).expect("valid");

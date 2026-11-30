@@ -449,6 +449,27 @@ pub struct SkillsConfig {
     /// the workspace.
     #[serde(default)]
     pub roots: Vec<PathBuf>,
+    /// Whether MCP servers may contribute skills to the index (ADR-0108 §1).
+    ///
+    /// Off by default, and that default is load-bearing twice over: a server's
+    /// skill text would otherwise reach the system prompt without the user ever
+    /// consenting to it, and with this `false` the index is byte-for-byte what
+    /// it was before the feature existed. A server overrides it with
+    /// `[[mcp.servers]].skills = true`.
+    #[serde(default)]
+    pub mcp: bool,
+    /// Skills turned off in the settings list (ADR-0110 §4).
+    ///
+    /// A bare name disables every origin that answers to it; `origin:name`
+    /// disables one (`mcp:github:pdf`). Recording the *off* set rather than an
+    /// `enabled` allow-list is what keeps a newly installed skill live without
+    /// anyone visiting this screen.
+    ///
+    /// Read by the index as a view filter, not applied during discovery: a
+    /// served skill's TTL refresh re-lists the server and would resurrect
+    /// anything removed at discovery time (ADR-0110 §3).
+    #[serde(default)]
+    pub disabled: Vec<String>,
 }
 
 impl Default for SkillsConfig {
@@ -456,6 +477,8 @@ impl Default for SkillsConfig {
         Self {
             enabled: true,
             roots: Vec::new(),
+            mcp: false,
+            disabled: Vec::new(),
         }
     }
 }

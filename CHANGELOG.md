@@ -1,5 +1,165 @@
 # Changelog
 
+## 0.22.1 — 2026-11-28
+
+`job_read` 的长轮询上限从 2 分钟放开到 **2 小时**，任务寿命随之加倍到 4 小时。修的是
+一个具体的使用痛点：等 CI 跑完（25 分钟量级）和等一次完整构建，模型只能每 2 分钟回来
+问一次，中间全是空转的回合。**没有破坏性变更**：两个数字都是内部预算，配置格式、
+事件 schema、`CONFIG_VERSION` 全不动。
+
+### 为什么是 patch 而不是 minor
+
+只调整两个既有常量与它们的关系，没有新增工具、没有新增配置项、没有新的用户可见入口。
+
+### `wait_secs` 上限：120 秒 → 7200 秒
+
+`MAX_WAIT` 是 `job_read` 单次最多阻塞多久。原来的 120 秒对「读一个构建的进度」够用
+（构建一直在打印），但对「等这个构建结束」不够——那种情况下模型每 2 分钟被叫醒一次，
+每次只能说「还在跑」，一次 25 分钟的 CI 要花掉十几个回合。
+
+长轮询本身不受影响：有新输出就立刻返回，所以变长的是**空转的上限**，不是常见路径的
+延迟。`ToolContext::cancel`（Stop 按钮）仍然只打断等待，不杀任务。
+
+### 任务寿命：120 分钟 → 240 分钟
+
+这两条现在有必须维持的关系：**等待必须在任务死之前有机会超时**。如果两者相等（都设成
+2 小时），长轮询唯一能产出的状态「还没输出、还活着、再问一次」就不可达——每次都只能
+等到 `Expired`，那正是本次要修的东西。
+
+所以代码里改成 `MAX_LIFETIME = MAX_WAIT * 2`，不再各写一个字面量；并加了一条测试
+（`a_wait_can_time_out_while_the_job_is_still_running`）守住这个严格不等式，防止将来
+有人把某个字面量改回去。
+
+代价如实记：`job_read` 在**完全没有输出**的任务上会以 20ms 的间隔醒来，2 小时约 36 万次。
+每次只是一个锁、一次空判断和一次睡眠——摊到整个等待是几十毫秒的 CPU，且只发生在任务
+一声不吭的情况下。真有输出就立刻返回。若将来这变成真问题，解法是长等待时放大轮询间隔，
+不是换成 `Notify`。
+
+### 验证
+
+`fmt` / `clippy --workspace --all-targets -D warnings` / workspace 全量测试 / 双语
+golden / `cargo deny` / Windows 交叉 type-check 全绿；`qc --version` 与
+`qcd --version` 都自报 0.22.1。`crates/qcode-tools/tests/jobs.rs` 11 项通过（含新增的
+不变量）。
+
+## 0.22.0 — 2026-11-28
+
+技能的可见与可控版：设置页的「技能」页现在列出**实际发现了哪些技能**，每行一个开关，
+关掉它模型就不知道有这个技能——这让「我装了 45 个技能，哪些进了 prompt」从读日志变成
+看一眼。点开一行可以读正文、复制原文。**没有破坏性变更**：`CONFIG_VERSION` 仍是 2，
+新配置项 `[skills] disabled` 默认空（等于 0.21.0 的行为），事件 schema 不动，旧配置
+逐字节照读。
+
+### 为什么是 minor 而不是 patch
+
+- 新增用户可见能力：设置页技能列表、逐个启停、内容面板、`qc skills list` 的禁用计数
+- 新增配置项：`[skills] disabled`（默认空，不改既有语义）
+- 没有改配置格式、没有删字段、没有改事件 schema
+
+与 0.21.0 同日发布是这个功能原本就排在 0.21.0 的 skills 线里：0.21.0 让 MCP 服务器
+**能贡献**技能，这一版让用户**能管住**收到的技能。分开发是为了让「MCP skills」那一版
+可回退——它引入了新的 prompt 输入通道，而这一版只增加可见性与过滤。
+
+### 设置页的技能列表（ADR-0110）
+
+- **列表**：Skills 页三个开关（启用、额外根目录、MCP 供技能）下面一张卡片，列出每个技能
+  的名字、来源徽章（`user` / `global` / `config` / `project` / `mcp:<server>`）、附件数、
+  描述与路径；超过 8 行自己滚，不挤压上面的表单
+- **逐个启停**：开关写 `[skills] disabled`，同时推给运行中的索引，下一回合的 system
+  prompt 就没它了；正在跑的回合不受影响
+- **禁用是索引的读时视图，不是发现阶段的删除**：MCP 服务器的 `ttlMs` 刷新会重新列一遍
+  服务端技能，若在发现时删掉，一次刷新就把它们塞回来。这条是本 ADR 的核心决定
+- **禁用键**：名字唯一时写裸名（`pdf`），重名时写 `来源:名字`
+  （`mcp:github:playwright-cli`）。用**末个**冒号分隔——技能名按规格不许含冒号，而来源
+  可以（`mcp:github`），所以分隔符不会歧义
+- **内容面板**：正文按 Markdown 渲染、可滚，复制拿的是 `SKILL.md` **原文**（不是压平成
+  纯文本——技能的价值就在结构）；Esc 关面板而不是关窗口
+- **服务端技能没有正文**：SEP-2640 不允许提前取文件，所以面板显示描述 + 一行说明「正文由
+  `mcp:<server>` 在用到时提供」，而不是假装能读
+- **发现报告**：被跳过的目录（缺 `SKILL.md`、名字与目录不符、超限、symlink）现在会列在
+  卡片底部并带原因，回答「我放了个技能进去，怎么没出现」
+- **脏禁用项**：配置里匹配不到任何技能的名字（拼错、服务器改名、目录被删）会提示并给
+  「清理」，而不是静默忽略
+
+### 一致性
+
+- `qc skills list` 少列被关掉的技能，并多打一行「另有 N 个已在设置里关掉」
+- 项目级 `.qcode/config.toml` **不能**设置 `[skills] disabled`，整体忽略并 WARN——
+  与 `[skills] mcp` 同一条理由：可见性是用户自己的决定，仓库不能替他做，也不能替他撤回
+- `[skills] disabled` 进了已知键表，拼错（`disabledd`）会像其他键一样被报出来
+
+### 验证
+
+`fmt --all --check`、`clippy --workspace --all-targets`、workspace 全量测试
+（144 个 target）、双语 golden、`cargo deny`、Windows 交叉 type-check 全绿；
+`qc --version` 与 `qcd --version` 都自报 0.22.0。
+
+本版新增 15 条测试，覆盖禁用键解析、读时过滤、TTL 刷新不复活、重名只禁一个来源、弹窗
+三种正文状态、开关写什么、哪些算脏禁用项、`set_scalar` 的数组往返。其中两条**先红后
+绿**：`stale_disabled` 第一版用裸名比较，导致 `mcp:github:report` 因为本地有个 `report`
+而显得有效，服务器删掉技能后那条禁用项永远清不掉。
+
+`render_skill_list` 的布局、Esc 与复制按钮本身**没有自动化测试**——`gpui-kit` /
+`gpui-base` 的 `test-support` 都拉可选的 `gpui-fast` 引擎，其 `proptest ^1.12` 不在
+本机镜像源里，headless 窗口装不上。理由与补救写在 ADR-0110 的「测试」段。
+
+## 0.21.0 — 2026-11-28
+
+Skills over MCP 落地版：声明了 SEP-2640 Skills 扩展的 MCP 服务器，可以把它的 skill 并进
+system prompt 索引；正文按需取，且必须与清单逐项吻合。同一版里有**会话日志的自愈**
+（磁盘满曾让一个 214 轮的会话彻底打不开）与一条把安全模型写死的 ADR（边界由能力负责，
+不加逐次审批闸门）。**没有破坏性变更**：`CONFIG_VERSION` 仍是 2，新配置项全部默认关，
+schema v13 是加性字段，旧日志照常读。
+
+### 为什么是 minor 而不是 patch
+
+- 新增用户可见能力：MCP 服务器贡献 skill 索引（默认关）、按 TTL 刷新索引、按 URI 加载、
+  工具行的来源徽章、设置页的 `skills` 开关与 `qc skills list` 的提示
+- 行为修复：会话日志写坏一行不再锁死整个会话
+- 没有改配置格式，没有删任何既有字段
+
+### Skills over MCP（ADR-0108，P0 与大部分 P1）
+
+- **配置双闸门**：`[skills] mcp`（默认 `false`）与 `[[mcp.servers]] skills`
+  （`Option<bool>`，缺省继承）；项目级配置不能把它打开
+- **索引**：`skills/list` 并入 prompt，来源标成 `mcp:<server>`；同名不遮蔽，改成报歧义
+  并列出候选来源；默认配置下 prompt 一个字节都不变（不发 `skills/list`）
+- **正文**：`skills/get`（或清单条目）→ `resources/read` → size + SHA-256 + frontmatter
+  逐字段比对；未列在清单里的文件**不发请求**；512 个 resource / 16 MiB 在索引时就拒
+- **按 URI 加载**：`skill(uri=…, source=…)`——清单允许是部分的，服务器也可以在
+  `instructions` 里直接点名 URI，这条是规格要求的入口
+- **热更新**：SEP-2640 **没有** `list_changed` 通知（规格草案与 rmcp 3.9.0 都没有），
+  所以按 `ttlMs` 重列；`SkillIndex` + revision 让下一回合看到新 skill，失败保留旧条目
+- **来源徽章**：schema v13 给工具结果加 `metadata.source`，TUI 与 GUI 的工具行显示
+- `resources: "dynamic"` 的 skill 不索引（没有摘要，加载必然失败）
+- `qc doctor --probe` 报告「声明了 skills / 列了 N 个 skill」
+
+### 会话日志自愈
+
+磁盘满时 `serde_json::to_writer` 会在 append 的文件里留下半行，重试把两个事件粘成一条
+解析不了的行；旧 loader 只丢「末尾半行」，于是该会话每一轮都失败（现场：第 38325 行，
+报 `the 'year' component could not be parsed`）。现在写入先序列化到内存再一次写完、
+失败回滚文件长度；读取跳过坏行与重复行并 WARN，seq 断档一并容忍。
+
+### 安全模型定稿（ADR-0109）
+
+执行面的边界由四层配置负责：MCP server 沙箱（默认 `confine`）与每服务器的
+`read_paths` / `writable_paths` / `credentials`、宿主 `[sandbox]`、网络 `[network] allow`、
+以及 skill 的来源/摘要/frontmatter 绑定。**不加逐次审批闸门**——那会让无人值守的回合不可用。
+`qc doctor` 在无沙箱时的提示改成如实的一句话（`run_shell` 能做你本人能做的一切）。
+不声称 SEP-2640 host 合规：两条 MUST 依赖「按 skill 的显式批准」，与本项目的模型相反。
+
+### OAuth2 设置页收口
+
+密钥来源只留密钥本身（移除 env / command 两种间接来源）、回调地址只留端口（完整地址由
+端口推导）、默认 PKCE。既有配置文件仍可读，配置格式不变。
+
+### 验证
+
+`fmt --all --check`、`clippy --workspace --all-targets -D warnings`、workspace 全量测试
+（144 个 target）、双语 golden 88 项、`cargo deny`、Windows 交叉 type-check 全绿；
+`qc --version` 与 `qcd --version` 自报 0.21.0。
+
 ## 0.20.0 — 2026-11-26
 
 OAuth2 版：provider 多了一种认证形状——可配置的统一认证（授权码 / PKCE 两种登录模式），

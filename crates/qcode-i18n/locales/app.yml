@@ -1458,6 +1458,13 @@ gui:
         help:
           en: "One path per line; ~/ is expanded"
           zh-CN: "每行一个路径；`~/` 会展开"
+      skills.mcp:
+        label:
+          en: "Let MCP servers contribute skills"
+          zh-CN: "允许 MCP 服务器提供技能"
+        help:
+          en: "Off by default. Only servers that declare the extension are asked, and each one still refuses unless its own `skills` is on — a server's text then reaches the system prompt, so this is consent, not a setting"
+          zh-CN: "默认关闭。只会询问声明了该扩展的服务器，而且每个服务器还需要自身 `skills` 打开——服务器的文字会进入 system prompt，所以这是一种授权，不只是开关"
       update.enabled:
         label:
           en: "Enable version checks"
@@ -1652,6 +1659,9 @@ gui:
           sandbox:
             en: "Sandbox"
             zh-CN: "沙箱"
+          skills:
+            en: "Skills"
+            zh-CN: "技能"
     # 搜索页的「已启用但缺必填项」提示（设置页警示 / 向导拦截）。与内核注册
     # web_search 时的判定一致，文案点名还差哪个必填项。
     search:
@@ -1902,6 +1912,56 @@ gui:
         en: "The form still has problems; nothing was written: %{0}"
         zh-CN: 表单有问题，改动没有写入：%{0}
 
+  # 技能列表（ADR-0110）：直接在设置页看清有哪些技能、谁给的、逐个启停。
+  skills:
+    header:
+      en: "Discovered skills (%{0})"
+      zh-CN: "已发现的技能（%{0}）"
+    workspace:
+      en: "project roots: %{0}"
+      zh-CN: "项目根按 %{0} 解析"
+    refresh:
+      en: "Refresh"
+      zh-CN: "刷新"
+    files:
+      en: "%{0} files"
+      zh-CN: "%{0} 个附件"
+    # 发现被 `[skills] enabled = false` 整段关掉时的唯一一行。
+    disabled_source:
+      en: "Skill discovery is off ([skills] enabled = false). Turn it on above to list skills."
+      zh-CN: "技能发现已关闭（`[skills] enabled = false`）。打开上面的开关才会列出技能。"
+    empty:
+      en: "No skill found. The roots checked this time:"
+      zh-CN: "没有发现任何技能。这次检查过的根："
+    # 目录存在但不是合法技能（缺 SKILL.md、名字与目录不符、超限、symlink）。
+    skipped:
+      en: "%{0} directories were skipped:"
+      zh-CN: "%{0} 个目录被跳过："
+    # 配置里关掉的名字在发现结果里找不到（拼错、服务器改名、目录被删）。
+    stale:
+      en: "%{0} disabled entries match no skill"
+      zh-CN: "%{0} 条禁用项没有对应的技能"
+    clear_stale:
+      en: "Clean up"
+      zh-CN: "清理"
+    dialog:
+      copy:
+        en: "Copy"
+        zh-CN: "复制"
+      copied:
+        en: "Copied"
+        zh-CN: "已复制"
+      close:
+        en: "Close"
+        zh-CN: "关闭"
+      empty_body:
+        en: "This SKILL.md has no body."
+        zh-CN: "这个 SKILL.md 没有正文。"
+      # 服务端技能只有清单，没有正文：SEP-2640 不允许提前取文件。
+      served:
+        en: "The body is fetched by %{0} when it is used; this window does not ask for it."
+        zh-CN: "正文由 %{0} 在用到时提供，本窗口不取。"
+
 # GUI（P1）。key 按 `gui.<区域>.<元素>.<角色>` 分层。
   daemon:
     # 悬停提示：说清「点下去会发生什么」与图标为什么是那个亮度。
@@ -2068,6 +2128,57 @@ tool:
       read:
         en: "%{0}: cannot read: %{1}"
         zh-CN: "%{0}：读不了：%{1}"
+      ambiguous:
+        en: "'%{0}' is served by more than one origin (%{1}); pass `source` to pick one"
+        zh-CN: "「%{0}」有多个来源（%{1}）；请用 `source` 指定一个"
+      too_many_files:
+        en: "%{0} files; a served skill may list at most %{1}"
+        zh-CN: "%{0} 个文件；服务器提供的技能最多 %{1} 个"
+      too_many_bytes:
+        en: "%{0} bytes; a served skill may total at most %{1}"
+        zh-CN: "%{0} 字节；服务器提供的技能总量最多 %{1}"
+      size_mismatch:
+        en: "%{0}: expected %{1} bytes, got %{2}"
+        zh-CN: "%{0}：应为 %{1} 字节，实际 %{2} 字节"
+      digest_mismatch:
+        en: "%{0}: content does not match the digest the server listed"
+        zh-CN: "%{0}：内容与服务器列出的摘要不符"
+      frontmatter_mismatch:
+        en: "the served skill's `%{0}` is %{1}, but the file says %{2}"
+        zh-CN: "服务器描述的 `%{0}` 是 %{1}，但文件里写的是 %{2}"
+      frontmatter_extra:
+        en: "the file has a `%{0}` field the listing does not, so the skill you reviewed is not the one being loaded"
+        zh-CN: "文件里有清单没有的 `%{0}`，说明你审核过的技能和要加载的不是同一个"
+      frontmatter_unparseable:
+        en: "the served SKILL.md frontmatter is not valid YAML: %{0}"
+        zh-CN: "服务器给的 SKILL.md frontmatter 不是合法 YAML：%{0}"
+      frontmatter_not_mapping:
+        en: "the served SKILL.md frontmatter is not a mapping"
+        zh-CN: "服务器给的 SKILL.md frontmatter 不是键值映射"
+      unlisted_file:
+        en: "that file is not in the skill's manifest; the server's listing changed"
+        zh-CN: "该文件不在技能的清单里；服务器给出的清单变了"
+      dynamic:
+        en: "the server publishes no digests for this skill, so its content cannot be verified"
+        zh-CN: "服务器没给这个技能的摘要，内容无法校验"
+      no_reader:
+        en: "skill '%{0}' is served over MCP but nothing can fetch it in this session"
+        zh-CN: "技能「%{0}」由 MCP 提供，但本次会话里没有可用的读取通道"
+      remote_read_failed:
+        en: "reading %{0} from %{1} failed: %{2}"
+        zh-CN: "从 %{1} 读 %{0} 失败：%{2}"
+      one_of:
+        en: "give either `name` (from the index) or `uri`, not both and not neither"
+        zh-CN: "`name`（索引里的名字）与 `uri` 二选一：两个都给、或者都不给都不行"
+      uri_needs_source:
+        en: "loading by `uri` also needs `source` — the origin the index shows, for example `mcp:github`"
+        zh-CN: "按 `uri` 加载还要给 `source`：索引里显示的那个来源，例如 `mcp:github`"
+      no_reader_uri:
+        en: "this session cannot fetch served skills, so `%{0}` cannot be loaded"
+        zh-CN: "本次会话取不到服务端 skill，`%{0}` 加载不了"
+      get_failed:
+        en: "skills/get failed: %{0}"
+        zh-CN: "skills/get 失败：%{0}"
       symlink:
         en: "%{0}: a skill directory must not be a symlink"
         zh-CN: "%{0}：技能目录不能是符号链接"
@@ -3194,12 +3305,19 @@ cli:
     disabled:
       en: "skills are disabled ([skills] enabled = false)"
       zh-CN: "技能已关闭（`[skills] enabled = false`）"
+    mcp_hint:
+      en: "%{0} MCP server(s) are configured to provide skills; they are not listed here (this command does not connect). See `qc doctor`."
+      zh-CN: "另有 %{0} 个 MCP 服务器配置为提供 skills；这条命令不联网，所以不列——用 `qc doctor` 查看。"
     none_found:
       en: "no skills discovered; checked:"
       zh-CN: "没有发现技能；检查过这些位置："
     count:
       en: "%{0} skill(s)"
       zh-CN: "%{0} 个技能"
+    # 设置页里逐个关掉的技能（ADR-0110）。它们不列在上面，只报个数。
+    disabled_count:
+      en: "%{0} more disabled in Settings"
+      zh-CN: "另有 %{0} 个已在设置里关掉"
     skill_line:
       en: "%{0}  [%{1}]  files=%{2}"
       zh-CN: "%{0}  [%{1}]  文件 %{2} 个"
@@ -3489,9 +3607,11 @@ cli:
       net_proxy_only:
         en: "proxy-only via sandbox-exec; the proxy port is assigned at startup"
         zh-CN: "经 sandbox-exec 只走代理；代理端口在启动时分配"
+      # ADR-0109：边界不是审批（那会挡住无人值守）。没有沙箱时宿主侧就真的没有
+      # 边界，这一行必须把这句说清楚，而不是给一个「审批在管」的错觉。
       sandbox_none_boundary:
-        en: "none; approval and workspace path checks are the boundary"
-        zh-CN: "无；边界就是审批和路径检查"
+        en: "none; run_shell can do what you can — `[network] allow` and each MCP server's grants are the only edges left"
+        zh-CN: "无沙箱：`run_shell` 能做你本人能做的一切；边界只剩 `[network] allow` 与 MCP 服务器的授权"
       # 「沙箱里 sudo / doas 为什么不行」。两句都**不报错**：一行是设计如此，
       # 一行是没有沙箱，两者都不是配置错误，所以 doctor 用 `[ok]` 而不是 `[warn]`。
       # 报错文案要原样写出 doas 那句，因为那才是用户 grep 到的那一行。
@@ -3508,8 +3628,17 @@ cli:
         en: "cannot start the egress proxy, remote servers will be skipped: %{0}"
         zh-CN: "起不了出网代理，远程服务器会被跳过：%{0}"
       mcp_probe_ok:
-        en: "protocol %{0} · declares tools=%{1} resources=%{2} prompts=%{3} · registered %{4}%{5}"
-        zh-CN: "协议 %{0} · 声明 tools=%{1} resources=%{2} prompts=%{3} · 已注册 %{4}%{5}"
+        en: "protocol %{0} · declares tools=%{1} resources=%{2} prompts=%{3} · registered %{4}%{5}%{6}"
+        zh-CN: "协议 %{0} · 声明 tools=%{1} resources=%{2} prompts=%{3} · 已注册 %{4}%{5}%{6}"
+      mcp_probe_skills:
+        en: " · declares skills (directory read: %{0})"
+        zh-CN: " · 声明 skills（目录读取：%{0}）"
+      mcp_probe_skills_count:
+        en: " · %{0} skill(s) listed"
+        zh-CN: " · 列了 %{0} 个 skill"
+      mcp_probe_skills_not_indexed:
+        en: " · skills are not indexed; set skills = true for this server (ADR-0108)"
+        zh-CN: " · skills 未进索引；需要为这个服务器设 skills = true（ADR-0108）"
       mcp_probe_instructions:
         en: " · instructions %{0} bytes"
         zh-CN: " · instructions %{0} 字节"
