@@ -705,15 +705,16 @@ impl Shell {
             self.ui.question_ticker = true;
             self.tick_question(cx);
         }
-        // 无选项的自由文本提问需要输入框；周期题（`schedule_rule`）走结构化
-        // 选择器，不需要输入框。实体按「面板 call_id + 题目序号」懒创建，面板
-        // 换题或关闭时丢弃重建（输入框跟着题目走，不串题）。
+        // 自由文本提问需要输入框：无选项的题，或点了「其他」要自己输入的题；
+        // 周期题（`schedule_rule`）走结构化选择器，不需要输入框。实体按
+        // 「面板 call_id + 题目序号」懒创建，面板换题或关闭时丢弃重建（输入框
+        // 跟着题目走，不串题）。
         let input_need = self.ui.question.as_ref().map(|panel| {
             let question = panel.current();
             (
                 panel.view.call_id.clone(),
                 panel.index,
-                question.options.is_empty() && !question.schedule_rule,
+                (question.options.is_empty() || panel.is_other()) && !question.schedule_rule,
             )
         });
         if let Some((call_id, index, true)) = &input_need
@@ -748,7 +749,7 @@ impl Shell {
             });
         } else if self.ui.question.as_ref().is_none_or(|panel| {
             let question = panel.current();
-            !(question.options.is_empty() && !question.schedule_rule)
+            !((question.options.is_empty() || panel.is_other()) && !question.schedule_rule)
         }) {
             self.ui.question_input = None;
         }
@@ -1402,6 +1403,37 @@ impl Shell {
                                                     }))
                                             },
                                         ))
+                                        // 每个带选项的题都多一个「其他」：用户可以不
+                                        // 选 LLM 给的选项，自己输入回答（单选时输入
+                                        // 覆盖选项，多选时作为补充）。
+                                        .children(
+                                            (!question.options.is_empty()
+                                                && !question.schedule_rule)
+                                            .then(|| {
+                                                let other = panel.is_other();
+                                                let marker = if other {
+                                                    if question.multi_select {
+                                                        "☑ "
+                                                    } else {
+                                                        "● "
+                                                    }
+                                                } else if question.multi_select {
+                                                    "☐ "
+                                                } else {
+                                                    "○ "
+                                                };
+                                                Button::new("question-option-other")
+                                                    .label(format!(
+                                                        "{marker}{}",
+                                                        qcode_i18n::tr(
+                                                            "gui.main.question.other"
+                                                        )
+                                                    ))
+                                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                                        this.question_toggle_other(cx);
+                                                    }))
+                                            }),
+                                        )
                                         .children(self.ui.question_input.as_ref().map(|state| {
                                             div()
                                                 .w_full()

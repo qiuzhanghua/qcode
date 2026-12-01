@@ -349,6 +349,10 @@ gui:
       pick_dir:
         en: Choose directory
         zh-CN: 选择目录
+      # 每个带选项的提问都额外提供「其他」：不选 LLM 给的选项，自己输入回答。
+      other:
+        en: Other
+        zh-CN: 其他
       back:
         en: Previous
         zh-CN: 上一题
@@ -488,6 +492,20 @@ gui:
       schedule:
         en: Scheduled
         zh-CN: 定时
+    # 顶部自绘工具栏（render/mod.rs `render_title_bar`）。
+    toolbar:
+      search:
+        en: Search
+        zh-CN: 搜索
+      apps:
+        en: Apps
+        zh-CN: 应用
+      edit:
+        en: Edit
+        zh-CN: 编辑
+      view:
+        en: View
+        zh-CN: 查看
     # 定时任务段。
     schedule:
       filter:
@@ -4798,10 +4816,17 @@ tui:
     no_options:
       en: (no options; type your answer)
       zh-CN: （无选项，直接输入回答）
+    # 「其他」选项：每个带选项的提问都提供，按 o 进入自由输入。
+    other:
+      en: Other — type your own answer
+      zh-CN: 其他 — 自由输入你的回答
+    other_prompt:
+      en: (type; Enter confirms)
+      zh-CN: （输入中，Enter 确认）
     # 按键提示。键名与编号区间原样，只翻说明。
     controls:
-      en: "[1-9] pick an option · comma separates several · [s] skip · [Enter] next / submit · [Esc] cancel"
-      zh-CN: "[1-9] 选择选项 · 逗号分隔多选 · [s] 跳过 · [Enter] 下一题/提交 · [Esc] 取消"
+      en: "[1-9] pick an option · comma separates several · [o] other (type freely) · [s] skip · [Enter] next / submit · [Esc] cancel"
+      zh-CN: "[1-9] 选择选项 · 逗号分隔多选 · [o] 其他（自由输入）· [s] 跳过 · [Enter] 下一题/提交 · [Esc] 取消"
   attachment:
     # 终端里图片只能显示占位文字：说清这一点，用户才不会以为渲染坏了。
     file:

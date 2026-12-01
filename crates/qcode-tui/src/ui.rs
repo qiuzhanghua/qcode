@@ -757,6 +757,34 @@ fn render_question(frame: &mut Frame, prompt: &QuestionPrompt) {
                 ]));
             }
         }
+        // 每个带选项的题都多一个「其他」（按 `o` 进入）：自由输入自己的回答，
+        // 单选时覆盖选项，多选时作为补充。
+        if !question.options.is_empty() {
+            let other_active = prompt.others.get(index - 1).copied().unwrap_or(false);
+            lines.push(Line::from(vec![
+                Span::styled(
+                    "o ",
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD),
+                ),
+                Span::raw(qcode_i18n::tr("tui.ask.other").to_string()),
+            ]));
+            if other_active {
+                let buffer = prompt.customs.get(index - 1).cloned().unwrap_or_default();
+                lines.push(Line::from(vec![
+                    Span::styled("  → ", label),
+                    Span::styled(
+                        if buffer.is_empty() {
+                            qcode_i18n::tr("tui.ask.other_prompt").to_string()
+                        } else {
+                            buffer
+                        },
+                        Style::default().fg(Color::Cyan),
+                    ),
+                ]));
+            }
+        }
         if index < prompt.questions.len() {
             lines.push(Line::from(""));
         }

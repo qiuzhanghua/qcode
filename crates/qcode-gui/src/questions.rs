@@ -146,6 +146,9 @@ pub struct QuestionPanel {
     pub selected: Vec<Vec<usize>>,
     /// Free-text custom answers per question.
     pub customs: Vec<String>,
+    /// 「其他」自由输入模式：用户不选（或不全选）LLM 提供的选项，而是自己
+    /// 输入回答。单选时与选项互斥（输入即覆盖选择），多选时作为补充。
+    pub others: Vec<bool>,
     /// 「周期」题的选择器状态（`schedule_rule` 标记的那一题）。
     pub rule: Option<RulePickerState>,
     /// The timed window elapsed: answers go through the steering path.
@@ -170,6 +173,7 @@ impl QuestionPanel {
             index: 0,
             selected: vec![Vec::new(); count],
             customs: vec![String::new(); count],
+            others: vec![false; count],
             rule: None,
             continued: false,
             submitting: false,
@@ -196,7 +200,28 @@ impl QuestionPanel {
         } else {
             slot.clear();
             slot.push(option);
+            // 单选选中真实选项即离开「其他」模式，并清掉已输入的自由文本。
+            self.others[self.index] = false;
+            self.customs[self.index].clear();
         }
+    }
+
+    /// Toggle the current question's 「其他」 free-text mode. In a single-select
+    /// question it replaces the picked option (custom overrides selection); in a
+    /// multi-select one it supplements the picked options.
+    pub fn toggle_other(&mut self) {
+        let slot = &mut self.others[self.index];
+        *slot = !*slot;
+        if !*slot {
+            self.customs[self.index].clear();
+        } else if !self.current().multi_select {
+            self.selected[self.index].clear();
+        }
+    }
+
+    /// Whether the current question is in the 「其他」 free-text mode.
+    pub fn is_other(&self) -> bool {
+        self.others[self.index]
     }
 
     pub fn is_selected(&self, option: usize) -> bool {
@@ -204,6 +229,13 @@ impl QuestionPanel {
     }
 
     pub fn set_custom(&mut self, text: String) {
+        if !text.is_empty() {
+            // 输入自由回答即进入「其他」模式：单选时覆盖掉已选选项。
+            if !self.current().multi_select {
+                self.selected[self.index].clear();
+            }
+            self.others[self.index] = true;
+        }
         self.customs[self.index] = text;
     }
 
@@ -237,6 +269,7 @@ impl QuestionPanel {
     pub fn skip(&mut self) -> bool {
         self.selected[self.index].clear();
         self.customs[self.index] = String::new();
+        self.others[self.index] = false;
         self.advance()
     }
 

@@ -474,6 +474,16 @@ impl Shell {
         cx.notify();
     }
 
+    /// Toggle the 「其他」 free-text mode of the question on screen: selecting it
+    /// shows the free-text input (single-select clears the picked option), and
+    /// the typed answer travels back as `custom`.
+    pub(crate) fn question_toggle_other(&mut self, cx: &mut Context<Self>) {
+        if let Some(panel) = self.ui.question.as_mut() {
+            panel.toggle_other();
+        }
+        cx.notify();
+    }
+
     pub(crate) fn question_next(&mut self, cx: &mut Context<Self>) {
         if let Some(panel) = self.ui.question.as_mut() {
             panel.advance();

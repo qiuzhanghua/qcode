@@ -219,6 +219,10 @@ struct PendingQuestion {
     questions: Vec<qcode_core::question::QuestionItem>,
     index: usize,
     selected: Vec<Vec<usize>>,
+    /// 每题「其他」自由输入模式：`o` 切换，进入后普通按键往 `customs` 里追加，
+    /// Enter 确认并进入下一题。
+    others: Vec<bool>,
+    customs: Vec<String>,
     reply: oneshot::Sender<qcode_core::question::QuestionAnswer>,
 }
 
@@ -237,12 +241,42 @@ impl PendingQuestion {
         } else {
             slot.clear();
             slot.push(option);
+            // 单选选中真实选项即离开「其他」模式，并清掉已输入的自由文本。
+            self.others[self.index] = false;
+            self.customs[self.index].clear();
         }
+    }
+
+    fn current_other(&self) -> bool {
+        self.others[self.index]
+    }
+
+    /// Toggle the current question's 「其他」 free-text mode: in a single-select
+    /// question it replaces the picked option, in a multi-select one it
+    /// supplements them.
+    fn toggle_other(&mut self) {
+        let slot = &mut self.others[self.index];
+        *slot = !*slot;
+        if !*slot {
+            self.customs[self.index].clear();
+        } else if !self.current().multi_select {
+            self.selected[self.index].clear();
+        }
+    }
+
+    fn push_custom(&mut self, c: char) {
+        self.customs[self.index].push(c);
+    }
+
+    fn pop_custom(&mut self) {
+        self.customs[self.index].pop();
     }
 
     /// Clear the current question and move on. `false` at the end of the batch.
     fn skip(&mut self) -> bool {
         self.selected[self.index].clear();
+        self.customs[self.index].clear();
+        self.others[self.index] = false;
         self.next()
     }
 
@@ -259,13 +293,20 @@ impl PendingQuestion {
         self.questions
             .iter()
             .enumerate()
-            .map(|(i, question)| qcode_core::question::AnswerItem {
-                id: question.id.clone(),
-                selected: self.selected[i]
-                    .iter()
-                    .map(|index| question.options[*index].label.clone())
-                    .collect(),
-                custom: None,
+            .map(|(i, question)| {
+                let text = self.customs[i].trim();
+                qcode_core::question::AnswerItem {
+                    id: question.id.clone(),
+                    selected: self.selected[i]
+                        .iter()
+                        .map(|index| question.options[*index].label.clone())
+                        .collect(),
+                    custom: if self.others[i] && !text.is_empty() {
+                        Some(text.to_string())
+                    } else {
+                        None
+                    },
+                }
             })
             .collect()
     }
@@ -278,19 +319,38 @@ impl PendingQuestion {
     }
 }
 
-/// A question owns the keyboard: digits pick options, `s` skips, Enter
+/// A question owns the keyboard: digits pick options, `o` switches to the
+/// 「其他」 free-text mode (then every printable key types into the buffer,
+/// Backspace deletes, Enter confirms and advances), `s` skips, Enter
 /// advances / submits the last one, Esc cancels. Returns `true` when the key
 /// was consumed (always, while a question is up).
-fn handle_question_key(pending: &mut Option<PendingQuestion>, key: &KeyEvent) -> bool {
+fn handle_question_key(
+    pending: &mut Option<PendingQuestion>,
+    display: &mut Option<QuestionPrompt>,
+    key: &KeyEvent,
+) -> bool {
     let Some(question) = pending.as_mut() else {
         return false;
     };
     match key.code {
+        KeyCode::Char(c) if question.current_other() => {
+            // 在「其他」自由输入模式下，普通按键追加进缓冲；缓冲为空时按 `o`
+            // 退出该模式（回到选项）。
+            if (c == 'o' || c == 'O') && question.customs[question.index].is_empty() {
+                question.toggle_other();
+            } else {
+                question.push_custom(c);
+            }
+        }
+        KeyCode::Backspace if question.current_other() => question.pop_custom(),
         KeyCode::Char(c) if c.is_ascii_digit() && c != '0' => {
             let option = (c as usize) - ('1' as usize);
             if option < question.current().options.len() {
                 question.toggle(option);
             }
+        }
+        KeyCode::Char('o' | 'O') if !question.current().options.is_empty() => {
+            question.toggle_other();
         }
         KeyCode::Char('s' | 'S') if !question.skip() => {
             if let Some(question) = pending.take() {
@@ -312,6 +372,13 @@ fn handle_question_key(pending: &mut Option<PendingQuestion>, key: &KeyEvent) ->
             }
         }
         _ => {}
+    }
+    // 同步「其他」模式与输入缓冲到展示状态，渲染层据此显示正在输入的内容。
+    if let Some(question) = pending.as_ref()
+        && let Some(display) = display.as_mut()
+    {
+        display.others = question.others.clone();
+        display.customs = question.customs.clone();
     }
     true
 }
@@ -536,7 +603,7 @@ pub async fn run(options: TuiOptions<'_>) -> Result<(), Box<dyn std::error::Erro
                     TuiMsg::Key(key) => {
                         // A pending question owns the keyboard until answered.
                         if pending_question.is_some() {
-                            handle_question_key(&mut pending_question, &key);
+                            handle_question_key(&mut pending_question, &mut app.question, &key);
                             if pending_question.is_none() {
                                 app.question = None;
                             }
@@ -918,11 +985,15 @@ pub async fn run(options: TuiOptions<'_>) -> Result<(), Box<dyn std::error::Erro
                             questions: questions.clone(),
                             intent,
                             timeout_secs,
+                            others: vec![false; count],
+                            customs: vec![String::new(); count],
                         });
                         pending_question = Some(PendingQuestion {
                             questions,
                             index: 0,
                             selected: vec![Vec::new(); count],
+                            others: vec![false; count],
+                            customs: vec![String::new(); count],
                             reply,
                         });
                     }

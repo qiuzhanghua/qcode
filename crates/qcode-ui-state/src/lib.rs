@@ -200,6 +200,11 @@ pub struct QuestionPrompt {
     pub intent: qcode_core::question::QuestionIntent,
     /// `None` = blocking, `-1` = wait forever, else seconds.
     pub timeout_secs: Option<i64>,
+    /// 每题「其他」自由输入模式（仅展示）：TUI 前端在按键处理时同步进来，
+    /// 渲染层据此显示输入中的缓冲内容。
+    pub others: Vec<bool>,
+    /// 每题「其他」模式下已输入的自由文本缓冲。
+    pub customs: Vec<String>,
 }
 
 /// What the composer is doing right now (ADR-0042 §1).
