@@ -168,6 +168,8 @@ pub(crate) struct Shell {
     /// Last task row the pointer entered; keeps the action overlay alive while
     /// the pointer moves from the row onto the overlay.
     pub(crate) hovered_task: Option<String>,
+    /// 段头悬浮态：默认显示段图标（任务/定时），鼠标悬浮段头时换成折叠箭头。
+    pub(crate) hovered_section: Option<SidebarSection>,
     /// 等宽字体族，从主题里取一次放在这里：渲染层拿不到 `cx`，命令卡片
     /// 要按 shell 脚本的样子排版。
     pub(crate) mono_font: SharedString,
@@ -408,6 +410,7 @@ impl Shell {
             rename_task: None,
             task_menu: None,
             hovered_task: None,
+            hovered_section: None,
             mono_font,
             copied_flash: None,
             rail_popup: None,

@@ -830,6 +830,7 @@ impl Shell {
             .py_4()
             .child(
                 div()
+                    .text_size(sp(15.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(header_label.clone()),
             )

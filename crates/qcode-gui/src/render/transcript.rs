@@ -1180,12 +1180,13 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     .rounded(px(12.0))
                     .px_4()
                     .py_2()
-                    .text_size(sp(BODY_SIZE))
-                    .line_height(sp(BODY_LINE))
+                    // 用户问题与回答正文同字号，视觉上是一层正文。
+                    .text_size(sp(ANSWER_SIZE))
+                    .line_height(sp(ANSWER_LINE))
                     .child(
                         TextView::markdown(format!("user-{index}"), text.clone())
-                            .text_size(sp(BODY_SIZE))
-                            .line_height(sp(BODY_LINE)),
+                            .text_size(sp(ANSWER_SIZE))
+                            .line_height(sp(ANSWER_LINE)),
                     ),
             );
             // Pictures sit under the question, inside the same bubble column, so

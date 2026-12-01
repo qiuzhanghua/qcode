@@ -94,10 +94,10 @@ use task_ops::TaskState;
 
 /// ADR-0041 typography tokens. Keep conversation sizes in one place so the
 /// three display modes do not drift into per-row ad-hoc values.
-const BODY_SIZE: f32 = 14.0;
-const BODY_LINE: f32 = 22.0;
-const ANSWER_SIZE: f32 = 13.0;
-const ANSWER_LINE: f32 = 26.0;
+const BODY_SIZE: f32 = 15.0;
+const BODY_LINE: f32 = 24.0;
+const ANSWER_SIZE: f32 = 14.0;
+const ANSWER_LINE: f32 = 28.0;
 const SECONDARY_SIZE: f32 = 13.0;
 const SECONDARY_LINE: f32 = 22.0;
 const CAPTION_SIZE: f32 = 11.0;
@@ -206,7 +206,7 @@ const TURN_RAIL_WIDTH: f32 = 34.0;
 const PROMPT_INSET: f32 = 20.0;
 /// Width bounds of the resizable sidebar, in pixels. Dragging the divider
 /// between the sidebar and the conversation clamps to these.
-const SIDEBAR_MIN_WIDTH: f32 = 200.0;
+const SIDEBAR_MIN_WIDTH: f32 = 270.0;
 const SIDEBAR_MAX_WIDTH: f32 = 560.0;
 /// Width of the collapsed sidebar — the icon rail (ADR-0063 §1).
 ///

@@ -205,14 +205,20 @@ impl Shell {
             )
     }
 
-    pub(crate) fn render_task_roots(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(row) = self.active_task_row() else {
-            return div().into_any_element();
-        };
+    pub(crate) fn render_task_roots(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let row = self.active_task_row()?;
         let task_id = row.task.id.clone();
         let roots = self.task_roots_for_edit(&task_id);
         let pending = self.pending_roots.contains_key(&task_id);
-        let mut section = div().flex().flex_col().gap_1().pl_4().pt_1();
+        // 没有目录也没有待添加目录时，不推入空块：否则选中行下方会凭空
+        // 多出一段间距（目录编辑区的 pt_1 + 列表 gap）。
+        if roots.is_empty() && !pending {
+            return None;
+        }
+        // 目录行与任务标题左缘对齐：容器 px_1(4) + 列表 px_2(8) = 12px 基础
+        // 缩进，标题在 12 + 4(行内 pl) + 10(圆点) + 4(gap) = 38px，这里用
+        // pl(26) 补到 38px——不再与圆点/图标对齐。
+        let mut section = div().flex().flex_col().gap_1().pl(px(26.0)).pt_1();
         for root in roots {
             let label = root.label.clone();
             let path = root.path.display().to_string();
@@ -300,7 +306,7 @@ impl Shell {
                     .child(qcode_i18n::tr("gui.sidebar.root.pending")),
             );
         }
-        section.into_any_element()
+        section.into_any_element().into()
     }
 
     /// The expanded sidebar: header, two independently folding sections, footer
@@ -321,6 +327,9 @@ impl Shell {
             .flex()
             .flex_col()
             .id("task-sidebar")
+            // 内容与侧边栏框边之间再留一点空白：各子元素自带 px_2(8px)，
+            // 这里加 px_1(4px) 让整体内缩，避免内容贴边框太近。
+            .px_1()
             // Sidebar sits on the base `sidebar` token, one step lighter than the
             // row hover (`sidebar_accent` at reduced opacity), so the list reads as
             // a surface and the hovered row still stands out.
@@ -512,26 +521,33 @@ impl Shell {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        // 状态圆点在前，定时任务时钟在后，之后是标题（ADR-0059）。
-                        // 运行中的 ▶ 字形偏大，字号略调小；其余标记保持标题字号。
+                        // 标题与段头文字对齐：行内容从 px_2 + px_2 = 16px 起，
+                        // 再加 4px 左内边距，圆点在 20px；标题紧贴圆点，落在
+                        // 圆点槽(10) + gap(4) 之后 = 34px，与段头文字同列。
+                        // 定时任务的时钟跟在标题后面，不挤占圆点/标题的固定
+                        // 起点。运行中的 ▶ 字形偏大，字号略调小；其余标记
+                        // 保持标题字号。
+                        .pl(px(4.0))
                         .child(
                             div()
+                                .w(px(10.0))
+                                .flex_shrink_0()
                                 .text_size(if state == TaskState::Running && !active {
-                                    sp(11.5)
+                                    sp(12.5)
                                 } else {
-                                    sp(13.0)
+                                    sp(14.0)
                                 })
                                 .whitespace_nowrap()
                                 .child(marker),
                         )
+                        .child(div().text_size(sp(14.0)).whitespace_nowrap().child(label))
                         .when(row.has_scheduled, |this| {
                             this.child(
                                 Icon::new(IconName::CalendarClock)
                                     .with_size(Size::Small)
                                     .text_color(cx.theme().muted_foreground),
                             )
-                        })
-                        .child(div().text_size(sp(13.0)).whitespace_nowrap().child(label)),
+                        }),
                 );
             // 「任务操作」按钮；弹出菜单挂在按钮自己的 relative 容器上，与
             // 定时任务段头按钮同款：基准点 = 紧跟按钮之后（按钮底部），
@@ -621,7 +637,10 @@ impl Shell {
             task_row = task_row.child(controls);
             rows.push(task_row.into_any_element());
             if active {
-                rows.push(self.render_task_roots(cx));
+                // 无目录时返回 `None`：不推空块，避免选中行下方凭空多出间距。
+                if let Some(section) = self.render_task_roots(cx) {
+                    rows.push(section);
+                }
             }
         }
         rows
@@ -703,9 +722,9 @@ impl Shell {
         open: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let foreground = cx.theme().foreground;
         let section_for_click = section;
+        let section_for_hover = section;
         div()
             .id(("sidebar-section", section as usize))
             .flex()
@@ -717,6 +736,14 @@ impl Shell {
             .pt_2()
             .pb_1()
             .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if *hovered {
+                    this.hovered_section = Some(section_for_hover);
+                } else if this.hovered_section == Some(section_for_hover) {
+                    this.hovered_section = None;
+                }
+                cx.notify();
+            }))
             .child(
                 div()
                     // The left cluster must be the one that gives way when the
@@ -735,32 +762,35 @@ impl Shell {
                     .gap_1()
                     .pl_1p5()
                     .child(
-                        // The open header must LOOK open (chevron down +
-                        // highlighted): its click collapses the section, and a
-                        // click that folds the row without any visual cue reads
-                        // as broken.
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .with_size(Size::Small)
-                        .text_color(muted),
-                    )
-                    .child(
-                        // 与收起态同一个图标：段头展开时也要一眼看出是「任务」还是「定时」。
-                        Icon::new(match section {
-                            SidebarSection::Tasks => IconName::FolderKanban,
-                            SidebarSection::Schedule => IconName::CalendarClock,
-                        })
-                        .with_size(Size::Medium)
-                        .text_color(if open { foreground } else { muted }),
+                        // 默认显示段图标（任务/定时），鼠标悬浮段头时换成折叠
+                        // 箭头：既保留「这是哪一段」的识别，又把「可点击」的
+                        // 提示留在悬浮态。固定宽度槽避免图标切换时标签跳动。
+                        div()
+                            .w(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if self.hovered_section == Some(section) {
+                                Icon::new(if open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .with_size(Size::Small)
+                                .text_color(foreground)
+                            } else {
+                                Icon::new(match section {
+                                    SidebarSection::Tasks => IconName::FolderKanban,
+                                    SidebarSection::Schedule => IconName::CalendarClock,
+                                })
+                                .with_size(Size::Medium)
+                                .text_color(foreground)
+                            }),
                     )
                     .child(
                         div()
-                            .text_size(sp(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if open { foreground } else { muted })
+                            .text_size(sp(15.0))
+                            .text_color(foreground)
                             // Icons are fixed pixels while text scales with
                             // `font_size`, so a long label is the only part that
                             // can yield. It is clipped rather than ellipsized
@@ -823,7 +853,7 @@ impl Shell {
             .w_full()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_0p5()
             .px_2()
             .overflow_y_scroll()
             .children(self.render_task_rows(cx))
@@ -966,7 +996,6 @@ impl Shell {
     /// 是「⋮」菜单（按状态过滤）。创建定时任务统一走对话：模型经
     /// `schedule_create` 工具向用户补全缺失项，界面不再提供「＋」或手动创建入口。
     fn render_schedule_section_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        let muted = cx.theme().muted_foreground;
         let foreground = cx.theme().foreground;
         let open = self.schedule_section_open;
         let mut menu_wrapper = div().relative().child(
@@ -1013,6 +1042,14 @@ impl Shell {
             .pt_2()
             .pb_1()
             .cursor_pointer()
+            .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
+                if *hovered {
+                    this.hovered_section = Some(SidebarSection::Schedule);
+                } else if this.hovered_section == Some(SidebarSection::Schedule) {
+                    this.hovered_section = None;
+                }
+                cx.notify();
+            }))
             .child(
                 div()
                     // Same as `render_section_header`: the label gives way, the
@@ -1028,24 +1065,30 @@ impl Shell {
                     .gap_1()
                     .pl_1p5()
                     .child(
-                        Icon::new(if open {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        })
-                        .with_size(Size::Small)
-                        .text_color(muted),
-                    )
-                    .child(
-                        Icon::new(IconName::CalendarClock)
-                            .with_size(Size::Medium)
-                            .text_color(if open { foreground } else { muted }),
+                        // 默认显示日历图标，悬浮时换成折叠箭头（同任务段头）。
+                        div()
+                            .w(px(16.0))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(if self.hovered_section == Some(SidebarSection::Schedule) {
+                                Icon::new(if open {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                })
+                                .with_size(Size::Small)
+                                .text_color(foreground)
+                            } else {
+                                Icon::new(IconName::CalendarClock)
+                                    .with_size(Size::Medium)
+                                    .text_color(foreground)
+                            }),
                     )
                     .child(
                         div()
-                            .text_size(sp(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if open { foreground } else { muted })
+                            .text_size(sp(15.0))
+                            .text_color(foreground)
                             .whitespace_nowrap()
                             .overflow_hidden()
                             .child(qcode_i18n::tr("gui.sidebar.section.schedule")),
@@ -1255,7 +1298,7 @@ impl Shell {
             .w_full()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_0p5()
             .px_2()
             .overflow_y_scroll()
             .when(self.schedule_tasks.is_empty(), |this| {
@@ -1338,10 +1381,21 @@ impl Shell {
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            .child(div().text_size(sp(BODY_SIZE)).text_color(dot).child(marker))
+                            // 标题与段头文字对齐：行内容从 px_2 + px_2 = 16px 起，
+                            // 再加 4px 左内边距，圆点在 20px；标题紧贴圆点，落在
+                            // 圆点槽(10) + gap(4) 之后 = 34px，与段头文字同列。
+                            .pl(px(4.0))
                             .child(
                                 div()
-                                    .text_size(sp(BODY_SIZE))
+                                    .w(px(10.0))
+                                    .flex_shrink_0()
+                                    .text_size(sp(14.0))
+                                    .text_color(dot)
+                                    .child(marker),
+                            )
+                            .child(
+                                div()
+                                    .text_size(sp(14.0))
                                     .whitespace_nowrap()
                                     .child(format!("{}{next}", task.title)),
                             ),
