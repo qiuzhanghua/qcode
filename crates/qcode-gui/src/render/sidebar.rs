@@ -216,9 +216,9 @@ impl Shell {
             return None;
         }
         // 目录行与任务标题左缘对齐：容器 px_1(4) + 列表 px_2(8) = 12px 基础
-        // 缩进，标题在 12 + 4(行内 pl) + 10(圆点) + 4(gap) = 38px，这里用
-        // pl(26) 补到 38px——不再与圆点/图标对齐。
-        let mut section = div().flex().flex_col().gap_1().pl(px(26.0)).pt_1();
+        // 缩进，标题在 12 + 6(行内 pl) + 10(圆点) + 4(gap) = 40px，这里用
+        // pl(28) 补到 40px——不再与圆点/图标对齐。
+        let mut section = div().flex().flex_col().gap_1().pl(px(28.0)).pt_1();
         for root in roots {
             let label = root.label.clone();
             let path = root.path.display().to_string();
@@ -490,13 +490,15 @@ impl Shell {
                 .items_center()
                 .gap_1()
                 .w_full()
-                .h(px(30.0))
+                .h(px(32.0))
                 .px_2()
                 .rounded(px(6.0))
                 .cursor_pointer()
                 .when(active, |this| this.bg(row_active))
                 .when(!active, |this| this.hover(|style| style.bg(row_hover)))
-                .when(!rows.is_empty(), |this| this.mt_2())
+                // 行高 +2、行距 −2：灰底变高、留白收紧，整体节奏（行距总和）
+                // 不变。
+                .when(!rows.is_empty(), |this| this.mt(px(6.0)))
                 .id(format!("task-row-{}", row.task.id))
                 .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                     if *hovered {
@@ -521,13 +523,14 @@ impl Shell {
                         .flex_row()
                         .items_center()
                         .gap_1()
-                        // 标题与段头文字对齐：行内容从 px_2 + px_2 = 16px 起，
-                        // 再加 4px 左内边距，圆点在 20px；标题紧贴圆点，落在
-                        // 圆点槽(10) + gap(4) 之后 = 34px，与段头文字同列。
-                        // 定时任务的时钟跟在标题后面，不挤占圆点/标题的固定
-                        // 起点。运行中的 ▶ 字形偏大，字号略调小；其余标记
+                        // 标题与段头文字对齐：容器 px_1(4) + 列表 px_2(8) +
+                        // 行 px_2(8) = 20px 起，再加 6px 左内边距，圆点在 26px；
+                        // 标题紧贴圆点，落在圆点槽(10) + gap(4) 之后 = 40px，
+                        // 与段头文字同列。定时任务的时钟跟在标题后面，不挤占
+                        // 圆点/标题的固定起点。
+                        // 运行中的 ▶ 字形偏大，字号略调小；其余标记
                         // 保持标题字号。
-                        .pl(px(4.0))
+                        .pl(px(6.0))
                         .child(
                             div()
                                 .w(px(10.0))
@@ -759,7 +762,7 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_1()
+                    .gap_1p5()
                     .pl_1p5()
                     .child(
                         // 默认显示段图标（任务/定时），鼠标悬浮段头时换成折叠
@@ -1062,7 +1065,7 @@ impl Shell {
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_1()
+                    .gap_1p5()
                     .pl_1p5()
                     .child(
                         // 默认显示日历图标，悬浮时换成折叠箭头（同任务段头）。
@@ -1298,7 +1301,7 @@ impl Shell {
             .w_full()
             .flex()
             .flex_col()
-            .gap_0p5()
+            // 行高已 +2（见行内 min_h），行距 gap 同步移除，整体节奏不变。
             .px_2()
             .overflow_y_scroll()
             .when(self.schedule_tasks.is_empty(), |this| {
@@ -1353,7 +1356,7 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .w_full()
-                    .min_h(px(30.0))
+                    .min_h(px(32.0))
                     .px_2()
                     .rounded(px(6.0))
                     .id(format!("schedule-row-{}", task.id))
@@ -1381,10 +1384,11 @@ impl Shell {
                             .flex_row()
                             .items_center()
                             .gap_1()
-                            // 标题与段头文字对齐：行内容从 px_2 + px_2 = 16px 起，
-                            // 再加 4px 左内边距，圆点在 20px；标题紧贴圆点，落在
-                            // 圆点槽(10) + gap(4) 之后 = 34px，与段头文字同列。
-                            .pl(px(4.0))
+                            // 标题与段头文字对齐：容器 px_1(4) + 列表 px_2(8) +
+                            // 行 px_2(8) = 20px 起，再加 6px 左内边距，圆点在
+                            // 26px；标题紧贴圆点，落在圆点槽(10) + gap(4) 之后
+                            // = 40px，与段头文字同列。
+                            .pl(px(6.0))
                             .child(
                                 div()
                                     .w(px(10.0))
