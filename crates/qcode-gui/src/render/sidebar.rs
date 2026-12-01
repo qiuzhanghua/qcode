@@ -856,7 +856,7 @@ impl Shell {
             .children(self.render_task_rows(cx))
     }
 
-    /// The collapsed sidebar: five icon slots (ADR-0063 §4).
+    /// The collapsed sidebar: four icon slots (ADR-0063 §4).
     ///
     /// All four functional icons only switch the main view — none of them changes
     /// the sidebar's width, so they stay uniform. Crossing 任务/定时任务 also expands
@@ -869,18 +869,27 @@ impl Shell {
             .flex()
             .flex_col()
             .items_center()
-            .py_2()
+            .pb_2()
             .gap_1()
             .id("task-sidebar-rail")
             .bg(cx.theme().sidebar)
-            .child(self.rail_button(
-                "rail-expand",
-                IconName::ChevronRight,
-                qcode_i18n::tr("gui.sidebar.rail.expand").to_string(),
-                false,
-                None,
-                cx,
-            ))
+            // 右侧对话卡片有 ml(4) 内缩，卡片左侧露出 4px 灰底，导致 rail 的
+            // 灰色视觉上延伸到卡片左缘；按钮在 48px rail 里居中会显得偏左 2px。
+            // 用 ml(2) 把内容整体右移，让按钮中心对准灰色区域的几何中心。
+            .ml(px(2.0))
+            .child(
+                // 顶部品牌图标：比展开态头部 logo（24px）更小一档（16px），
+                // 并稍微下移（pt_2 → pt_4），避免在 48px 窄轨里显得过大、
+                // 顶得太高。
+                div().pt_4().child(
+                    Icon::default()
+                        .data(QC_MARK)
+                        .size(px(16.0))
+                        .text_color(brand_blue(cx.theme().mode)),
+                ),
+            )
+            // 功能图标全部靠下：任务/定时/终端、分隔线、设置依次排在底部。
+            .child(div().flex_1())
             .child(self.rail_button(
                 "rail-tasks",
                 IconName::FolderKanban,
@@ -889,7 +898,6 @@ impl Shell {
                 self.task_badge(),
                 cx,
             ))
-            .child(div().flex_1())
             .child(self.rail_button(
                 "rail-schedule",
                 IconName::CalendarClock,
@@ -943,14 +951,12 @@ impl Shell {
             button.text_color(muted)
         };
         let target = match id {
-            "rail-expand" => RailAction::Expand,
             "rail-tasks" => RailAction::Tasks,
             "rail-schedule" => RailAction::Schedule,
             "rail-terminal" => RailAction::Terminal,
             _ => RailAction::Settings,
         };
         let button = button.on_click(cx.listener(move |this, _, window, cx| match target {
-            RailAction::Expand => this.toggle_sidebar(cx),
             RailAction::Tasks => {
                 this.show_main_view(MainView::Task, Some(SidebarSection::Tasks), window, cx)
             }
@@ -1434,7 +1440,6 @@ impl Shell {
 /// instead of five copies of the same shape.
 #[derive(Clone, Copy)]
 enum RailAction {
-    Expand,
     Tasks,
     Schedule,
     Terminal,
