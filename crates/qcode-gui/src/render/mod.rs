@@ -12,9 +12,11 @@ use crate::{
     SECONDARY_SIZE, Shell, TRANSCRIPT_PAD_L, TRANSCRIPT_PAD_R, TURN_RAIL_WIDTH, TaskRow,
     context_label, is_send_shortcut, sp, tool_status,
 };
+use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
+use gpui_kit::component::InteractiveElementExt as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::component::diff::Diff;
@@ -81,6 +83,43 @@ pub(crate) fn brand_blue(mode: ThemeMode) -> Hsla {
     }
 }
 
+/// The sidebar divider's resting hairline paints the sidebar surface, so the
+/// seam between the task bar and the conversation is invisible. The drag band
+/// and its resize cursor still work — only the resting line is dropped.
+fn sidebar_handle() -> gpui_kit::base::ResizeHandleRenderer {
+    std::rc::Rc::new(|handle, _window, cx| {
+        let color = cx.theme().sidebar;
+        Some(
+            div()
+                .flex_none()
+                .flex()
+                .bg(color)
+                .map(|line| match handle.axis() {
+                    Axis::Horizontal => line.w(px(1.0)).h_full(),
+                    Axis::Vertical => line.h(px(1.0)).w_full(),
+                })
+                .into_any_element(),
+        )
+    })
+}
+
+/// 自绘工具栏高度。窗口控制按钮（最小化/最大化/关闭）宽 = 高 = 此值，做成
+/// 正方形。
+const TOOLBAR_H: f32 = 38.0;
+
+/// 工具栏按钮的图标尺寸（折叠/搜索两个图形按钮）。
+const TOOLBAR_GLYPH: f32 = 16.0;
+
+/// 工具栏文字按钮（应用/编辑/查看）的字号，用 `px()` 与图标同单位
+/// （`sp()` 会随字体缩放轴放大，与图标不一致）。
+const TOOLBAR_TEXT: f32 = 14.0;
+
+/// 拖拽工具栏时的临时状态：macOS 手动 `start_window_move`；Windows 走
+/// `HTCAPTION` 原生 caption，这个状态用不上。
+struct TitleBarDrag {
+    should_move: bool,
+}
+
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reload_on_config_change(cx);
@@ -105,7 +144,7 @@ impl Render for Shell {
             .size_full()
             .relative()
             .flex()
-            .flex_row()
+            .flex_col()
             .key_context(if self.ui.approvals.current().is_some() {
                 "Approval"
             } else {
@@ -223,52 +262,88 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NextTurnShortcut, _window, cx| {
                 this.step_turn(1, cx);
             }))
+            // 自绘标题栏：全宽的灰色工具栏（折叠/搜索/应用/编辑/查看 + 窗口
+            // 控制按钮），替代系统标题栏（`TitlebarOptions.appears_transparent`）。
+            // 底边框用侧栏同色，顶部三条分界线（工具栏下、任务栏右、任务栏下）
+            // 全部隐身。
+            .child(self.render_title_bar(window, cx))
             // Sidebar and conversation share the window through a resizable
             // panel group, so the divider between them can be dragged and both
-            // sides clamp to their minimum widths.
-            .child({
-                let main = match self.view {
-                    crate::shell::MainView::Task => self.render_main(window, cx).into_any_element(),
-                    crate::shell::MainView::Schedule => {
-                        self.render_schedule_view(cx).into_any_element()
-                    }
-                    crate::shell::MainView::Terminal => {
-                        self.render_terminal_view(cx).into_any_element()
-                    }
-                };
-                if self.sidebar_expanded {
-                    h_resizable("root-layout")
-                        .child(
-                            resizable_panel()
-                                .size(px(240.0))
-                                .size_range(px(SIDEBAR_MIN_WIDTH)..px(SIDEBAR_MAX_WIDTH))
-                                .child(self.render_sidebar(cx).into_any_element()),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(MAIN_MIN_WIDTH)..Pixels::MAX)
-                                .child(main),
-                        )
-                        .into_any_element()
-                } else {
-                    // The rail is a fixed width, not a resizable panel: there is
-                    // nothing to drag at 48px, and a divider there would be a
-                    // handle for a range with one value in it (ADR-0063 §1).
-                    h_resizable("root-layout")
-                        .child(
-                            resizable_panel()
-                                .size(px(SIDEBAR_RAIL_WIDTH))
-                                .size_range(px(SIDEBAR_RAIL_WIDTH)..px(SIDEBAR_RAIL_WIDTH))
-                                .child(self.render_sidebar_rail(cx).into_any_element()),
-                        )
-                        .child(
-                            resizable_panel()
-                                .size_range(px(MAIN_MIN_WIDTH)..Pixels::MAX)
-                                .child(main),
-                        )
-                        .into_any_element()
-                }
-            })
+            // sides clamp to their minimum widths. The wrapper is the sidebar
+            // surface, so the conversation card's top-left margin reads as the
+            // same gray field behind its rounded corner.
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.0))
+                    .flex()
+                    .flex_row()
+                    .bg(cx.theme().sidebar)
+                    .child({
+                        // 对话卡片样式（圆角、底色、上左内缩）直接加在右侧
+                        // resizable_panel 上（见下方两个分支），不额外包一层
+                        // 容器，避免改变面板对内容尺寸的接管。
+                        let main = match self.view {
+                            crate::shell::MainView::Task => {
+                                self.render_main(window, cx).into_any_element()
+                            }
+                            crate::shell::MainView::Schedule => {
+                                self.render_schedule_view(cx).into_any_element()
+                            }
+                            crate::shell::MainView::Terminal => {
+                                self.render_terminal_view(cx).into_any_element()
+                            }
+                        };
+                        if self.sidebar_expanded {
+                            h_resizable("root-layout")
+                                .with_handle_appearance(sidebar_handle())
+                                .child(
+                                    resizable_panel()
+                                        .size(px(240.0))
+                                        .size_range(px(SIDEBAR_MIN_WIDTH)..px(SIDEBAR_MAX_WIDTH))
+                                        .child(self.render_sidebar(cx).into_any_element()),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size_range(px(MAIN_MIN_WIDTH)..Pixels::MAX)
+                                        // 对话展示框：左上大圆角 + 上左内缩 4px
+                                        // 露出灰色底，圆角切在灰色上（样式直接
+                                        // 加在面板上，不改动内容树的尺寸结构）。
+                                        .bg(cx.theme().background)
+                                        .rounded_tl(px(12.0))
+                                        .overflow_hidden()
+                                        .mt(px(4.0))
+                                        .ml(px(4.0))
+                                        .child(main),
+                                )
+                                .into_any_element()
+                        } else {
+                            // The rail is a fixed width, not a resizable panel: there is
+                            // nothing to drag at 48px, and a divider there would be a
+                            // handle for a range with one value in it (ADR-0063 §1).
+                            h_resizable("root-layout")
+                                .with_handle_appearance(sidebar_handle())
+                                .child(
+                                    resizable_panel()
+                                        .size(px(SIDEBAR_RAIL_WIDTH))
+                                        .size_range(px(SIDEBAR_RAIL_WIDTH)..px(SIDEBAR_RAIL_WIDTH))
+                                        .child(self.render_sidebar_rail(cx).into_any_element()),
+                                )
+                                .child(
+                                    resizable_panel()
+                                        .size_range(px(MAIN_MIN_WIDTH)..Pixels::MAX)
+                                        // 同上：对话展示框的圆角与内缩。
+                                        .bg(cx.theme().background)
+                                        .rounded_tl(px(12.0))
+                                        .overflow_hidden()
+                                        .mt(px(4.0))
+                                        .ml(px(4.0))
+                                        .child(main),
+                                )
+                                .into_any_element()
+                        }
+                    }),
+            )
             .child(self.render_delete_dialog(cx))
             .child(self.render_task_delete_dialog(cx))
             .child(self.render_terminal_paste_dialog(cx))
@@ -276,6 +351,257 @@ impl Render for Shell {
             .child(self.render_schedule_form_dialog(cx))
             .child(self.render_quit_dialog(cx))
     }
+}
+
+impl Shell {
+    /// 自绘标题栏：全宽灰色工具栏，替代系统标题栏（`appears_transparent`）。
+    ///
+    /// 左起：折叠侧栏、搜索、应用、编辑、查看（后四个先占位）；中间留白是
+    /// 窗口拖拽区；右侧最小化/最大化/关闭是正方形按钮（宽=高=工具栏高，
+    /// 图标 18px）。macOS 用系统 traffic lights，不画这三个按钮。底色与
+    /// 侧栏一致（`sidebar` token）。
+    fn render_title_bar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let variant = |app: &gpui_kit::App| {
+            ButtonCustomVariant::new(app)
+                .color(app.theme().transparent)
+                .hover(rgb(0x888888).opacity(0.2).into())
+                .active(rgb(0x888888).opacity(0.45).into())
+                .foreground(app.theme().button_foreground)
+        };
+        let sidebar = cx.theme().sidebar;
+        let drag_state = window.use_state(cx, |_, _| TitleBarDrag { should_move: false });
+        div()
+            .id("app-title-bar")
+            .flex_shrink_0()
+            .h(px(TOOLBAR_H))
+            .w_full()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .bg(sidebar)
+            // 不加底边框：同色边框只在 border-box 里把内容区底部挤掉 1px，
+            // 让 h_full 的窗口按钮底边与工具栏底边之间多出 1px 空隙。
+            .map(|this| {
+                if cfg!(target_os = "macos") {
+                    this.pl(px(80.0))
+                } else {
+                    this.pl(px(12.0))
+                }
+            })
+            .child(
+                div()
+                    // 撑满工具栏高度 + 纵向居中，避免内容视觉偏上。
+                    .h(px(TOOLBAR_H))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    // 功能按钮之间的横向间距放宽：gap_0p5(2) → gap_2(8)。
+                    .gap_2()
+                    .px_1()
+                    .child(
+                        // 按钮不撑满工具栏：恢复默认高度（Medium≈32px），由
+                        // 外层 items_center 纵向居中，上下留对称间隙。
+                        Button::new("collapse-sidebar")
+                            .tooltip(qcode_i18n::tr("gui.sidebar.rail.collapse"))
+                            .accessibility_label(qcode_i18n::tr("gui.sidebar.rail.collapse"))
+                            .custom(variant(cx))
+                            .child(
+                                Icon::new(IconName::PanelLeft)
+                                    .with_size(Size::Size(px(TOOLBAR_GLYPH))),
+                            )
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_sidebar(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("toolbar-search")
+                            .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.search"))
+                            .custom(variant(cx))
+                            .child(
+                                Icon::new(IconName::Search)
+                                    .with_size(Size::Size(px(TOOLBAR_GLYPH))),
+                            ),
+                    )
+                    .child(
+                        // 应用/编辑/查看为文字按钮。不能走 Button::label()：
+                        // 内部按 self.size 强制 text_sm()（14px）覆盖外层
+                        // text_size，所以用自定义 child 直接指定字号。
+                        // 字号用 px()（与图标同单位）而不是 sp()：sp 会随字体
+                        // 缩放轴放大，px 与图标尺寸一致。
+                        Button::new("toolbar-apps")
+                            .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.apps"))
+                            .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.apps"))
+                            .custom(variant(cx))
+                            .child(
+                                div()
+                                    .text_size(px(TOOLBAR_TEXT))
+                                    .child(qcode_i18n::tr("gui.sidebar.toolbar.apps")),
+                            ),
+                    )
+                    .child(
+                        Button::new("toolbar-edit")
+                            .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.edit"))
+                            .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.edit"))
+                            .custom(variant(cx))
+                            .child(
+                                div()
+                                    .text_size(px(TOOLBAR_TEXT))
+                                    .child(qcode_i18n::tr("gui.sidebar.toolbar.edit")),
+                            ),
+                    )
+                    .child(
+                        Button::new("toolbar-view")
+                            .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.view"))
+                            .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.view"))
+                            .custom(variant(cx))
+                            .child(
+                                div()
+                                    .text_size(px(TOOLBAR_TEXT))
+                                    .child(qcode_i18n::tr("gui.sidebar.toolbar.view")),
+                            ),
+                    ),
+            )
+            .child(
+                // 中间留白 = 拖拽区：Windows 走 HTCAPTION 原生 caption，
+                // macOS 走手动 `start_window_move`。
+                div()
+                    .id("title-bar-drag")
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .h(px(TOOLBAR_H))
+                    .window_control_area(WindowControlArea::Drag)
+                    .on_double_click(|_, window, _| window.zoom_window())
+                    .on_mouse_down_out(window.listener_for(&drag_state, |state, _, _, _| {
+                        state.should_move = false;
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        window.listener_for(&drag_state, |state, _, window, cx| {
+                            state.should_move = !window.default_prevented();
+                            gpui_kit::base::TextSelection::end(window, cx);
+                        }),
+                    )
+                    .on_mouse_up(
+                        MouseButton::Left,
+                        window.listener_for(&drag_state, |state, _, _, _| {
+                            state.should_move = false;
+                        }),
+                    )
+                    .on_mouse_move(window.listener_for(
+                        &drag_state,
+                        |state, event: &MouseMoveEvent, window, cx| {
+                            if event.pressed_button != Some(MouseButton::Left) {
+                                state.should_move = false;
+                                return;
+                            }
+                            if state.should_move {
+                                state.should_move = false;
+                                cx.stop_active_drag(window);
+                                window.start_window_move();
+                            }
+                        },
+                    )),
+            )
+            .child(self.render_window_controls(window, cx))
+            .into_any_element()
+    }
+
+    /// 窗口控制按钮：最小化 / 最大化（还原）/ 关闭。Windows/Linux 自绘，
+    /// macOS 用系统 traffic lights。
+    fn render_window_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
+            return div().id("window-controls").into_any_element();
+        }
+        #[cfg(target_os = "linux")]
+        if !matches!(window.window_decorations(), Decorations::Client { .. }) {
+            return div().id("window-controls").into_any_element();
+        }
+        let supported = window.window_controls();
+        div()
+            .id("window-controls")
+            .flex()
+            .flex_row()
+            .items_center()
+            .flex_shrink_0()
+            .h(px(TOOLBAR_H))
+            .when(supported.minimize, |this| {
+                this.child(window_control_button(
+                    IconName::WindowMinimize,
+                    WindowControlArea::Min,
+                    false,
+                    cx,
+                ))
+            })
+            .when(supported.maximize, |this| {
+                this.child(window_control_button(
+                    if window.is_maximized() {
+                        IconName::WindowRestore
+                    } else {
+                        IconName::WindowMaximize
+                    },
+                    WindowControlArea::Max,
+                    false,
+                    cx,
+                ))
+            })
+            .child(window_control_button(
+                IconName::WindowClose,
+                WindowControlArea::Close,
+                true,
+                cx,
+            ))
+            .into_any_element()
+    }
+}
+
+/// 一个窗口控制按钮：正方形（宽 = 工具栏高）、图标 18px，悬浮/按下配色与
+/// `TitleBar` 组件一致（关闭键红色底）。
+fn window_control_button(
+    icon: IconName,
+    area: WindowControlArea,
+    is_close: bool,
+    cx: &mut Context<Shell>,
+) -> AnyElement {
+    let theme = cx.theme();
+    let fg = theme.foreground;
+    let hover_bg = if is_close {
+        theme.danger
+    } else {
+        theme.secondary_hover
+    };
+    let hover_fg = if is_close {
+        theme.danger_foreground
+    } else {
+        theme.secondary_foreground
+    };
+    let active_bg = if is_close {
+        theme.danger_active
+    } else {
+        theme.secondary_active
+    };
+    let id = match area {
+        WindowControlArea::Min => "window-control-min",
+        WindowControlArea::Max => "window-control-max",
+        WindowControlArea::Close => "window-control-close",
+        _ => "window-control",
+    };
+    div()
+        .id(id)
+        .flex()
+        .w(px(TOOLBAR_H + 8.0))
+        // 显式高度而不是 h_full：百分比高度链在嵌套 flex 里可能吃不到工具栏
+        // 的确定高度，导致按钮底边与工具栏底边之间留缝。
+        .h(px(TOOLBAR_H))
+        .flex_shrink_0()
+        .justify_center()
+        .items_center()
+        .text_color(fg)
+        .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
+        .active(move |style| style.bg(active_bg))
+        .window_control_area(area)
+        .child(Icon::new(icon).with_size(Size::Size(px(TOOLBAR_GLYPH))))
+        .into_any_element()
 }
 
 /// `Cmd+C` over the transcript: whatever a drag selected, in plain text.

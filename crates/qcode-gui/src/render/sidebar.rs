@@ -8,20 +8,6 @@ const QC_MARK: &[u8] = include_bytes!(concat!(
     "/../qcode/res/icons/src/qcode-mark-current.svg"
 ));
 
-/// The product label in the sidebar header.
-///
-/// Deliberately not the binary name (`qc`) or the crate name (`qcode`): the
-/// Chinese labels around it — 我的任务 / 定时任务 / 终端 / 设置 — are feature
-/// names, and this one is the product's. A placeholder until a real name exists;
-/// renaming it is this one string (ADR-0063 §2).
-///
-/// 现在按界面语言取（`gui.sidebar.product_name`）：`AI 工具` 是普通词而非商标，
-/// 英文界面里留四个汉字读起来像 bug。**正式名落地时**把 yml 两边的值写成同一个，
-/// 或退回一个 `const` —— 那时它才成为真正的产品名，按 kernel 厂商名的规矩不翻。
-fn product_name() -> std::borrow::Cow<'static, str> {
-    qcode_i18n::tr("gui.sidebar.product_name")
-}
-
 /// 目录编辑器里一行目录的高度。行内那三个按钮取 `Size::Small`（24px）正是
 /// 为了对齐这个数：默认的 `Medium` 是 32px，而 `compact()` 只改内边距不动高度，
 /// 于是按钮上下各溢出 8px、压到下一行上。
@@ -313,7 +299,6 @@ impl Shell {
     /// (ADR-0063). Each section header toggles only its own section: both can be
     /// open at once, both can be collapsed.
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let border = cx.theme().border;
         let muted = cx.theme().muted_foreground;
         let tasks_open = self.tasks_section_open;
 
@@ -334,6 +319,8 @@ impl Shell {
             // row hover (`sidebar_accent` at reduced opacity), so the list reads as
             // a surface and the hovered row still stands out.
             .bg(cx.theme().sidebar)
+            // 侧栏头部保留 logo + 产品名；折叠按钮已移入顶部工具栏
+            // （`render_title_bar`），此处只显示品牌标记。
             .child(self.render_sidebar_header(cx))
             .child(self.render_section_header(
                 SidebarSection::Tasks,
@@ -369,7 +356,8 @@ impl Shell {
                     .pb_2()
                     .mt_auto()
                     .border_t_1()
-                    .border_color(border)
+                    // 分界线隐身：与侧栏背景同色，任务栏下边框不再可见。
+                    .border_color(cx.theme().sidebar)
                     .child(
                         Button::new("open-terminal")
                             .icon(IconName::SquareTerminal)
@@ -649,7 +637,8 @@ impl Shell {
         rows
     }
 
-    /// Top row: mark, product name, collapse button (ADR-0063 §2).
+    /// Top row: mark + product name. The collapse button moved to the top
+    /// toolbar (`render_title_bar`); this header only shows the brand mark.
     ///
     /// The mark is the same `currentColor` svg the running row uses, so it follows
     /// the theme without a second copy of the artwork.
@@ -658,11 +647,11 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .justify_between()
             .w_full()
             .px_2()
-            .pt_2()
-            .pb_1()
+            // LOGO 上下的留白放大一倍：pt_2(8) → pt_4(16)、pb_1(4) → pb_2(8)。
+            .pt_4()
+            .pb_2()
             .gap_2()
             .child(
                 // 与下面的段头、以及底部两行按钮共用同一个左内缩 `px_2p5`：
@@ -678,7 +667,8 @@ impl Shell {
                     .child(
                         Icon::default()
                             .data(QC_MARK)
-                            .size(px(18.0))
+                            // 高度再放大一档：21.6 → 24。
+                            .size(px(24.0))
                             // The dock/tray blue rather than the theme foreground:
                             // this is the product's mark, and it should be the same
                             // mark as the one next to the app in the dock. See
@@ -687,32 +677,35 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .text_size(sp(14.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            // A placeholder name: the binary is `qc`, the crate is
-                            // `qcode`, and this is the product label the window
-                            // shows. Renaming it is a one-string change.
-                            .child(product_name()),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            // 与前面「QCode」的距离多一个空白符（gap_1 → gap_2）。
+                            .gap_2()
+                            .min_w(px(0.0))
+                            .child(
+                                div()
+                                    // QCode 稍放大：14 → 15。
+                                    .text_size(sp(15.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .child("QCode"),
+                            )
+                            .child(
+                                // 黑底白字的「AI 工具」徽标：给文字留足内边距
+                                //（左右 4px、上下 2px），避免文字压到框边。
+                                div()
+                                    .bg(rgb(0x000000))
+                                    .text_color(rgb(0xffffff))
+                                    .text_size(sp(10.0))
+                                    .px(px(4.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .whitespace_nowrap()
+                                    .child("AI 工具"),
+                            ),
                     ),
-            )
-            .child(
-                Button::new("collapse-sidebar")
-                    // 与 dsh 的「收起侧边栏」同款：带边框的面板图标（PanelLeft
-                    // 轮廓，16px）；背景与「新建任务」按钮一致——常态无色、
-                    // 悬浮/按下灰色底。
-                    .icon(IconName::PanelLeft)
-                    .tooltip(qcode_i18n::tr("gui.sidebar.rail.collapse"))
-                    .accessibility_label(qcode_i18n::tr("gui.sidebar.rail.collapse"))
-                    .custom(
-                        ButtonCustomVariant::new(cx)
-                            .color(cx.theme().transparent)
-                            .hover(rgb(0x888888).opacity(0.2).into())
-                            .active(rgb(0x888888).opacity(0.45).into())
-                            .foreground(cx.theme().button_foreground),
-                    )
-                    .on_click(cx.listener(|this, _, _window, cx| this.toggle_sidebar(cx))),
             )
     }
 
@@ -736,7 +729,8 @@ impl Shell {
             .justify_between()
             .w_full()
             .px_2()
-            .pt_2()
+            // 段头上方留白加大（pt_2 → pt_3）：与上方 logo/列表的距离更宽松。
+            .pt_3()
             .pb_1()
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
@@ -792,7 +786,7 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .text_size(sp(15.0))
+                            .text_size(sp(14.0))
                             .text_color(foreground)
                             // Icons are fixed pixels while text scales with
                             // `font_size`, so a long label is the only part that
@@ -1042,7 +1036,8 @@ impl Shell {
             .justify_between()
             .w_full()
             .px_2()
-            .pt_2()
+            // 段头上方留白加大（pt_2 → pt_3）：与上方 logo/列表的距离更宽松。
+            .pt_3()
             .pb_1()
             .cursor_pointer()
             .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
@@ -1090,7 +1085,7 @@ impl Shell {
                     )
                     .child(
                         div()
-                            .text_size(sp(15.0))
+                            .text_size(sp(14.0))
                             .text_color(foreground)
                             .whitespace_nowrap()
                             .overflow_hidden()

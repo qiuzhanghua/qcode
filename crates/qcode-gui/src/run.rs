@@ -134,7 +134,7 @@ pub fn run(
             if let Some(single) = single {
                 single.serve(activator(tray_tx));
             }
-            let window_options = window_icon::attach(match prefs.window_geometry.as_ref() {
+            let mut window_options = match prefs.window_geometry.as_ref() {
                 Some(geometry) => WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
                         point(px(geometry.x), px(geometry.y)),
@@ -158,7 +158,17 @@ pub fn run(
                         ..Default::default()
                     }
                 }
+            };
+            // 自绘标题栏：隐藏系统标题栏（Windows/macOS），由 `render::TitleBar`
+            // 绘制并处理拖拽与最小化/最大化/关闭。Windows 走 `window_control_area`
+            // hit-test，macOS 走 traffic lights + `app_owns_titlebar_drag`。
+            window_options.titlebar = Some(TitlebarOptions {
+                title: Some(qcode_i18n::tr("gui.setup.window_title").into()),
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(9.0), px(9.0))),
             });
+            window_options.app_owns_titlebar_drag = true;
+            let window_options = window_icon::attach(window_options);
             let zoom = zoom_keystrokes(cx.platform_info().is_mac());
             // Image paste is Ctrl+Shift+V (Cmd+Shift+V on a mac keyboard) rather
             // than Ctrl+V so the two never collide. It is bound twice per stroke:
