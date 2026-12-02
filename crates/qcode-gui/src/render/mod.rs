@@ -108,7 +108,7 @@ fn sidebar_handle() -> gpui_kit::base::ResizeHandleRenderer {
 const TOOLBAR_H: f32 = 38.0;
 
 /// 工具栏按钮的图标尺寸（折叠/搜索两个图形按钮）。
-const TOOLBAR_GLYPH: f32 = 16.0;
+const TOOLBAR_GLYPH: f32 = 18.0;
 
 /// 工具栏文字按钮（应用/编辑/查看）的字号，用 `px()` 与图标同单位
 /// （`sp()` 会随字体缩放轴放大，与图标不一致）。
@@ -366,7 +366,7 @@ impl Shell {
                 .color(app.theme().transparent)
                 .hover(rgb(0x888888).opacity(0.2).into())
                 .active(rgb(0x888888).opacity(0.45).into())
-                .foreground(app.theme().button_foreground)
+                .foreground(rgb(0x606060).into())
         };
         let sidebar = cx.theme().sidebar;
         let drag_state = window.use_state(cx, |_, _| TitleBarDrag { should_move: false });
