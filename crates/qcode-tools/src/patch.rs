@@ -56,8 +56,27 @@ impl Tool for ApplyPatch {
         }
     }
 
-    fn approval(&self, _ctx: &ToolContext, _args: &Value) -> ApprovalClass {
-        ApprovalClass::BulkWrite
+    fn approval(&self, ctx: &ToolContext, args: &Value) -> ApprovalClass {
+        // 与 execute 同一套解析 + 落点判定：全部目标落在可写根内 → 放行（等价
+        // dsh 对工作区内多文件写直接放行的做法）；任一越界 / 解析失败 → 提权。
+        let Some(diff) = args.get("diff").and_then(Value::as_str) else {
+            return ApprovalClass::WriteOutside;
+        };
+        let Some(paths) = patch_write_paths(diff) else {
+            return ApprovalClass::WriteOutside;
+        };
+        if paths.is_empty() {
+            return ApprovalClass::WriteOutside;
+        }
+        if paths.iter().all(|path| {
+            path::resolve_ctx(ctx, path, Access::Write).is_ok_and(|resolved| {
+                resolved.root.access == qcode_core::task::RootAccess::ReadWrite
+            })
+        }) {
+            ApprovalClass::WriteInside
+        } else {
+            ApprovalClass::WriteOutside
+        }
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
@@ -321,6 +340,34 @@ fn parse_hunk_header(line: &str) -> Result<Option<(usize, usize, usize)>, ToolEr
     };
 
     Ok(Some((number(1, 0)?, number(2, 1)?, number(4, 1)?)))
+}
+
+/// The workspace-relative paths `apply_patch` would write, if the diff parses and
+/// every header names a valid relative target. Shared by [`ApplyPatch::approval`]
+/// so classification and execution agree on which files a patch touches, without
+/// one re-implementing the other's `a/` / `b/` / `/dev/null` handling.
+fn patch_write_paths(diff: &str) -> Option<Vec<String>> {
+    let patches = parse_patch(diff).ok()?;
+    let mut paths = Vec::with_capacity(patches.len());
+    for patch in &patches {
+        let raw = if patch.is_create() {
+            if patch.is_delete() {
+                return None;
+            }
+            &patch.new_path
+        } else {
+            &patch.old_path
+        };
+        let trimmed = raw
+            .strip_prefix("a/")
+            .or_else(|| raw.strip_prefix("b/"))
+            .unwrap_or(raw);
+        if validate_relative(trimmed).is_err() {
+            return None;
+        }
+        paths.push(trimmed.to_string());
+    }
+    Some(paths)
 }
 
 /// One planned change. `content = None` means delete.
@@ -706,11 +753,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn approval_defaults_to_bulk_write() {
+    fn approval_follows_where_the_patch_writes() {
         let dir = tempfile::tempdir().unwrap();
+        let ctx = ToolContext::for_test(dir.path());
+        // 全部落在工作区内 → 直接放行（等价 dsh 的工作区内多文件写）。
+        let inside = "--- a/file.txt\n+++ b/file.txt\n@@ -1,1 +1,1 @@\n-a\n+b\n";
         assert_eq!(
-            ApplyPatch.approval(&ToolContext::for_test(dir.path()), &json!({})),
-            ApprovalClass::BulkWrite
+            ApplyPatch.approval(&ctx, &json!({ "diff": inside })),
+            ApprovalClass::WriteInside
+        );
+        // 越界（绝对路径）→ 提权。
+        let outside = "--- /etc/passwd\n+++ /etc/passwd\n@@ -1,1 +1,1 @@\n-a\n+b\n";
+        assert_eq!(
+            ApplyPatch.approval(&ctx, &json!({ "diff": outside })),
+            ApprovalClass::WriteOutside
+        );
+        // 解析不出目标 → 保守提权。
+        assert_eq!(
+            ApplyPatch.approval(&ctx, &json!({})),
+            ApprovalClass::WriteOutside
         );
     }
 

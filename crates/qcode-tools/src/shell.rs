@@ -192,10 +192,10 @@ struct ShellArgs {
     /// that is known not to end on its own — a dev server, a watcher, `tail -f`.
     #[serde(default)]
     background: Option<bool>,
-    /// Escalation request (SANDBOX-MODE.md): ask to run at a wider write scope.
-    /// Only set when the command genuinely needs it — e.g. writes outside the
-    /// workspace, direct network, or system-level changes. Must carry a
-    /// `justification`; the user sees both before approving.
+    /// Escalation request (SANDBOX-MODE.md): a one-shot retry of the exact
+    /// command the sandbox just denied, at the narrowest wider write scope plus a
+    /// `justification` the user sees before approving. Not for speculative use —
+    /// omit it and let the sandbox report the write-scope failure first.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     sandbox_permissions: Option<String>,
     /// The model's reason for escalating; required with `sandbox_permissions`.
@@ -236,7 +236,7 @@ impl Tool for RunShell {
                     "sandbox_permissions": {
                         "type": "string",
                         "enum": ["read_only", "workspace_write", "full_access"],
-                        "description": "Ask to run at a wider write scope. Only set this when the command needs it (writes outside the workspace, direct network, system-level changes); you will be prompted for approval. Omit it for normal workspace commands."
+                        "description": "One-shot retry of the exact command the sandbox just denied: the narrowest wider write scope it needs, plus justification. The retry prompts the user for approval. Omit it for normal workspace commands — the sandbox reports write-scope failures rather than pre-judging them here."
                     },
                     "justification": {
                         "type": "string",
