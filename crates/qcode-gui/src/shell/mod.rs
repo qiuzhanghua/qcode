@@ -33,6 +33,32 @@ pub enum SidebarSection {
     Schedule,
 }
 
+/// 关于弹窗的展示数据：打开时读一次 config 缓存（渲染时不再做文件系统调用）。
+pub(crate) struct AboutSummary {
+    pub(crate) version: String,
+    pub(crate) config_path: String,
+    pub(crate) data_dir: String,
+    /// 默认模型（provider · model）；config 读失败时放错误串。
+    pub(crate) default_model: String,
+    /// 提供方 / 定价 / 审批规则 / MCP 服务器计数；读失败时为空。
+    pub(crate) counts: String,
+}
+
+/// 「检查更新」弹窗的内容。
+pub(crate) enum UpdateCheckState {
+    /// 本地与远程版本一致：只展示当前版本。
+    UpToDate { current: String },
+    /// 远程有新版本：展示最新版本与本地版本，等用户点「进行更新」。
+    Available { latest: String, current: String },
+}
+
+/// 更新子进程的任务类型：先 `Check` 查版本，用户确认后 `Install`。
+#[derive(Clone, Copy)]
+pub(crate) enum UpdateJob {
+    Check,
+    Install,
+}
+
 pub(crate) struct Shell {
     /// 当前任务的那一份视图。任务专属的状态全在这里（ADR-0058 §4）；窗口级
     /// 的东西（任务列表、侧栏、设置窗口、托盘）留在 `Shell` 上。
@@ -76,6 +102,22 @@ pub(crate) struct Shell {
     /// 会话与定时任务；重新打开弹窗时清空。
     pub(crate) search_query: String,
     pub(crate) _search_subscription: gpui_kit::Subscription,
+    /// 标题栏「应用」下拉菜单是否展开。
+    pub(crate) apps_menu_open: bool,
+    /// 标题栏「编辑」下拉菜单是否展开。
+    pub(crate) edit_menu_open: bool,
+    /// 标题栏「查看」下拉菜单是否展开。
+    pub(crate) view_menu_open: bool,
+    /// 「关于 QCode」弹窗是否打开。
+    pub(crate) about_open: bool,
+    /// 关于弹窗的展示数据（打开时读一次 config 缓存，避免渲染时做文件系统调用）。
+    pub(crate) about_summary: Option<AboutSummary>,
+    /// 「检查更新」正在执行（检查或安装子进程还没回结果）。
+    pub(crate) update_pending: bool,
+    /// 「检查更新」结果弹窗（`None` = 不显示）。
+    pub(crate) update_check: Option<UpdateCheckState>,
+    /// 更新子进程的结果通道：`Ok((任务, stdout))` / `Err(错误串)`。
+    pub(crate) update_rx: Option<std::sync::mpsc::Receiver<Result<(UpdateJob, String), String>>>,
     /// Filters the task list by title or short id.
     /// Set by the Textarea's PressEnter event; consumed in render where a Window exists.
     pub(crate) pending_send: bool,
@@ -394,6 +436,14 @@ impl Shell {
             search_input,
             search_query: String::new(),
             _search_subscription: search_subscription,
+            apps_menu_open: false,
+            edit_menu_open: false,
+            view_menu_open: false,
+            about_open: false,
+            about_summary: None,
+            update_pending: false,
+            update_check: None,
+            update_rx: None,
             busy_delivery,
             view: MainView::default(),
             terminals: crate::terminal::Terminals::default(),
@@ -818,6 +868,10 @@ impl Shell {
         }
         if refresh {
             self.refresh_tasks();
+        }
+        // 「检查更新」子进程的结果回收（ticker 每 ~1s 到这里一次）。
+        if self.update_pending {
+            self.reap_update_result(cx);
         }
         if resync {
             self.sync_scroller(cx);

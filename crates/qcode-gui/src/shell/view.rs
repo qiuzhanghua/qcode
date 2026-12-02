@@ -427,6 +427,25 @@ impl Shell {
         cx.notify();
     }
 
+    /// 重置缩放：把字体轴恢复到默认字号（等价按 Ctrl/Cmd+0）。
+    pub(crate) fn reset_zoom(&mut self, cx: &mut Context<Self>) {
+        let next = crate::gui_prefs::DEFAULT_FONT_SIZE;
+        let current = FONT_SIZE_PX.load(std::sync::atomic::Ordering::Relaxed);
+        if next == current {
+            return;
+        }
+        self.prefs.font_size = next;
+        FONT_SIZE_PX.store(next, std::sync::atomic::Ordering::Relaxed);
+        if let Err(error) = GuiPreferences::update(&self.data_dir, |prefs| prefs.font_size = next) {
+            self.ui.app.push_notice(qcode_i18n::trp(
+                "gui.notice.cannot_save_gui_json",
+                &[error.to_string().as_str()],
+            ));
+        }
+        self.prefs.apply(cx);
+        cx.notify();
+    }
+
     /// 记下刚被点中的复制按钮，让它短暂显示「已复制」。过期由
     /// `copied_recently` 按时间判断，不需要额外的定时器。
     pub(crate) fn mark_copied(&mut self, flash: String, cx: &mut Context<Self>) {
@@ -567,6 +586,158 @@ impl Shell {
         cx.notify();
     }
 
+    /// 打开「关于 QCode」弹窗：读一次 config 缓存展示数据（不再在渲染里做
+    /// 文件系统调用），内容对齐设置页 About（版本 / 说明 / 路径 / 默认模型 / 计数）。
+    pub(crate) fn open_about(&mut self, cx: &mut Context<Self>) {
+        self.apps_menu_open = false;
+        let version = env!("CARGO_PKG_VERSION").to_string();
+        let config_path = self.config_path.display().to_string();
+        let data_dir = self.data_dir.display().to_string();
+        let summary = match qcode_kernel::config::load(&self.config_path) {
+            Ok(config) => AboutSummary {
+                default_model: format!(
+                    "{} · {}",
+                    config
+                        .default_model
+                        .provider
+                        .unwrap_or_else(|| "(none)".into()),
+                    config
+                        .default_model
+                        .model
+                        .unwrap_or_else(|| "(provider default)".into()),
+                ),
+                counts: format!(
+                    "{} · {} · {} · {}",
+                    config.providers.len(),
+                    config.pricing.len(),
+                    config.approval.rules.len(),
+                    config.mcp.servers.len(),
+                ),
+                version,
+                config_path,
+                data_dir,
+            },
+            Err(error) => AboutSummary {
+                default_model: format!("cannot read config: {error}"),
+                counts: String::new(),
+                version,
+                config_path,
+                data_dir,
+            },
+        };
+        self.about_summary = Some(summary);
+        self.about_open = true;
+        cx.notify();
+    }
+
+    /// 点击「检查更新」：先跑 `qc update --check` 查本地与远程版本，结果经
+    /// mpsc 通道由 `poll` 回收后弹「检查更新」框——一致只显示版本号；不一致
+    /// 展示两版本号，等用户点「进行更新」才真正安装。
+    pub(crate) fn run_update_check(&mut self, cx: &mut Context<Self>) {
+        if self.update_pending {
+            return;
+        }
+        self.apps_menu_open = false;
+        self.update_check = None;
+        self.update_pending = true;
+        self.ui
+            .app
+            .push_notice(qcode_i18n::tr("gui.apps.update.checking").into_owned());
+        self.spawn_updater(UpdateJob::Check, cx);
+    }
+
+    /// 点「检查更新」弹框里的「进行更新」：真正执行安装。
+    pub(crate) fn start_update_install(&mut self, cx: &mut Context<Self>) {
+        self.update_check = None;
+        self.update_pending = true;
+        self.ui
+            .app
+            .push_notice(qcode_i18n::tr("gui.apps.update.installing").into_owned());
+        self.spawn_updater(UpdateJob::Install, cx);
+    }
+
+    /// spawn 一个 `qc update` 子进程（`Check` → `--check`，`Install` → `--yes`）。
+    fn spawn_updater(&mut self, job: UpdateJob, cx: &mut Context<Self>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.update_rx = Some(rx);
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|path| path.parent().map(|dir| dir.to_path_buf()));
+        std::thread::spawn(move || {
+            let result = run_updater(&exe_dir, job);
+            let _ = tx.send(result.map(|stdout| (job, stdout)));
+        });
+        cx.notify();
+    }
+
+    /// `poll`（每 ~1s 的 ticker）里回收更新子进程结果。
+    pub(crate) fn reap_update_result(&mut self, cx: &mut Context<Self>) {
+        let Some(rx) = self.update_rx.take() else {
+            return;
+        };
+        match rx.try_recv() {
+            Ok(Ok((job, stdout))) => {
+                self.update_pending = false;
+                match job {
+                    UpdateJob::Check => self.finish_update_check(&stdout, cx),
+                    UpdateJob::Install => self.finish_update_install(&stdout, cx),
+                }
+            }
+            Ok(Err(error)) => {
+                self.update_pending = false;
+                self.ui.app.push_notice(error);
+            }
+            Err(std::sync::mpsc::TryRecvError::Empty) => {
+                // 还没结束：rx 放回去，下个 tick 再收。
+                self.update_rx = Some(rx);
+                return;
+            }
+            Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                self.update_pending = false;
+            }
+        }
+        cx.notify();
+    }
+
+    /// 检查阶段的结果：一致 → `UpToDate` 弹框；有新版 → `Available` 弹框。
+    fn finish_update_check(&mut self, stdout: &str, cx: &mut Context<Self>) {
+        let tokens = version_tokens(stdout);
+        match (tokens.first().cloned(), tokens.get(1).cloned()) {
+            (Some(current), Some(latest)) if version_newer(&latest, &current) => {
+                self.update_check = Some(UpdateCheckState::Available { latest, current });
+            }
+            (Some(current), _) => {
+                self.update_check = Some(UpdateCheckState::UpToDate { current });
+            }
+            _ => {
+                let snippet = stdout.chars().take(200).collect::<String>();
+                self.ui
+                    .app
+                    .push_notice(qcode_i18n::trp("gui.apps.update.unparsable", &[snippet]));
+            }
+        }
+        cx.notify();
+    }
+
+    /// 安装阶段的结果：成功 → notice「已更新到…」。
+    fn finish_update_install(&mut self, stdout: &str, cx: &mut Context<Self>) {
+        let tokens = version_tokens(stdout);
+        match (tokens.first(), tokens.get(1)) {
+            (Some(current), Some(latest)) if version_newer(latest, current) => {
+                self.ui
+                    .app
+                    .push_notice(qcode_i18n::trp("gui.apps.update.updated", &[latest]));
+            }
+            _ => {
+                let snippet = stdout.chars().take(200).collect::<String>();
+                self.ui
+                    .app
+                    .push_notice(qcode_i18n::trp("gui.apps.update.unparsable", &[snippet]));
+            }
+        }
+        cx.notify();
+    }
+
     /// Open one sidebar section: make sure it is expanded (a collapsed section
     /// gets expanded, an open one stays open). The other section keeps its own
     /// state — the two fold independently. Used by places that need a section
@@ -661,4 +832,76 @@ impl Shell {
         }
         let _ = cx;
     }
+}
+
+/// 定位同目录的 `qc` 并执行 `qc update`（`Check` → `--check` 只查版本；
+/// `Install` → `--yes` 免确认安装），返回 stdout 或错误串。`qc` 与 GUI 同目录
+/// （更新目标是 qc/qcd，不覆盖 GUI 自身）。
+fn run_updater(exe_dir: &Option<std::path::PathBuf>, job: UpdateJob) -> Result<String, String> {
+    let dir = exe_dir
+        .as_ref()
+        .ok_or_else(|| qcode_i18n::tr("gui.apps.update.cannot_locate_exe").into_owned())?;
+    let qc = dir.join(if cfg!(target_os = "windows") {
+        "qc.exe"
+    } else {
+        "qc"
+    });
+    if !qc.is_file() {
+        return Err(qcode_i18n::trp(
+            "gui.apps.update.no_updater",
+            &[qc.display().to_string()],
+        ));
+    }
+    let args: &[&str] = match job {
+        UpdateJob::Check => &["update", "--check"],
+        UpdateJob::Install => &["update", "--yes"],
+    };
+    let output = std::process::Command::new(&qc)
+        .args(args)
+        .output()
+        .map_err(|error| qcode_i18n::trp("gui.apps.update.cannot_run", &[error.to_string()]))?;
+    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
+    let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    if output.status.success() {
+        Ok(stdout)
+    } else {
+        Err(format!("{stdout} {stderr}").trim().to_string())
+    }
+}
+
+/// 从输出里按序抽取版本号 token（`v0.22.1` / `0.22.1`）：`qc update` 先打印
+/// 「当前版本」再打印「最新版本」，所以前两个 token 即两者。版本号是语言无关的，
+/// 解析它比解析翻译后的文案可靠。
+fn version_tokens(text: &str) -> Vec<String> {
+    let bytes = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'v' && bytes.get(i + 1).is_some_and(|byte| byte.is_ascii_digit()) {
+            let mut j = i + 1;
+            while j < bytes.len() && (bytes[j].is_ascii_digit() || bytes[j] == b'.') {
+                j += 1;
+            }
+            let token = &text[i..j];
+            if token[1..].contains('.') {
+                out.push(token.to_string());
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+/// `latest` 是否比 `current` 新（按数字分量逐段比较，`v` 前缀忽略）。
+fn version_newer(latest: &str, current: &str) -> bool {
+    let parts = |version: &str| -> Vec<u64> {
+        version
+            .trim_start_matches('v')
+            .split('.')
+            .filter_map(|part| part.parse::<u64>().ok())
+            .collect()
+    };
+    parts(latest) > parts(current)
 }

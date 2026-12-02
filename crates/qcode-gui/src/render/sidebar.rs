@@ -484,9 +484,9 @@ impl Shell {
                 .cursor_pointer()
                 .when(active, |this| this.bg(row_active))
                 .when(!active, |this| this.hover(|style| style.bg(row_hover)))
-                // 行高 +2、行距 −2：灰底变高、留白收紧，整体节奏（行距总和）
-                // 不变。
-                .when(!rows.is_empty(), |this| this.mt(px(6.0)))
+                // 行距收紧：每行 mt(6) → mt(2)，配合容器 gap_0p5，行间距
+                // 从 8px 缩到 4px。
+                .when(!rows.is_empty(), |this| this.mt(px(2.0)))
                 .id(format!("task-row-{}", row.task.id))
                 .on_hover(cx.listener(move |this, hovered: &bool, _window, cx| {
                     if *hovered {
@@ -1302,7 +1302,7 @@ impl Shell {
             .w_full()
             .flex()
             .flex_col()
-            // 行高已 +2（见行内 min_h），行距 gap 同步移除，整体节奏不变。
+            // 行距靠行内 min_h 控制（无 gap），行高收紧见行内 min_h(28)。
             .px_2()
             .overflow_y_scroll()
             .when(self.schedule_tasks.is_empty(), |this| {
@@ -1357,7 +1357,8 @@ impl Shell {
                     .items_center()
                     .gap_1()
                     .w_full()
-                    .min_h(px(32.0))
+                    // 行高 32 → 28：内容单行，高度收紧让列表更紧凑。
+                    .min_h(px(28.0))
                     .px_2()
                     .rounded(px(6.0))
                     .id(format!("schedule-row-{}", task.id))

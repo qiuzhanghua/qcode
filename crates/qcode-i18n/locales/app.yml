@@ -543,6 +543,145 @@ gui:
     no_results:
       en: No matching results
       zh-CN: 没有匹配的结果
+  # 标题栏「应用」菜单与关于/更新弹窗（render/mod.rs、render/dialogs.rs）。
+  apps:
+    menu:
+      about:
+        en: About QCode
+        zh-CN: 关于 QCode
+      check_update:
+        en: Check for Updates
+        zh-CN: 检查更新
+      quit:
+        en: Quit
+        zh-CN: 退出
+    about:
+      title:
+        en: About QCode
+        zh-CN: 关于 QCode
+      description:
+        en: "QCode desktop. Saving applies to the open window when every session is idle: the kernel is rebuilt in place, no restart and no second window. A turn that is still running finishes first."
+        zh-CN: "QCode 桌面应用。当所有会话都空闲时，保存会应用到当前打开的窗口：内核原地重建，无需重启，也不会再开第二个窗口。仍在运行的回合会先结束。"
+      version:
+        en: Version
+        zh-CN: 版本
+      config:
+        en: Config
+        zh-CN: 配置文件
+      data_dir:
+        en: Data directory
+        zh-CN: 数据目录
+      default_model:
+        en: Default model
+        zh-CN: 默认模型
+      counts:
+        en: "Providers / Pricing / Approval rules / MCP servers"
+        zh-CN: 提供方 / 定价 / 审批规则 / MCP 服务器
+    update:
+      checking:
+        en: Checking for updates…
+        zh-CN: 正在检查更新…
+      installing:
+        en: Updating QCode…
+        zh-CN: 正在更新…
+      up_to_date:
+        en: You are up to date
+        zh-CN: 已是最新版本
+      current_version:
+        en: "Current version: %{0}"
+        zh-CN: "当前版本：%{0}"
+      latest_version:
+        en: "Latest version: %{0}"
+        zh-CN: "最新版本：%{0}"
+      local_version:
+        en: "Local version: %{0}"
+        zh-CN: "本地版本：%{0}"
+      update_now:
+        en: Update Now
+        zh-CN: 进行更新
+      updated:
+        en: "Updated to %{0}. Restart qc/qcd to apply."
+        zh-CN: "已更新到 %{0}，重启 qc/qcd 后生效。"
+      no_updater:
+        en: "Updater not found: %{0}"
+        zh-CN: "找不到更新程序：%{0}"
+      cannot_run:
+        en: "Failed to run updater: %{0}"
+        zh-CN: "运行更新程序失败：%{0}"
+      cannot_locate_exe:
+        en: Cannot locate the application directory
+        zh-CN: 无法定位应用程序目录
+      unparsable:
+        en: "Update check failed: %{0}"
+        zh-CN: "检查更新失败：%{0}"
+  # 标题栏「编辑」下拉菜单（render/mod.rs `render_edit_menu`）。快捷键
+  # 标注本身是键名，en 与 zh-CN 保持一致。
+  edit:
+    menu:
+      undo:
+        en: Undo
+        zh-CN: 撤销
+      redo:
+        en: Redo
+        zh-CN: 重做
+      cut:
+        en: Cut
+        zh-CN: 剪切
+      copy:
+        en: Copy
+        zh-CN: 复制
+      paste:
+        en: Paste
+        zh-CN: 粘贴
+      delete:
+        en: Delete
+        zh-CN: 删除
+      select_all:
+        en: Select All
+        zh-CN: 全选
+      key_undo:
+        en: Ctrl+Z
+        zh-CN: Ctrl+Z
+      key_redo:
+        en: Ctrl+Y
+        zh-CN: Ctrl+Y
+      key_cut:
+        en: Ctrl+X
+        zh-CN: Ctrl+X
+      key_copy:
+        en: Ctrl+C
+        zh-CN: Ctrl+C
+      key_paste:
+        en: Ctrl+V
+        zh-CN: Ctrl+V
+      key_delete:
+        en: Delete
+        zh-CN: Delete
+      key_select_all:
+        en: Ctrl+A
+        zh-CN: Ctrl+A
+  # 标题栏「查看」下拉菜单（render/mod.rs `render_view_menu`）。快捷键标注
+  # 是键名，en 与 zh-CN 保持一致。
+  view:
+    menu:
+      zoom_in:
+        en: Zoom In
+        zh-CN: 放大
+      zoom_out:
+        en: Zoom Out
+        zh-CN: 缩小
+      reset_zoom:
+        en: Reset Zoom
+        zh-CN: 重置缩放
+      key_zoom_in:
+        en: Ctrl+=
+        zh-CN: Ctrl+=
+      key_zoom_out:
+        en: Ctrl+-
+        zh-CN: Ctrl+-
+      key_zoom_reset:
+        en: Ctrl+0
+        zh-CN: Ctrl+0
   # 对话流（`render/transcript.rs`）。
   transcript:
     # 工具名 → 动词。**只是动词**：标识符（`run_shell`）不翻，见 `tool_label`。

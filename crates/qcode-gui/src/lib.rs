@@ -67,6 +67,7 @@ gpui_kit::actions!(
         ToggleThemeShortcut,
         ZoomInShortcut,
         ZoomOutShortcut,
+        ZoomResetShortcut,
         StopTurnShortcut,
         PrevTurnShortcut,
         NextTurnShortcut,
@@ -186,6 +187,22 @@ pub fn zoom_font_global(delta: i32, data_dir: &Path, cx: &mut gpui_kit::App) {
     if next == current as u32 {
         return;
     }
+    apply_font_size_global(next, data_dir, cx);
+}
+
+/// Reset the font axis back to the default size, from anywhere — the global
+/// `ZoomResetShortcut` fallback (the window-level handler is the normal path).
+pub fn zoom_font_reset_global(data_dir: &Path, cx: &mut gpui_kit::App) {
+    let next = crate::gui_prefs::DEFAULT_FONT_SIZE;
+    if next == FONT_SIZE_PX.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    apply_font_size_global(next, data_dir, cx);
+}
+
+/// Shared tail of the two global zoom paths: store the axis, persist it and
+/// re-render every window.
+fn apply_font_size_global(next: u32, data_dir: &Path, cx: &mut gpui_kit::App) {
     FONT_SIZE_PX.store(next, std::sync::atomic::Ordering::Relaxed);
     let mut prefs = GuiPreferences::load(data_dir);
     prefs.font_size = next;
@@ -337,6 +354,7 @@ pub struct ZoomKeystrokes {
     /// The shifted form of `zoom_in`; see [`zoom_keystrokes`].
     pub zoom_in_shifted: &'static str,
     pub zoom_out: &'static str,
+    pub zoom_reset: &'static str,
 }
 
 /// Whether font zoom is Cmd-based (macOS) or Ctrl-based (everywhere else).
@@ -362,12 +380,14 @@ pub fn zoom_keystrokes(is_mac: bool) -> ZoomKeystrokes {
             zoom_in: "cmd-=",
             zoom_in_shifted: "cmd-+",
             zoom_out: "cmd--",
+            zoom_reset: "cmd-0",
         }
     } else {
         ZoomKeystrokes {
             zoom_in: "ctrl-=",
             zoom_in_shifted: "ctrl-+",
             zoom_out: "ctrl--",
+            zoom_reset: "ctrl-0",
         }
     }
 }

@@ -209,6 +209,7 @@ pub fn run(
                 KeyBinding::new(zoom.zoom_in, ZoomInShortcut, None),
                 KeyBinding::new(zoom.zoom_in_shifted, ZoomInShortcut, None),
                 KeyBinding::new(zoom.zoom_out, ZoomOutShortcut, None),
+                KeyBinding::new(zoom.zoom_reset, ZoomResetShortcut, None),
                 KeyBinding::new("cmd-.", StopTurnShortcut, None),
                 KeyBinding::new("cmd-alt-up", PrevTurnShortcut, None),
                 KeyBinding::new("cmd-alt-down", NextTurnShortcut, None),
@@ -256,6 +257,10 @@ pub fn run(
             let zoom_data_dir = data_dir.clone();
             cx.on_action(move |_: &ZoomOutShortcut, cx| {
                 crate::zoom_font_global(-1, &zoom_data_dir, cx);
+            });
+            let zoom_data_dir = data_dir.clone();
+            cx.on_action(move |_: &ZoomResetShortcut, cx| {
+                crate::zoom_font_reset_global(&zoom_data_dir, cx);
             });
             let (window_handle, shell) =
                 gpui_kit::open_window(window_options, cx, move |window, cx| {

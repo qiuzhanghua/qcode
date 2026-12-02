@@ -178,7 +178,12 @@ impl Render for Shell {
                                 || shell.pending_quit
                                 || shell.pending_terminal_paste.is_some()
                                 || shell.ui.diff_view.is_some()
-                                || shell.search_open;
+                                || shell.search_open
+                                || shell.apps_menu_open
+                                || shell.edit_menu_open
+                                || shell.view_menu_open
+                                || shell.about_open
+                                || shell.update_check.is_some();
                             if open {
                                 shell.rename_task = None;
                                 shell.pending_root_delete = None;
@@ -190,6 +195,11 @@ impl Render for Shell {
                                 shell.pending_terminal_paste = None;
                                 shell.close_diff_view(cx);
                                 shell.search_open = false;
+                                shell.apps_menu_open = false;
+                                shell.edit_menu_open = false;
+                                shell.view_menu_open = false;
+                                shell.about_open = false;
+                                shell.update_check = None;
                                 cx.notify();
                             }
                         });
@@ -250,6 +260,9 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ZoomOutShortcut, _window, cx| {
                 this.zoom_font(-1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomResetShortcut, _window, cx| {
+                this.reset_zoom(cx);
             }))
             .on_action(
                 cx.listener(|this, _: &SendMessage, window, cx| this.send_prompt(window, cx)),
@@ -352,6 +365,8 @@ impl Render for Shell {
             .child(self.render_rename_dialog(cx))
             .child(self.render_schedule_form_dialog(cx))
             .child(self.render_quit_dialog(cx))
+            .child(self.render_about_dialog(cx))
+            .child(self.render_update_check_dialog(cx))
             // 搜索弹窗放最后：盖在所有弹窗之上。
             .child(self.render_search_dialog(window, cx))
     }
@@ -437,42 +452,103 @@ impl Shell {
                             })),
                     )
                     .child(
+                        div()
+                            .relative()
+                            .child(
+                                Button::new("toolbar-edit")
+                                    .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.edit"))
+                                    .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.edit"))
+                                    .custom(variant(cx))
+                                    .child(
+                                        div()
+                                            .text_size(px(TOOLBAR_TEXT))
+                                            .child(qcode_i18n::tr("gui.sidebar.toolbar.edit")),
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.edit_menu_open = !this.edit_menu_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(self.edit_menu_open, |this| {
+                                this.child(
+                                    deferred(
+                                        anchored()
+                                            .anchor(Anchor::TopLeft)
+                                            .offset(point(px(0.0), px(4.0)))
+                                            .snap_to_window_with_margin(px(8.0))
+                                            .child(self.render_edit_menu(cx)),
+                                    )
+                                    .with_priority(gpui_kit::base::POPUP_PRIORITY),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .child(
+                                Button::new("toolbar-view")
+                                    .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.view"))
+                                    .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.view"))
+                                    .custom(variant(cx))
+                                    .child(
+                                        div()
+                                            .text_size(px(TOOLBAR_TEXT))
+                                            .child(qcode_i18n::tr("gui.sidebar.toolbar.view")),
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.view_menu_open = !this.view_menu_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(self.view_menu_open, |this| {
+                                this.child(
+                                    deferred(
+                                        anchored()
+                                            .anchor(Anchor::TopLeft)
+                                            .offset(point(px(0.0), px(4.0)))
+                                            .snap_to_window_with_margin(px(8.0))
+                                            .child(self.render_view_menu(cx)),
+                                    )
+                                    .with_priority(gpui_kit::base::POPUP_PRIORITY),
+                                )
+                            }),
+                    )
+                    .child(
                         // 应用/编辑/查看为文字按钮。不能走 Button::label()：
                         // 内部按 self.size 强制 text_sm()（14px）覆盖外层
                         // text_size，所以用自定义 child 直接指定字号。
                         // 字号用 px()（与图标同单位）而不是 sp()：sp 会随字体
                         // 缩放轴放大，px 与图标尺寸一致。
-                        Button::new("toolbar-apps")
-                            .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.apps"))
-                            .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.apps"))
-                            .custom(variant(cx))
+                        // 「应用」排最后：菜单在下方弹出，靠近窗口右缘。
+                        div()
+                            .relative()
                             .child(
-                                div()
-                                    .text_size(px(TOOLBAR_TEXT))
-                                    .child(qcode_i18n::tr("gui.sidebar.toolbar.apps")),
-                            ),
-                    )
-                    .child(
-                        Button::new("toolbar-edit")
-                            .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.edit"))
-                            .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.edit"))
-                            .custom(variant(cx))
-                            .child(
-                                div()
-                                    .text_size(px(TOOLBAR_TEXT))
-                                    .child(qcode_i18n::tr("gui.sidebar.toolbar.edit")),
-                            ),
-                    )
-                    .child(
-                        Button::new("toolbar-view")
-                            .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.view"))
-                            .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.view"))
-                            .custom(variant(cx))
-                            .child(
-                                div()
-                                    .text_size(px(TOOLBAR_TEXT))
-                                    .child(qcode_i18n::tr("gui.sidebar.toolbar.view")),
-                            ),
+                                Button::new("toolbar-apps")
+                                    .accessibility_label(qcode_i18n::tr("gui.sidebar.toolbar.apps"))
+                                    .tooltip(qcode_i18n::tr("gui.sidebar.toolbar.apps"))
+                                    .custom(variant(cx))
+                                    .child(
+                                        div()
+                                            .text_size(px(TOOLBAR_TEXT))
+                                            .child(qcode_i18n::tr("gui.sidebar.toolbar.apps")),
+                                    )
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.apps_menu_open = !this.apps_menu_open;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(self.apps_menu_open, |this| {
+                                this.child(
+                                    deferred(
+                                        anchored()
+                                            .anchor(Anchor::TopLeft)
+                                            .offset(point(px(0.0), px(4.0)))
+                                            .snap_to_window_with_margin(px(8.0))
+                                            .child(self.render_apps_menu(cx)),
+                                    )
+                                    .with_priority(gpui_kit::base::POPUP_PRIORITY),
+                                )
+                            }),
                     ),
             )
             .child(
@@ -563,6 +639,299 @@ impl Shell {
                 WindowControlArea::Close,
                 true,
                 cx,
+            ))
+            .into_any_element()
+    }
+
+    /// 标题栏「应用」按钮的下拉菜单：关于QCode / 检查更新 / 退出。
+    fn render_apps_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let variant = |app: &gpui_kit::App| {
+            ButtonCustomVariant::new(app)
+                .color(app.theme().transparent)
+                .hover(rgb(0x888888).opacity(0.2).into())
+                .active(rgb(0x888888).opacity(0.45).into())
+                .foreground(app.theme().popover_foreground)
+        };
+        div()
+            .id("apps-menu-popover")
+            .w(px(168.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(8.0))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .p_1()
+            .text_color(theme.popover_foreground)
+            // 弹层盖在侧栏上方：拦截弹层内任意位置的点击，避免穿透到下层。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _window, cx| {
+                this.apps_menu_open = false;
+                cx.notify();
+            }))
+            .child(
+                Button::new("apps-about")
+                    .custom(variant(cx))
+                    .child(div().w_full().child(qcode_i18n::tr("gui.apps.menu.about")))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.open_about(cx);
+                    })),
+            )
+            .child(
+                Button::new("apps-update")
+                    .custom(variant(cx))
+                    .child(
+                        div()
+                            .w_full()
+                            .child(qcode_i18n::tr("gui.apps.menu.check_update")),
+                    )
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.run_update_check(cx);
+                    })),
+            )
+            // 灰线：把「退出」与上面两项隔开。
+            .child(div().h(px(1.0)).w_full().bg(theme.border))
+            .child(
+                Button::new("apps-quit")
+                    .custom(variant(cx))
+                    .child(div().w_full().child(qcode_i18n::tr("gui.apps.menu.quit")))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.apps_menu_open = false;
+                        this.request_quit(window, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// 标题栏「编辑」按钮的下拉菜单：撤销 / 重做 / 剪切 / 复制 / 粘贴 / 删除 /
+    /// 全选，左文字右快捷键，点击等价于按对应快捷键（dispatch 到输入框焦点）。
+    fn render_edit_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        type EditMenuAction = Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static>;
+        let theme = cx.theme();
+        let variant = |app: &gpui_kit::App| {
+            ButtonCustomVariant::new(app)
+                .color(app.theme().transparent)
+                .hover(rgb(0x888888).opacity(0.2).into())
+                .active(rgb(0x888888).opacity(0.45).into())
+                .foreground(app.theme().popover_foreground)
+        };
+        let divider = || div().h(px(1.0)).w_full().bg(theme.border);
+        // 每个菜单项：左文字 + 右快捷键，点击把对应 action dispatch 到输入框。
+        let item = |id: &'static str,
+                    label: std::borrow::Cow<'static, str>,
+                    key: std::borrow::Cow<'static, str>,
+                    action: EditMenuAction| {
+            let muted = theme.muted_foreground;
+            Button::new(id)
+                .custom(variant(cx))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(label.into_owned())
+                        .child(
+                            div()
+                                .text_size(sp(CAPTION_SIZE))
+                                .text_color(muted)
+                                .child(key.into_owned()),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.edit_menu_open = false;
+                    action(this, window, cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        div()
+            .id("edit-menu-popover")
+            .w(px(140.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(8.0))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .p_1()
+            .text_color(theme.popover_foreground)
+            // 弹层盖在侧栏上方：拦截弹层内任意位置的点击，避免穿透到下层。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _window, cx| {
+                this.edit_menu_open = false;
+                cx.notify();
+            }))
+            // 撤销 / 重做。
+            .child(item(
+                "edit-undo",
+                qcode_i18n::tr("gui.edit.menu.undo"),
+                qcode_i18n::tr("gui.edit.menu.key_undo"),
+                Box::new(|this, window, cx| {
+                    let handle = this.ui.input.read(cx).focus_handle(cx);
+                    handle.dispatch_action(&gpui_kit::base::input::Undo, window, cx);
+                }),
+            ))
+            .child(item(
+                "edit-redo",
+                qcode_i18n::tr("gui.edit.menu.redo"),
+                qcode_i18n::tr("gui.edit.menu.key_redo"),
+                Box::new(|this, window, cx| {
+                    let handle = this.ui.input.read(cx).focus_handle(cx);
+                    handle.dispatch_action(&gpui_kit::base::input::Redo, window, cx);
+                }),
+            ))
+            .child(divider())
+            // 剪切 / 复制 / 粘贴 / 删除。
+            .child(item(
+                "edit-cut",
+                qcode_i18n::tr("gui.edit.menu.cut"),
+                qcode_i18n::tr("gui.edit.menu.key_cut"),
+                Box::new(|this, window, cx| {
+                    let handle = this.ui.input.read(cx).focus_handle(cx);
+                    handle.dispatch_action(&gpui_kit::base::input::Cut, window, cx);
+                }),
+            ))
+            .child(item(
+                "edit-copy",
+                qcode_i18n::tr("gui.edit.menu.copy"),
+                qcode_i18n::tr("gui.edit.menu.key_copy"),
+                Box::new(|this, window, cx| {
+                    let handle = this.ui.input.read(cx).focus_handle(cx);
+                    handle.dispatch_action(&gpui_kit::base::input::Copy, window, cx);
+                }),
+            ))
+            .child(item(
+                "edit-paste",
+                qcode_i18n::tr("gui.edit.menu.paste"),
+                qcode_i18n::tr("gui.edit.menu.key_paste"),
+                Box::new(|this, window, cx| {
+                    let handle = this.ui.input.read(cx).focus_handle(cx);
+                    handle.dispatch_action(&gpui_kit::base::input::Paste, window, cx);
+                }),
+            ))
+            .child(item(
+                "edit-delete",
+                qcode_i18n::tr("gui.edit.menu.delete"),
+                qcode_i18n::tr("gui.edit.menu.key_delete"),
+                Box::new(|this, window, cx| {
+                    let handle = this.ui.input.read(cx).focus_handle(cx);
+                    handle.dispatch_action(&gpui_kit::base::input::Delete, window, cx);
+                }),
+            ))
+            .child(divider())
+            // 全选。
+            .child(item(
+                "edit-select-all",
+                qcode_i18n::tr("gui.edit.menu.select_all"),
+                qcode_i18n::tr("gui.edit.menu.key_select_all"),
+                Box::new(|this, window, cx| {
+                    let handle = this.ui.input.read(cx).focus_handle(cx);
+                    handle.dispatch_action(&gpui_kit::base::input::SelectAll, window, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
+    /// 标题栏「查看」按钮的下拉菜单：放大 / 缩小 / 重置缩放，左文字右快捷键，
+    /// 点击直接调整字体缩放轴（等价按对应快捷键）。
+    fn render_view_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        type ViewMenuAction = Box<dyn Fn(&mut Shell, &mut Context<Shell>) + 'static>;
+        let theme = cx.theme();
+        let variant = |app: &gpui_kit::App| {
+            ButtonCustomVariant::new(app)
+                .color(app.theme().transparent)
+                .hover(rgb(0x888888).opacity(0.2).into())
+                .active(rgb(0x888888).opacity(0.45).into())
+                .foreground(app.theme().popover_foreground)
+        };
+        let item = |id: &'static str,
+                    label: std::borrow::Cow<'static, str>,
+                    key: std::borrow::Cow<'static, str>,
+                    action: ViewMenuAction| {
+            let muted = theme.muted_foreground;
+            Button::new(id)
+                .custom(variant(cx))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(label.into_owned())
+                        .child(
+                            div()
+                                .text_size(sp(CAPTION_SIZE))
+                                .text_color(muted)
+                                .child(key.into_owned()),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    this.view_menu_open = false;
+                    action(this, cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        div()
+            .id("view-menu-popover")
+            .w(px(140.0))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(8.0))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .p_1()
+            .text_color(theme.popover_foreground)
+            // 弹层盖在侧栏上方：拦截弹层内任意位置的点击，避免穿透到下层
+            // （如「我的任务」段头）。菜单项 Button 自身消费点击，这里兜底
+            // 边距 / 间隙区域。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _window, cx| {
+                this.view_menu_open = false;
+                cx.notify();
+            }))
+            .child(item(
+                "view-zoom-in",
+                qcode_i18n::tr("gui.view.menu.zoom_in"),
+                qcode_i18n::tr("gui.view.menu.key_zoom_in"),
+                Box::new(|this, cx| this.zoom_font(1, cx)),
+            ))
+            .child(item(
+                "view-zoom-out",
+                qcode_i18n::tr("gui.view.menu.zoom_out"),
+                qcode_i18n::tr("gui.view.menu.key_zoom_out"),
+                Box::new(|this, cx| this.zoom_font(-1, cx)),
+            ))
+            .child(item(
+                "view-zoom-reset",
+                qcode_i18n::tr("gui.view.menu.reset_zoom"),
+                qcode_i18n::tr("gui.view.menu.key_zoom_reset"),
+                Box::new(|this, cx| this.reset_zoom(cx)),
             ))
             .into_any_element()
     }

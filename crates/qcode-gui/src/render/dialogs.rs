@@ -1,5 +1,6 @@
 use super::*;
 use crate::platform::pick_directory;
+use crate::shell::UpdateCheckState;
 use crate::shell::schedule::{ScheduleRuleKind, ScheduleTargetKind};
 use gpui_kit::component::date_picker::DatePicker;
 use gpui_kit::component::time_field::TimeField;
@@ -310,6 +311,213 @@ impl Shell {
                                             },
                                         )
                                     }),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
+    /// 「关于 QCode」弹窗：版本、说明、配置路径、数据目录、默认模型、计数。
+    pub(crate) fn render_about_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.about_open {
+            return div().into_any_element();
+        }
+        let Some(summary) = &self.about_summary else {
+            return div().into_any_element();
+        };
+        // 立刻解构为主题值（都是 Copy），结束对 `*cx` 的借用（同其它弹窗）。
+        let popover = cx.theme().popover;
+        let border = cx.theme().border;
+        let popover_foreground = cx.theme().popover_foreground;
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    // 点击遮罩（弹窗之外）关闭。
+                    this.about_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(600.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .rounded(px(10.0))
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .p_4()
+                    .text_color(popover_foreground)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(sp(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(qcode_i18n::tr("gui.apps.about.title")),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(sp(SECONDARY_SIZE))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(qcode_i18n::tr("gui.apps.about.description")),
+                    )
+                    .child(div().h(px(1.0)).w_full().bg(border))
+                    .child(about_value_row(
+                        cx,
+                        qcode_i18n::tr("gui.apps.about.version").into_owned(),
+                        &summary.version,
+                    ))
+                    .child(about_value_row(
+                        cx,
+                        qcode_i18n::tr("gui.apps.about.config").into_owned(),
+                        &summary.config_path,
+                    ))
+                    .child(about_value_row(
+                        cx,
+                        qcode_i18n::tr("gui.apps.about.data_dir").into_owned(),
+                        &summary.data_dir,
+                    ))
+                    .child(about_value_row(
+                        cx,
+                        qcode_i18n::tr("gui.apps.about.default_model").into_owned(),
+                        &summary.default_model,
+                    ))
+                    .child(about_value_row(
+                        cx,
+                        qcode_i18n::tr("gui.apps.about.counts").into_owned(),
+                        &summary.counts,
+                    ))
+                    .child(
+                        div().flex().flex_row().justify_end().child(
+                            Button::new("close-about")
+                                .label(qcode_i18n::tr("gui.main.close"))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.about_open = false;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 「检查更新」结果弹窗：一致 → 显示当前版本（只给关闭）；不一致 →
+    /// 显示最新/本地版本，点「进行更新」才真正安装。
+    pub(crate) fn render_update_check_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(state) = &self.update_check else {
+            return div().into_any_element();
+        };
+        // 立刻解构为主题值（都是 Copy），结束对 `*cx` 的借用（同其它弹窗）。
+        let popover = cx.theme().popover;
+        let border = cx.theme().border;
+        let popover_foreground = cx.theme().popover_foreground;
+        let muted = cx.theme().muted_foreground;
+        // 两态内容：第一行结论，第二行版本号；`show_update` 控制是否给
+        // 「进行更新」按钮。
+        let (lines, show_update) = match state {
+            UpdateCheckState::UpToDate { current } => (
+                vec![
+                    qcode_i18n::tr("gui.apps.update.up_to_date").into_owned(),
+                    qcode_i18n::trp("gui.apps.update.current_version", &[current]),
+                ],
+                false,
+            ),
+            UpdateCheckState::Available { latest, current } => (
+                vec![
+                    qcode_i18n::trp("gui.apps.update.latest_version", &[latest]),
+                    qcode_i18n::trp("gui.apps.update.local_version", &[current]),
+                ],
+                true,
+            ),
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.update_check = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(280.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .rounded(px(10.0))
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .p_4()
+                    .text_color(popover_foreground)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(sp(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(qcode_i18n::tr("gui.apps.menu.check_update")),
+                    )
+                    .children(lines.into_iter().map(|line| {
+                        div()
+                            .w_full()
+                            .text_size(sp(SECONDARY_SIZE))
+                            .text_color(muted)
+                            .child(line)
+                            .into_any_element()
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("close-update-check")
+                                    .label(qcode_i18n::tr("gui.main.close"))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.update_check = None;
+                                        cx.notify();
+                                    })),
+                            )
+                            .when(show_update, |this| {
+                                this.child(
+                                    Button::new("confirm-update")
+                                        .label(qcode_i18n::tr("gui.apps.update.update_now"))
+                                        .primary()
+                                        .on_click(cx.listener(|this, _, _window, cx| {
+                                            this.start_update_install(cx);
+                                        })),
                                 )
                             }),
                     ),
@@ -1289,6 +1497,20 @@ fn search_hint(text: String, cx: &mut Context<Shell>) -> AnyElement {
         .text_size(sp(SECONDARY_SIZE))
         .text_color(muted)
         .child(text)
+        .into_any_element()
+}
+
+/// 关于弹窗的一行「键：值」（键固定宽，值占满剩余宽度并允许长串断行）。
+fn about_value_row(cx: &mut Context<Shell>, label: String, value: &str) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    div()
+        .flex()
+        .flex_row()
+        .items_baseline()
+        .gap_2()
+        .text_size(sp(SECONDARY_SIZE))
+        .child(div().w(px(96.0)).text_color(muted).child(label))
+        .child(div().flex_1().min_w(px(0.0)).child(value.to_string()))
         .into_any_element()
 }
 
