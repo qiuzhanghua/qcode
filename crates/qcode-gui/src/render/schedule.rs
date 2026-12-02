@@ -403,18 +403,12 @@ impl Shell {
                                             .rounded(px(8.0))
                                             .border_1()
                                             .border_color(border)
-                                            // 主内容 = 执行的任务（prompt）；旧记录
-                                            // 没有则回退到发生时刻。
-                                            .child(div().text_size(sp(BODY_SIZE)).child(
-                                                if receipt.prompt.is_empty() {
-                                                    qcode_i18n::trp(
-                                                        "gui.schedule.detail.log.legacy_entry",
-                                                        &[receipt.occurrence_at.to_string()],
-                                                    )
-                                                } else {
-                                                    receipt.prompt.clone()
-                                                },
-                                            ))
+                                            // 标题 = 任务名；实体内容（prompt）不展示。
+                                            .child(
+                                                div()
+                                                    .text_size(sp(BODY_SIZE))
+                                                    .child(task.title.clone()),
+                                            )
                                             .child(
                                                 div()
                                                     .text_size(sp(CAPTION_SIZE))

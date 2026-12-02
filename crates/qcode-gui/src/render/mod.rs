@@ -177,7 +177,8 @@ impl Render for Shell {
                                 || shell.schedule_form.is_some()
                                 || shell.pending_quit
                                 || shell.pending_terminal_paste.is_some()
-                                || shell.ui.diff_view.is_some();
+                                || shell.ui.diff_view.is_some()
+                                || shell.search_open;
                             if open {
                                 shell.rename_task = None;
                                 shell.pending_root_delete = None;
@@ -188,6 +189,7 @@ impl Render for Shell {
                                 shell.pending_quit = false;
                                 shell.pending_terminal_paste = None;
                                 shell.close_diff_view(cx);
+                                shell.search_open = false;
                                 cx.notify();
                             }
                         });
@@ -350,6 +352,8 @@ impl Render for Shell {
             .child(self.render_rename_dialog(cx))
             .child(self.render_schedule_form_dialog(cx))
             .child(self.render_quit_dialog(cx))
+            // 搜索弹窗放最后：盖在所有弹窗之上。
+            .child(self.render_search_dialog(window, cx))
     }
 }
 
@@ -397,6 +401,8 @@ impl Shell {
                 div()
                     // 撑满工具栏高度 + 纵向居中，避免内容视觉偏上。
                     .h(px(TOOLBAR_H))
+                    // 左侧按钮组整体下移一点（配合外层 items_center 后净位移约 1px）。
+                    .mt(px(2.0))
                     .flex()
                     .flex_row()
                     .items_center()
@@ -425,7 +431,10 @@ impl Shell {
                             .child(
                                 Icon::new(IconName::Search)
                                     .with_size(Size::Size(px(TOOLBAR_GLYPH))),
-                            ),
+                            )
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_search(window, cx);
+                            })),
                     )
                     .child(
                         // 应用/编辑/查看为文字按钮。不能走 Button::label()：

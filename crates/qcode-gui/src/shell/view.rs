@@ -552,6 +552,21 @@ impl Shell {
         cx.notify();
     }
 
+    /// 打开全局搜索弹窗：刷新缓存保证结果最新、清空上次的查询词、聚焦输入框。
+    pub(crate) fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 会话标题 / 定时任务列表是缓存的，打开时刷新一次保证结果最新。
+        self.refresh_tasks();
+        // 与模型搜索一致：重新打开时清空查询词与输入框内容。
+        self.search_input.update(cx, |state, cx| {
+            state.set_value("", window, cx);
+        });
+        self.search_query = String::new();
+        self.search_open = true;
+        let focus = self.search_input.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
     /// Open one sidebar section: make sure it is expanded (a collapsed section
     /// gets expanded, an open one stays open). The other section keeps its own
     /// state — the two fold independently. Used by places that need a section

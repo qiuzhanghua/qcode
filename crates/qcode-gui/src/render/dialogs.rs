@@ -123,6 +123,199 @@ impl Shell {
             .into_any_element()
     }
 
+    /// 全局搜索弹窗：输入框 + 灰线 + 会话/任务结果区 + 定时任务结果区。
+    ///
+    /// 同时按名称（子串、大小写不敏感）搜索会话与定时任务；点击结果关闭弹窗
+    /// 并定位到对应会话 / 定时任务。
+    pub(crate) fn render_search_dialog(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if !self.search_open {
+            return div().into_any_element();
+        }
+        // 立刻解构为主题值（都是 Copy），结束对 `*cx` 的借用：后面
+        // `search_result_row` 等辅助函数要拿 `&mut cx`，若还挂着 theme 的
+        // 借用会冲突（同 render_schedule_form_dialog 的处理）。
+        let popover = cx.theme().popover;
+        let border = cx.theme().border;
+        let popover_foreground = cx.theme().popover_foreground;
+        let muted_foreground = cx.theme().muted_foreground;
+        // 弹窗最高不超过主界面高度的 70%（超出时结果区滚动）。
+        let max_h = px((window.bounds().size.height.as_f32() * 0.7).max(240.0));
+        let input = self.search_input.clone();
+        let query = self.search_query.trim().to_lowercase();
+        let has_query = !query.is_empty();
+        // 会话/任务：标题取 titles map（与侧栏显示一致，含乐观改名），缺失时兜底。
+        let task_matches: Vec<(String, String)> = self
+            .tasks
+            .iter()
+            .filter_map(|row| {
+                let title = self
+                    .titles
+                    .get(&row.task.id)
+                    .cloned()
+                    .unwrap_or_else(|| qcode_i18n::tr("gui.task.new_title").to_string());
+                title
+                    .to_lowercase()
+                    .contains(&query)
+                    .then_some((row.task.id.clone(), title))
+            })
+            .collect();
+        // 定时任务：按 ScheduledTask.title 匹配。
+        let schedule_matches: Vec<(String, String)> = self
+            .schedule_tasks
+            .iter()
+            .filter_map(|task| {
+                task.title
+                    .to_lowercase()
+                    .contains(&query)
+                    .then_some((task.id.clone(), task.title.clone()))
+            })
+            .collect();
+        let empty = task_matches.is_empty() && schedule_matches.is_empty();
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    // 点击遮罩（弹窗之外的任意位置）关闭。
+                    this.search_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(560.0))
+                    .max_h(max_h)
+                    .flex()
+                    .flex_col()
+                    .rounded(px(10.0))
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border)
+                    .p_4()
+                    .text_color(popover_foreground)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            // 点击弹窗内部不冒泡到遮罩，避免误关。
+                            cx.stop_propagation();
+                        }),
+                    )
+                    // 无边框的搜索输入行：放大镜 + 输入框（有内容时右侧自带清除叉）。
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::Search)
+                                    .with_size(Size::Size(px(14.0)))
+                                    .text_color(muted_foreground),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Input::new(&input)
+                                        .w_full()
+                                        .h(px(28.0))
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false)
+                                        .cleanable(true),
+                                ),
+                            ),
+                    )
+                    // 输入框与结果之间的灰线。
+                    .child(div().h(px(1.0)).w_full().mt_2().mb_2().bg(border))
+                    .child(
+                        div()
+                            .id("search-results")
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .gap_1()
+                            // 结果超出弹窗高度时纵向滚动（弹窗高度上限 = 窗口 70%）。
+                            .overflow_y_scroll()
+                            .min_h(px(0.0))
+                            .when(has_query && empty, |this| {
+                                this.child(search_hint(
+                                    qcode_i18n::tr("gui.search.no_results").to_string(),
+                                    cx,
+                                ))
+                            })
+                            .when(has_query && !task_matches.is_empty(), |this| {
+                                this.child(search_section_header(
+                                    qcode_i18n::tr("gui.sidebar.section.tasks").to_string(),
+                                    cx,
+                                ))
+                                .children(
+                                    task_matches.iter().map(|(id, title)| {
+                                        let id = id.clone();
+                                        let title = title.clone();
+                                        // 闭包内要独占一份 id：传给行的 `&id` 还挂着借用。
+                                        let nav_id = id.clone();
+                                        search_result_row(
+                                            "search-task",
+                                            &id,
+                                            &title,
+                                            cx,
+                                            move |this, window, cx| {
+                                                // 必须先关弹窗：resume 末尾会 focus_composer。
+                                                this.search_open = false;
+                                                // 保证任务区段展开，侧栏能看到高亮行。
+                                                this.open_sidebar_section(
+                                                    SidebarSection::Tasks,
+                                                    cx,
+                                                );
+                                                this.resume(nav_id.clone(), window, cx);
+                                            },
+                                        )
+                                    }),
+                                )
+                            })
+                            .when(has_query && !schedule_matches.is_empty(), |this| {
+                                this.child(search_section_header(
+                                    qcode_i18n::tr("gui.sidebar.section.schedule").to_string(),
+                                    cx,
+                                ))
+                                .children(
+                                    schedule_matches.iter().map(|(id, title)| {
+                                        let id = id.clone();
+                                        let title = title.clone();
+                                        // 闭包内要独占一份 id：传给行的 `&id` 还挂着借用。
+                                        let nav_id = id.clone();
+                                        search_result_row(
+                                            "search-schedule",
+                                            &id,
+                                            &title,
+                                            cx,
+                                            move |this, _window, cx| {
+                                                this.search_open = false;
+                                                // 保证定时任务区段展开，侧栏能看到高亮行。
+                                                this.open_sidebar_section(
+                                                    SidebarSection::Schedule,
+                                                    cx,
+                                                );
+                                                this.open_schedule_detail(&nav_id, cx);
+                                            },
+                                        )
+                                    }),
+                                )
+                            }),
+                    ),
+            )
+            .into_any_element()
+    }
     /// 手动创建定时任务的表单弹窗：名称 / 内容 / 周期 / 目标 / 审批超时。
     ///
     /// 周期与目标不再是手写表达式，而是下拉菜单：周期先选类型（每天 / 每周 /
@@ -1087,4 +1280,50 @@ fn weekday_labels() -> [std::borrow::Cow<'static, str>; 7] {
         qcode_i18n::tr("gui.schedule.weekday.fri"),
         qcode_i18n::tr("gui.schedule.weekday.sat"),
     ]
+}
+
+/// 全局搜索弹窗里的提示文案行（空查询引导 / 无结果）。
+fn search_hint(text: String, cx: &mut Context<Shell>) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    div()
+        .text_size(sp(SECONDARY_SIZE))
+        .text_color(muted)
+        .child(text)
+        .into_any_element()
+}
+
+/// 全局搜索弹窗的区段小标题（会话 / 定时任务）。
+fn search_section_header(text: String, cx: &mut Context<Shell>) -> AnyElement {
+    let muted = cx.theme().muted_foreground;
+    div()
+        .pt_1()
+        .text_size(sp(CAPTION_SIZE))
+        .text_color(muted)
+        .child(text)
+        .into_any_element()
+}
+
+/// 全局搜索弹窗的一行结果：点击后调用 `on_click` 完成定位与关窗。
+fn search_result_row(
+    id_prefix: &'static str,
+    id: &str,
+    title: &str,
+    cx: &mut Context<Shell>,
+    on_click: impl Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static,
+) -> AnyElement {
+    let sidebar_accent = cx.theme().sidebar_accent;
+    div()
+        .id(format!("{id_prefix}-{id}"))
+        .h(px(30.0))
+        .px_2()
+        .rounded(px(6.0))
+        .flex()
+        .items_center()
+        .text_size(sp(SECONDARY_SIZE))
+        .overflow_hidden()
+        .whitespace_nowrap()
+        .hover(move |style| style.bg(sidebar_accent.opacity(0.55)))
+        .on_click(cx.listener(move |this, _, window, cx| on_click(this, window, cx)))
+        .child(title.to_string())
+        .into_any_element()
 }

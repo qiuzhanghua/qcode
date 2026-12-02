@@ -68,6 +68,14 @@ pub(crate) struct Shell {
     /// 保护，会卡住整窗）。
     pub(crate) model_groups: Vec<(String, String, Vec<String>)>,
     pub(crate) _model_search_subscription: gpui_kit::Subscription,
+    /// 全局搜索弹窗是否打开（标题栏搜索按钮）。
+    pub(crate) search_open: bool,
+    /// 全局搜索弹窗顶部的输入框。
+    pub(crate) search_input: Entity<InputState>,
+    /// 当前搜索词：由 `search_input` 的 Change 事件写入，render 时用它过滤
+    /// 会话与定时任务；重新打开弹窗时清空。
+    pub(crate) search_query: String,
+    pub(crate) _search_subscription: gpui_kit::Subscription,
     /// Filters the task list by title or short id.
     /// Set by the Textarea's PressEnter event; consumed in render where a Window exists.
     pub(crate) pending_send: bool,
@@ -348,6 +356,18 @@ impl Shell {
                 }
             },
         );
+        // 全局搜索弹窗的输入框：Change 事件写入搜索词。
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(qcode_i18n::tr("gui.search.placeholder").to_string())
+        });
+        let search_subscription =
+            cx.subscribe(&search_input, |shell, _input, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::Change) {
+                    shell.search_query = shell.search_input.read(cx).text().to_string();
+                    cx.notify();
+                }
+            });
         let input_focus = ui.input.read(cx).focus_handle(cx);
         window.focus(&input_focus, cx);
         tracing::debug!(
@@ -370,6 +390,10 @@ impl Shell {
             // 之后每次打开菜单在 `on_open_change` 里重算。
             model_groups: crate::provider_models(&config_path),
             _model_search_subscription: model_search_subscription,
+            search_open: false,
+            search_input,
+            search_query: String::new(),
+            _search_subscription: search_subscription,
             busy_delivery,
             view: MainView::default(),
             terminals: crate::terminal::Terminals::default(),

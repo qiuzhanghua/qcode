@@ -535,6 +535,14 @@ gui:
       driver_aria:
         en: "Scheduled-task resident driver: %{0}"
         zh-CN: "定时任务常驻驱动：%{0}"
+  # 全局搜索弹窗（`render/dialogs.rs` `render_search_dialog`）。
+  search:
+    placeholder:
+      en: Search tasks and scheduled tasks
+      zh-CN: 搜索任务与定时任务
+    no_results:
+      en: No matching results
+      zh-CN: 没有匹配的结果
   # 对话流（`render/transcript.rs`）。
   transcript:
     # 工具名 → 动词。**只是动词**：标识符（`run_shell`）不翻，见 `tool_label`。

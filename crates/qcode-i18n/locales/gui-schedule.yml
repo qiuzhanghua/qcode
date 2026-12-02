@@ -349,9 +349,6 @@ gui:
         count:
           en: "Run log: %{0} entries (the last 30 days / 200 entries are kept)"
           zh-CN: 运行记录：共 %{0} 条（保留最近 30 天 / 200 条）
-        legacy_entry:
-          en: "(old record: %{0})"
-          zh-CN: （旧记录：%{0}）
         entry_meta:
           en: "%{0} · delivered to %{1} · message %{2}"
           zh-CN: "%{0} · 投递到 %{1} · message %{2}"
