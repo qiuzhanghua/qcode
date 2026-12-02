@@ -686,11 +686,24 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                     let context_window = engine.context_window;
                     let task_model = model.clone();
                     let task_session = session_id;
-                    let task_approver = match approval_deadline.take() {
-                        Some(deadline) => sink.approver_with_deadline(deadline),
-                        None => sink.approver(),
-                    };
-                    let task_questioner = sink.questioner();
+                    // 定时回合无人值守：不弹框，按 dsh 的 `never` 政策 fail-closed 直接拒绝，
+                    // 并去掉交互提问器——`ask_user` 阻塞调用得到「无人可答」、计时调用返回
+                    // pending，模型继续。手动回合保持交互式审批/提问。
+                    let task_approver: std::sync::Arc<dyn qcode_core::approval::Approver> =
+                        if task_scheduled.is_some() {
+                            std::sync::Arc::new(qcode_core::approval::AutoDeny)
+                        } else {
+                            std::sync::Arc::new(match approval_deadline.take() {
+                                Some(deadline) => sink.approver_with_deadline(deadline),
+                                None => sink.approver(),
+                            })
+                        };
+                    let task_questioner: Option<std::sync::Arc<dyn qcode_core::question::Questioner>> =
+                        if task_scheduled.is_some() {
+                            None
+                        } else {
+                            Some(std::sync::Arc::new(sink.questioner()))
+                        };
                     let task_target = target;
                     let done = done_tx.clone();
                     let guard = TurnGuard {
@@ -780,7 +793,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                 provider.clone(),
                                 child_tools,
                                 &policy,
-                                std::sync::Arc::new(task_approver.clone()),
+                                task_approver.clone(),
                                 &workspace,
                                 &task_model,
                                 context_window,
@@ -832,7 +845,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                 provider: provider.as_ref(),
                                 tools: &tools,
                                 policy: &policy,
-                                approver: &task_approver,
+                                approver: task_approver.as_ref(),
                                 snapshots: snapshots.as_ref(),
                                 scheduler: Some(task_scheduler),
                                 // 时钟就在这个进程里（下面那个 `clock` 分支），
@@ -842,7 +855,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                 driver: qcode_core::scheduler::DriverStatus::Running {
                                     at: qcode_core::schedule::now_local(),
                                 },
-                                questioner: Some(std::sync::Arc::new(task_questioner)),
+                                questioner: task_questioner,
                             },
                             options,
                             move |event| sink.send_event(event),

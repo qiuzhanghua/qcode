@@ -43,6 +43,18 @@ pub(crate) const HAND_OFF_PROMPT: &str = "You are about to stop: you have no bud
      continues this task: done (what is done), left (what is left), next (the next \
      concrete action). Plain text, no preamble.";
 
+/// Appended to the system prompt of a scheduled (unattended) turn. Mirrors dsh's
+/// `never` approval-policy sentence: tell the model up front that no human is
+/// watching and that anything needing approval is rejected, so it plans around
+/// that instead of requesting escalation and stalling.
+pub(crate) const SCHEDULED_HEADLESS_NOTICE: &str = "\n\n# Unattended scheduled run\n\n\
+This turn was started by a scheduled task and no human is watching it. \
+Approval prompts are unavailable: any action that would require approval is \
+rejected automatically. Do not request sandbox escalation (do not set \
+`sandbox_permissions`), do not ask the user questions, and complete the task \
+using only actions that are allowed without approval. If you cannot proceed \
+without approval, state exactly what needs a human instead of retrying.";
+
 /// Guards against a model that keeps asking for the same call.
 ///
 /// Compares *consecutive rounds* by name+arguments: a retry with different
@@ -435,6 +447,11 @@ where
             todos.as_deref().unwrap_or(&[]),
         );
         system.push_str(&roots_prompt(&task.roots));
+        // 定时回合无人值守：明确告诉模型没有人在看、需要授权的动作会被自动拒绝，
+        // 让它别请求提权 / 提问，从而自发跑完（对应 dsh 的 `never` 政策语义）。
+        if options.scheduled.is_some() {
+            system.push_str(SCHEDULED_HEADLESS_NOTICE);
+        }
         // Measured before the request takes ownership of the string.
         let system_tokens = compact::estimate_text_tokens(&system);
         let request = CompletionRequest {
