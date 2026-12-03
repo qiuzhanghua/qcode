@@ -114,6 +114,10 @@ const TOOLBAR_GLYPH: f32 = 18.0;
 /// （`sp()` 会随字体缩放轴放大，与图标不一致）。
 const TOOLBAR_TEXT: f32 = 14.0;
 
+/// 工具栏下拉菜单（应用/编辑/查看）项正文字号：固定 `px`（不随全局缩放），
+/// 所有菜单项统一从这里调。
+const MENU_TEXT: f32 = 12.0;
+
 /// 拖拽工具栏时的临时状态：macOS 手动 `start_window_move`；Windows 走
 /// `HTCAPTION` 原生 caption，这个状态用不上。
 struct TitleBarDrag {
@@ -643,7 +647,12 @@ impl Shell {
             .child(
                 Button::new("apps-about")
                     .custom(variant(cx))
-                    .child(div().w_full().child(qcode_i18n::tr("gui.apps.menu.about")))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(MENU_TEXT))
+                            .child(qcode_i18n::tr("gui.apps.menu.about")),
+                    )
                     .on_click(cx.listener(|this, _, _window, cx| {
                         this.open_about(cx);
                     })),
@@ -654,6 +663,7 @@ impl Shell {
                     .child(
                         div()
                             .w_full()
+                            .text_size(px(MENU_TEXT))
                             .child(qcode_i18n::tr("gui.apps.menu.check_update")),
                     )
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -665,7 +675,12 @@ impl Shell {
             .child(
                 Button::new("apps-quit")
                     .custom(variant(cx))
-                    .child(div().w_full().child(qcode_i18n::tr("gui.apps.menu.quit")))
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(px(MENU_TEXT))
+                            .child(qcode_i18n::tr("gui.apps.menu.quit")),
+                    )
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.apps_menu_open = false;
                         this.request_quit(window, cx);
@@ -703,7 +718,14 @@ impl Shell {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(label.into_owned())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(MENU_TEXT))
+                                .child(label.into_owned()),
+                        )
                         .child(
                             div()
                                 .text_size(sp(CAPTION_SIZE))
@@ -839,7 +861,14 @@ impl Shell {
                         .items_center()
                         .justify_between()
                         .gap_2()
-                        .child(label.into_owned())
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(MENU_TEXT))
+                                .child(label.into_owned()),
+                        )
                         .child(
                             div()
                                 .text_size(sp(CAPTION_SIZE))
