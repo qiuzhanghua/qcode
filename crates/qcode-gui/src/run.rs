@@ -168,6 +168,16 @@ pub fn run(
                 traffic_light_position: Some(point(px(9.0), px(9.0))),
             });
             window_options.app_owns_titlebar_drag = true;
+            // Linux 没有 `appears_transparent` / `app_owns_titlebar_drag` 那套机制，
+            // 必须显式请求客户端装饰（X11 写 MOTIF hints，Wayland 走 xdg-decoration），
+            // 否则 WM 会在自绘工具栏上方再画一条系统标题栏（GNOME 下还带应用图标和
+            // 「设置」标题）。`render::TitleBar::render_window_controls` 已按
+            // `Decorations::Client` 自绘最小化/最大化/关闭按钮。无合成器的裸 X11 上
+            // gpui 会自动退回 Server 装饰，本窗口仍可用。
+            #[cfg(target_os = "linux")]
+            {
+                window_options.window_decorations = Some(gpui_kit::WindowDecorations::Client);
+            }
             let window_options = window_icon::attach(window_options);
             let zoom = zoom_keystrokes(cx.platform_info().is_mac());
             // Image paste is Ctrl+Shift+V (Cmd+Shift+V on a mac keyboard) rather

@@ -21,6 +21,44 @@ const SCHEDULE_FILTERS: [Option<qcode_core::schedule::TaskStatus>; 4] = [
     Some(qcode_core::schedule::TaskStatus::Ended),
 ];
 
+/// 状态标记槽的固定宽度（px）。
+///
+/// 统一固定，而不是跟随平台字体度量：状态标记是符号字形（● ▶ ⚠ ◉ ○ ■），
+/// 宽度随平台回退字体走——Windows 的 Segoe UI Symbol 下约 0.7em，Ubuntu 的
+/// Noto Sans Symbols 下接近整个 em（默认 14px 字号下约 14px）。槽宽不小于
+/// 各平台默认字号下的最宽字形，标题列（= 各容器内缩 30px + 槽宽）才能在所有
+/// 平台与缩放字号下完全一致。字形放不下槽时由 [`fit_marker_size`] 等比缩小，
+/// 槽上再挂 `overflow_hidden` 兜底，标记永远不会溢出画到标题上。
+const MARKER_SLOT_WIDTH: f32 = 16.0;
+
+/// 把状态标记的字号缩放到恰好放进 [`MARKER_SLOT_WIDTH`] 槽（px）。
+///
+/// 标记字形宽度随平台回退字体走（`layout_width` 含字体回退，与绘制同一条
+/// 排版路径），固定字号会在 Ubuntu 上溢出槽、压住标题；按实际宽度等比缩放
+/// 后，任何平台、任何缩放字号下字形都停在槽内。`size` 是已经过 `sp` 缩放
+/// 的目标字号，返回缩放后的字号（宽度超槽时才缩小，否则原样返回）。
+fn fit_marker_size(cx: &Context<Shell>, size: Pixels, marker: &str) -> Pixels {
+    let Some(ch) = marker.chars().next() else {
+        return size;
+    };
+    let text_system = cx.text_system();
+    let font = gpui_kit::Font {
+        family: cx.theme().font_family.clone(),
+        features: Default::default(),
+        fallbacks: None,
+        weight: gpui_kit::FontWeight::NORMAL,
+        style: gpui_kit::FontStyle::Normal,
+    };
+    let font_id = text_system.resolve_font(&font);
+    let measured = text_system.layout_width(font_id, size, ch);
+    let slot = px(MARKER_SLOT_WIDTH);
+    if measured > slot {
+        px(size.as_f32() * slot.as_f32() / measured.as_f32())
+    } else {
+        size
+    }
+}
+
 /// 过滤条件的标签。`Cow` 而不是 `&'static str`：译文来自运行期 locale。
 fn schedule_filter_label(
     filter: Option<qcode_core::schedule::TaskStatus>,
@@ -202,9 +240,9 @@ impl Shell {
             return None;
         }
         // 目录行与任务标题左缘对齐：容器 px_1(4) + 列表 px_2(8) = 12px 基础
-        // 缩进，标题在 12 + 6(行内 pl) + 10(圆点) + 4(gap) = 40px，这里用
-        // pl(28) 补到 40px——不再与圆点/图标对齐。
-        let mut section = div().flex().flex_col().gap_1().pl(px(28.0)).pt_1();
+        // 缩进，标题在 12 + 6(行内 pl) + 16(圆点槽) + 4(gap) = 46px，这里用
+        // pl(34) 补到 46px——不再与圆点/图标对齐。
+        let mut section = div().flex().flex_col().gap_1().pl(px(34.0)).pt_1();
         for root in roots {
             let label = root.label.clone();
             let path = root.path.display().to_string();
@@ -513,21 +551,33 @@ impl Shell {
                         .gap_1()
                         // 标题与段头文字对齐：容器 px_1(4) + 列表 px_2(8) +
                         // 行 px_2(8) = 20px 起，再加 6px 左内边距，圆点在 26px；
-                        // 标题紧贴圆点，落在圆点槽(10) + gap(4) 之后 = 40px，
+                        // 标题紧贴圆点，落在圆点槽(16) + gap(4) 之后 = 46px，
                         // 与段头文字同列。定时任务的时钟跟在标题后面，不挤占
                         // 圆点/标题的固定起点。
                         // 运行中的 ▶ 字形偏大，字号略调小；其余标记
                         // 保持标题字号。
+                        //
+                        // 槽宽统一固定为 MARKER_SLOT_WIDTH：符号字形宽度随平台
+                        // 回退字体走（Windows 的 Segoe UI Symbol 窄、Ubuntu 的
+                        // Noto Sans Symbols 宽），固定 10px 会在 Ubuntu 上溢出、
+                        // 压住标题。字形放不下槽时由 `fit_marker_size` 等比缩小，
+                        // `overflow_hidden` 兜底——任何平台/缩放字号下标记都只
+                        // 会停在槽内，标题列完全一致。
                         .pl(px(6.0))
                         .child(
                             div()
-                                .w(px(10.0))
+                                .w(px(MARKER_SLOT_WIDTH))
                                 .flex_shrink_0()
-                                .text_size(if state == TaskState::Running && !active {
-                                    sp(12.5)
-                                } else {
-                                    sp(14.0)
-                                })
+                                .overflow_hidden()
+                                .text_size(fit_marker_size(
+                                    cx,
+                                    if state == TaskState::Running && !active {
+                                        sp(12.5)
+                                    } else {
+                                        sp(14.0)
+                                    },
+                                    marker,
+                                ))
                                 .whitespace_nowrap()
                                 .child(marker),
                         )
@@ -757,7 +807,9 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap_1p5()
-                    .pl_1p5()
+                    // 段头文字左缘 = 16px 图标槽起 + pl(12)：与任务/定时列表的
+                    // 标题列（30px 内缩 + 16px 标记槽）对齐到同一根竖线。
+                    .pl(px(12.0))
                     .child(
                         // 默认显示段图标（任务/定时），鼠标悬浮段头时换成折叠
                         // 箭头：既保留「这是哪一段」的识别，又把「可点击」的
@@ -1067,7 +1119,9 @@ impl Shell {
                     .flex_row()
                     .items_center()
                     .gap_1p5()
-                    .pl_1p5()
+                    // 段头文字左缘 = 16px 图标槽起 + pl(12)：与任务/定时列表的
+                    // 标题列（30px 内缩 + 16px 标记槽）对齐到同一根竖线。
+                    .pl(px(12.0))
                     .child(
                         // 默认显示日历图标，悬浮时换成折叠箭头（同任务段头）。
                         div()
@@ -1388,14 +1442,18 @@ impl Shell {
                             .gap_1()
                             // 标题与段头文字对齐：容器 px_1(4) + 列表 px_2(8) +
                             // 行 px_2(8) = 20px 起，再加 6px 左内边距，圆点在
-                            // 26px；标题紧贴圆点，落在圆点槽(10) + gap(4) 之后
-                            // = 40px，与段头文字同列。
+                            // 26px；标题紧贴圆点，落在圆点槽(16) + gap(4) 之后
+                            // = 46px，与段头文字同列。
                             .pl(px(6.0))
                             .child(
                                 div()
-                                    .w(px(10.0))
+                                    // 状态点槽同任务行：固定 MARKER_SLOT_WIDTH，
+                                    // 放不下时 `fit_marker_size` 等比缩小（见
+                                    // `render_task_rows` 的说明）。
+                                    .w(px(MARKER_SLOT_WIDTH))
                                     .flex_shrink_0()
-                                    .text_size(sp(14.0))
+                                    .overflow_hidden()
+                                    .text_size(fit_marker_size(cx, sp(14.0), marker))
                                     .text_color(dot)
                                     .child(marker),
                             )
