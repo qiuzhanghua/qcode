@@ -1,0 +1,20 @@
+# Together AI —— OpenAI 兼容端点，只需要一个 API key。
+#
+# 引用式模板（ADR-0104 §5）：base_url / 模型清单取自内置 catalog，
+# 本文件只写 key 的环境变量名。
+
+[template]
+kind = "llm"
+id = "together"
+catalog = "together"
+title = "Together AI"
+summary = "OpenAI 兼容端点；只需要一个 API key，模型清单由探测/手填。"
+
+[[prompt]]
+key = "api_key"
+label = "TOGETHER_API_KEY"
+kind = "secret"
+env = "TOGETHER_API_KEY"
+
+[config.providers.together]
+api_key_env = "TOGETHER_API_KEY"

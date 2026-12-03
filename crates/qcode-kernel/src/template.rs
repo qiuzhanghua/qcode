@@ -6,7 +6,7 @@
 //! sandbox boundary behind their back — which is the whole reason this is not a
 //! merge layer.
 //!
-//! Two kinds, mirroring the two things that are hard to write by hand:
+//! Kinds, mirroring the things that are hard to write by hand:
 //!
 //! - [`Kind::Security`] — `[sandbox]` + `[network]` together. They are one
 //!   template because `network = "strict"` is only legal on macOS's
@@ -14,6 +14,8 @@
 //!   be chosen independently.
 //! - [`Kind::Llm`] — one provider route. See ADR-0104 §5 for why the built-in
 //!   ones reference [`super::config::catalog_entry`] instead of copying it.
+//! - [`Kind::Mcp`] — one MCP server (`[[mcp.servers]]` entry).
+//! - [`Kind::Skill`] — one skill package (a directory under `skill/`).
 //!
 //! The files live in `template/` next to this module and are embedded with
 //! `rust-embed`: debug builds read them from disk (editing a template needs no
@@ -32,13 +34,17 @@ use crate::config::Config;
 struct Asset;
 
 /// What a template produces.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// One `[providers.*]` route.
     Llm,
     /// `[sandbox]` + `[network]` as one self-consistent pair.
     Security,
+    /// One `[[mcp.servers]]` entry.
+    Mcp,
+    /// One skill package (a directory, not a TOML file).
+    Skill,
 }
 
 impl Kind {
@@ -47,6 +53,8 @@ impl Kind {
         match self {
             Self::Llm => "llm",
             Self::Security => "security",
+            Self::Mcp => "mcp",
+            Self::Skill => "skill",
         }
     }
 
@@ -54,6 +62,8 @@ impl Kind {
         match dir {
             "llm" => Some(Self::Llm),
             "security" => Some(Self::Security),
+            "mcp" => Some(Self::Mcp),
+            "skill" => Some(Self::Skill),
             _ => None,
         }
     }
@@ -66,7 +76,7 @@ impl Kind {
 }
 
 /// What a template asks the user for.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct Prompt {
     /// Placeholder name, substituted as `${key}` in `[config]`.
     pub key: String,
@@ -81,7 +91,7 @@ pub struct Prompt {
 }
 
 /// How a prompt's answer is used.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, serde::Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PromptKind {
     /// Never written to `config.toml` — only its environment variable name is.
@@ -94,13 +104,19 @@ pub enum PromptKind {
 }
 
 /// The `[template]` section.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 struct Meta {
+    #[serde(default)]
     title: String,
+    #[serde(default)]
     summary: String,
     /// For [`Kind::Llm`]: the catalog route whose facts this template reuses.
     #[serde(default)]
     catalog: Option<String>,
+    /// For [`Kind::Llm`]: the package route whose facts this template reuses
+    /// (catalog has no entry for it, e.g. `xiaomi-coding`).
+    #[serde(default)]
+    package: Option<String>,
     /// Optional; when present it must agree with the path (see [`Template::parse`]).
     #[serde(default)]
     kind: Option<Kind>,
@@ -122,7 +138,7 @@ struct Meta {
 /// This is how a template says "this key is a no-op here" without writing a
 /// misleading value: Windows does not restrict reads at all, so its
 /// `extra_read` grants nothing, and a comment is the only honest way to say so.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 pub struct Note {
     /// `linux` / `macos` / `windows`; absent means every platform.
     #[serde(default)]
@@ -134,7 +150,7 @@ pub struct Note {
 pub const CURRENT_OS: &str = std::env::consts::OS;
 
 /// The file as written.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, serde::Serialize)]
 struct Raw {
     template: Meta,
     #[serde(default)]
@@ -155,6 +171,7 @@ pub struct Template {
     pub title: String,
     pub summary: String,
     pub catalog: Option<String>,
+    pub package: Option<String>,
     pub prompts: Vec<Prompt>,
     /// Operating systems this template applies to; empty means all.
     pub os: Vec<String>,
@@ -196,6 +213,30 @@ pub enum TemplateError {
         qcode_i18n::trp("kernel.err.template.not_found", &[.name.as_str()])
     )]
     NotFound { name: String },
+    #[error("{}", qcode_i18n::trp("kernel.err.template.read", &[.path.display().to_string()]))]
+    ReadFile { path: PathBuf },
+    #[error(
+        "{}",
+        qcode_i18n::trp(
+            "kernel.err.template.parse_json",
+            &[.path.to_string(), .error.to_string()]
+        )
+    )]
+    ParseJson {
+        path: String,
+        error: Box<serde_json::Error>,
+    },
+    #[error(
+        "{}",
+        qcode_i18n::trp(
+            "kernel.err.template.write",
+            &[.path.display().to_string(), .error.to_string()]
+        )
+    )]
+    WriteFile {
+        path: PathBuf,
+        error: std::io::Error,
+    },
 }
 
 impl Template {
@@ -254,6 +295,7 @@ impl Template {
             title: raw.template.title,
             summary: raw.template.summary,
             catalog: raw.template.catalog,
+            package: raw.template.package,
             prompts: raw.prompt,
             os: raw.template.os,
             notes: raw.note,
@@ -276,12 +318,21 @@ impl Template {
         };
         // A reference template names the catalog route it reuses; that route
         // must exist, or the generated file's "rest comes from the catalog"
-        // promise has nothing to hold on to (ADR-0104 §5).
+        // promise has nothing to hold on to (ADR-0104 §5). Package references
+        // are checked the same way against the package table, which is where
+        // routes like `xiaomi-coding` live (catalog has no entry for them).
         if let Some(catalog) = &self.catalog
             && crate::config::catalog_entry(catalog).is_none()
         {
             return Err(invalid(format!(
                 "[template] catalog = {catalog:?} is not a built-in route",
+            )));
+        }
+        if let Some(package) = &self.package
+            && crate::config::package_entry(package).is_none()
+        {
+            return Err(invalid(format!(
+                "[template] package = {package:?} is not a packaged route",
             )));
         }
         // Typos are silent in serde, so catch them the same way a real file does.
@@ -469,7 +520,7 @@ fn leading_comments(text: &str) -> &str {
 fn config_region(text: &str) -> Option<&str> {
     let mut offset = 0;
     for line in text.split_inclusive('\n') {
-        if line.trim_start().starts_with("[config") {
+        if line.trim_start().starts_with("[config") || line.trim_start().starts_with("[[config") {
             return Some(&text[offset..]);
         }
         offset += line.len();
@@ -504,6 +555,9 @@ fn strip_config_prefix(region: &str) -> String {
 
 /// Every embedded template, in path order (`llm/` before `security/`, then by id).
 ///
+/// Skill packages are directories (`skill/<name>/SKILL.md` + attachments), not
+/// TOML documents, so they are handled by the skill loader and skipped here.
+///
 /// A parse failure is an error rather than a missing row: a template that does
 /// not parse is a shipped defect, and silently omitting it would turn that into
 /// "the template does not exist" (ADR-0104 §9).
@@ -515,6 +569,10 @@ pub fn all() -> Result<Vec<Template>, TemplateError> {
     let mut templates = Vec::with_capacity(names.len());
     for name in names {
         let path = name.to_string_lossy().replace('\\', "/");
+        if !path.ends_with(".toml") {
+            // A skill package directory; `Skill` templates are not TOML.
+            continue;
+        }
         let file =
             Asset::get(&path).ok_or_else(|| TemplateError::NotFound { name: path.clone() })?;
         let text =
@@ -528,13 +586,542 @@ pub fn all() -> Result<Vec<Template>, TemplateError> {
 }
 
 /// Look one up by id, within a kind.
+///
+/// A `Skill` lookup resolves against the embedded `skill/<name>/` packages,
+/// which are directories, not TOML documents.
 pub fn find(kind: Kind, id: &str) -> Result<Template, TemplateError> {
+    if kind == Kind::Skill {
+        if builtin_skill_names().iter().any(|name| name == id) {
+            return Ok(skill_template(id));
+        }
+        return Err(TemplateError::NotFound {
+            name: format!("{}/{id}", kind.as_str()),
+        });
+    }
     all()?
         .into_iter()
         .find(|template| template.kind == kind && template.id == id)
         .ok_or_else(|| TemplateError::NotFound {
             name: format!("{}/{id}", kind.as_str()),
         })
+}
+
+/// The names of every embedded skill package (`template/skill/<name>/`).
+///
+/// A skill package is a directory (`SKILL.md` + attachments), not a TOML
+/// document, so it is not part of [`all`] — these names are what `qc template
+/// list` and `qc config init --template skill/<name>` see.
+pub fn builtin_skill_names() -> Vec<String> {
+    let mut names = Vec::new();
+    for path in Asset::iter() {
+        let path = path.as_ref().replace('\\', "/");
+        let Some(rest) = path.strip_prefix("skill/") else {
+            continue;
+        };
+        let dir = rest.split('/').next().unwrap_or_default();
+        if !dir.is_empty() && !names.iter().any(|name| name == dir) {
+            names.push(dir.to_string());
+        }
+    }
+    names.sort();
+    names
+}
+
+/// The listing shape of a built-in skill package (TEMPLATES.md §5.3): enough
+/// for `qc template list` / disambiguation, with no `[config]` to render.
+fn skill_template(name: &str) -> Template {
+    Template {
+        source: format!("skill/{name}"),
+        kind: Kind::Skill,
+        id: name.to_string(),
+        title: name.to_string(),
+        summary: qcode_i18n::tr("cli.template.skill_summary").into_owned(),
+        catalog: None,
+        package: None,
+        prompts: Vec::new(),
+        os: Vec::new(),
+        notes: Vec::new(),
+        config: toml::Table::new(),
+        config_text: String::new(),
+    }
+}
+
+/// Extract a built-in skill package into a skills root (e.g.
+/// `~/.config/qcode/skills/<name>/`), refusing an existing target so a copy
+/// the user has edited is never overwritten. Returns the number of files
+/// written.
+pub fn materialize_builtin_skill(name: &str, dest: &Path) -> Result<usize, TemplateError> {
+    let prefix = format!("skill/{name}/");
+    let mut files: Vec<(PathBuf, Vec<u8>)> = Asset::iter()
+        .map(|path| path.as_ref().replace('\\', "/"))
+        .filter(|path| path.starts_with(&prefix))
+        .filter_map(|path| {
+            let rel = path.strip_prefix(&prefix)?.to_string();
+            if rel.is_empty() {
+                return None;
+            }
+            let data = Asset::get(&path)?.data;
+            Some((PathBuf::from(rel), data.to_vec()))
+        })
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(TemplateError::NotFound {
+            name: format!("skill/{name}"),
+        });
+    }
+    if dest.exists() {
+        return Err(TemplateError::Invalid {
+            path: dest.display().to_string(),
+            message: qcode_i18n::trp("kernel.err.template.skill_exists", &[name.to_string()]),
+        });
+    }
+    for (rel, data) in &files {
+        let target = dest.join(rel);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| TemplateError::WriteFile {
+                path: parent.to_path_buf(),
+                error,
+            })?;
+        }
+        std::fs::write(&target, data).map_err(|error| TemplateError::WriteFile {
+            path: target.clone(),
+            error,
+        })?;
+    }
+    tracing::info!(dest = %dest.display(), files = files.len(), "materialized built-in skill");
+    Ok(files.len())
+}
+
+/// Where user-imported templates live, under the data directory (TEMPLATES.md §7).
+pub fn imported_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("templates")
+}
+
+/// Build a `Template` from a raw document whose `[template]` block names its
+/// own kind and id.
+///
+/// The import path differs from [`Template::parse`]: there the file name is the
+/// single authority (a directory listing is what `template list` shows), while
+/// an imported file is named by the user and the declared `[template]` kind/id
+/// are all we have. Both are required, so a stray file cannot land under a kind
+/// or id its author never chose.
+fn template_from_raw(path: &Path, raw: Raw) -> Result<Template, TemplateError> {
+    let invalid = |message: String| TemplateError::Invalid {
+        path: path.display().to_string(),
+        message,
+    };
+    let kind = raw
+        .template
+        .kind
+        .ok_or_else(|| invalid(qcode_i18n::tr("kernel.err.template.no_kind").to_string()))?;
+    let id = raw
+        .template
+        .id
+        .clone()
+        .filter(|id| !id.is_empty())
+        .ok_or_else(|| invalid(qcode_i18n::tr("kernel.err.template.no_id").to_string()))?;
+    Ok(Template {
+        source: path.display().to_string(),
+        kind,
+        id,
+        title: raw.template.title,
+        summary: raw.template.summary,
+        catalog: raw.template.catalog,
+        package: raw.template.package,
+        prompts: raw.prompt,
+        os: raw.template.os,
+        notes: raw.note,
+        config: raw.config.clone(),
+        config_text: config_text_of(&raw.config),
+    })
+}
+
+/// Render a `[config]` table the way [`Template::document`] expects: a single
+/// `config` wrapper table so the region starts at `[config…]`.
+fn config_text_of(config: &toml::Table) -> String {
+    let mut root = toml::Table::new();
+    root.insert("config".to_string(), toml::Value::Table(config.clone()));
+    toml::to_string_pretty(&toml::Value::Table(root)).unwrap_or_default()
+}
+
+/// Parse an imported template from text (TOML).
+fn parse_imported(path: &Path, text: &str) -> Result<Template, TemplateError> {
+    let raw: Raw = toml::from_str(text).map_err(|error| TemplateError::Parse {
+        path: path.display().to_string(),
+        error: Box::new(error),
+    })?;
+    template_from_raw(path, raw)
+}
+
+/// The imported templates of one kind, in path order.
+///
+/// Skill packages are directories handled by the skill loader, so they are not
+/// listed here (TEMPLATES.md §5.4). An unparsable file is skipped with a
+/// warning, mirroring skill discovery: one broken template must never prevent
+/// qcode from starting.
+pub fn imported_templates(kind: Kind, data_dir: &Path) -> Vec<Template> {
+    let mut out = Vec::new();
+    if kind == Kind::Skill {
+        return out;
+    }
+    let dir = imported_dir(data_dir).join(kind.as_str());
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return out;
+    };
+    let mut paths: Vec<PathBuf> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "toml"))
+        .collect();
+    paths.sort();
+    for path in paths {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        match parse_imported(&path, &text) {
+            Ok(template) => out.push(template),
+            Err(error) => tracing::warn!(
+                path = %path.display(),
+                %error,
+                "skipping invalid imported template"
+            ),
+        }
+    }
+    out
+}
+
+/// Validate and store an imported template file under `<data_dir>/templates/<kind>/<id>.toml`
+/// (TEMPLATES.md §8.1). Accepts TOML or JSON; JSON is normalized to TOML on the
+/// way in, so everything downstream (list / init / merge) sees one format.
+pub fn import_template(path: &Path, data_dir: &Path) -> Result<Template, TemplateError> {
+    let text = std::fs::read_to_string(path).map_err(|_error| TemplateError::ReadFile {
+        path: path.to_path_buf(),
+    })?;
+    let is_json = path
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("json"));
+    let raw: Raw = if is_json {
+        serde_json::from_str(&text).map_err(|error| TemplateError::ParseJson {
+            path: path.display().to_string(),
+            error: Box::new(error),
+        })?
+    } else {
+        toml::from_str(&text).map_err(|error| TemplateError::Parse {
+            path: path.display().to_string(),
+            error: Box::new(error),
+        })?
+    };
+    let normalized = toml::to_string_pretty(&raw).map_err(|error| TemplateError::Invalid {
+        path: path.display().to_string(),
+        message: format!("cannot re-serialize imported template: {error}"),
+    })?;
+    let template = template_from_raw(path, raw)?;
+    // The template must produce a config that passes the same checks a
+    // hand-written file goes through (ADR-0104 §10).
+    template.config().map_err(|error| TemplateError::Invalid {
+        path: template.source.clone(),
+        message: error.to_string(),
+    })?;
+    reject_plaintext_secrets(&template.config)?;
+    let dir = imported_dir(data_dir).join(template.kind.as_str());
+    std::fs::create_dir_all(&dir).map_err(|error| TemplateError::WriteFile {
+        path: dir.clone(),
+        error,
+    })?;
+    let dest = dir.join(format!("{}.toml", template.id));
+    std::fs::write(&dest, normalized).map_err(|error| TemplateError::WriteFile {
+        path: dest.clone(),
+        error,
+    })?;
+    tracing::info!(
+        dest = %dest.display(),
+        kind = template.kind.as_str(),
+        id = %template.id,
+        "imported template"
+    );
+    Ok(template)
+}
+
+/// Import a skill directory (a `SKILL.md` package, TEMPLATES.md §5.3) into
+/// `<data_dir>/skills/imported/<name>/`, where skill discovery picks it up
+/// (`SkillSource::Imported`).
+///
+/// Only a directory import is supported today; `.zip` / `.tar.gz` archives are
+/// a documented follow-up. An existing import of the same name is refused — the
+/// skill loader already makes later roots win, so silently overwriting a copy
+/// the user may have edited would lose work.
+pub fn import_skill_dir(src: &Path, data_dir: &Path) -> Result<String, TemplateError> {
+    let invalid = |message: String| TemplateError::Invalid {
+        path: src.display().to_string(),
+        message,
+    };
+    let skill_file = src.join(qcode_tools::skills::SKILL_FILE);
+    if !src.is_dir() || !skill_file.is_file() {
+        return Err(invalid(qcode_i18n::trp(
+            "kernel.err.template.skill_dir",
+            &[qcode_tools::skills::SKILL_FILE],
+        )));
+    }
+    // The skill loader requires the directory name to equal the frontmatter
+    // `name` (skills.rs `Skill::load`), so the target directory is named after
+    // the frontmatter, falling back to the source directory name.
+    let name = std::fs::read_to_string(&skill_file)
+        .ok()
+        .and_then(|text| skill_name_from_frontmatter(&text))
+        .or_else(|| {
+            src.file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+        })
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| invalid(qcode_i18n::tr("kernel.err.template.no_name").to_string()))?;
+    let dest = data_dir.join("skills").join("imported").join(&name);
+    if dest.exists() {
+        return Err(TemplateError::Invalid {
+            path: dest.display().to_string(),
+            message: qcode_i18n::trp("kernel.err.template.skill_exists", &[name]),
+        });
+    }
+    std::fs::create_dir_all(&dest).map_err(|error| TemplateError::WriteFile {
+        path: dest.clone(),
+        error,
+    })?;
+    copy_dir(src, &dest).map_err(|error| TemplateError::WriteFile {
+        path: dest.clone(),
+        error,
+    })?;
+    tracing::info!(dest = %dest.display(), "imported skill");
+    Ok(name)
+}
+
+/// Recursively copy a directory tree. Used by [`import_skill_dir`]; only files
+/// and directories are followed (symlinks are left to the skill loader's own
+/// checks at discovery time).
+fn copy_dir(src: &Path, dest: &Path) -> std::io::Result<()> {
+    for entry in std::fs::read_dir(src)? {
+        let entry = entry?;
+        let target = dest.join(entry.file_name());
+        if entry.file_type()?.is_dir() {
+            std::fs::create_dir_all(&target)?;
+            copy_dir(&entry.path(), &target)?;
+        } else {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// The `name:` field of a `SKILL.md` frontmatter, trimmed. A loose parse on
+/// purpose: the skill loader is the authority on frontmatter validity, this
+/// only needs the name for the import directory.
+fn skill_name_from_frontmatter(text: &str) -> Option<String> {
+    let mut lines = text.lines();
+    if lines.next().map(str::trim_end) != Some("---") {
+        return None;
+    }
+    for line in lines {
+        if line.trim_end() == "---" {
+            break;
+        }
+        if let Some(rest) = line.trim_start().strip_prefix("name:") {
+            let value = rest.trim().trim_matches(['"', '\'']);
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Reject templates that carry a plaintext secret under the exact keys the
+/// system treats as "value, not reference": `api_key` and `client_secret`.
+/// Environment-variable references (`*_env`, `$NAME` inside `env`) are fine.
+fn reject_plaintext_secrets(config: &toml::Table) -> Result<(), TemplateError> {
+    fn scan(table: &toml::Table, path: &str, out: &mut Vec<String>) {
+        for (key, value) in table {
+            let at = if path.is_empty() {
+                key.clone()
+            } else {
+                format!("{path}.{key}")
+            };
+            match value {
+                toml::Value::Table(sub) => scan(sub, &at, out),
+                toml::Value::String(text) => {
+                    if matches!(key.as_str(), "api_key" | "client_secret") && !text.is_empty() {
+                        out.push(at);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut leaks = Vec::new();
+    scan(config, "", &mut leaks);
+    if leaks.is_empty() {
+        return Ok(());
+    }
+    Err(TemplateError::Invalid {
+        path: "template".to_string(),
+        message: qcode_i18n::trp("kernel.err.template.plaintext_secret", &[leaks.join(", ")]),
+    })
+}
+
+/// Every template the user can reach: built-in first, then imported (an
+/// imported template with the same id shadows the built-in — R3).
+pub fn all_available(data_dir: &Path) -> Vec<Template> {
+    let mut templates = all().unwrap_or_default();
+    for kind in [Kind::Llm, Kind::Mcp, Kind::Security] {
+        templates.extend(imported_templates(kind, data_dir));
+    }
+    // Built-in skill packages are directories, so they are appended separately
+    // from `all()` (which only holds TOML documents).
+    templates.extend(
+        builtin_skill_names()
+            .iter()
+            .map(|name| skill_template(name)),
+    );
+    templates
+        .sort_by(|a, b| (a.kind.as_str(), a.id.as_str()).cmp(&(b.kind.as_str(), b.id.as_str())));
+    templates
+}
+
+/// Look a template up by kind and id: imported first, then built-in (R3).
+pub fn find_available(kind: Kind, id: &str, data_dir: &Path) -> Result<Template, TemplateError> {
+    if let Some(template) = imported_templates(kind, data_dir)
+        .into_iter()
+        .find(|template| template.id == id)
+    {
+        return Ok(template);
+    }
+    find(kind, id)
+}
+
+/// Merge imported provider templates into a loaded config, with the user's own
+/// `config.toml` winning over them (TEMPLATES.md §7: `config > imported >
+/// catalog`). Called after a config loads; invalid imports are skipped with a
+/// warning, so a broken template never breaks startup.
+pub fn merge_imported_providers(config: &mut Config, data_dir: &Path) {
+    let mut imported = std::collections::BTreeMap::new();
+    for template in imported_templates(Kind::Llm, data_dir) {
+        match template.config() {
+            Ok(parsed) => imported.extend(parsed.providers),
+            Err(error) => tracing::warn!(
+                template = %template.source,
+                %error,
+                "skipping imported provider template"
+            ),
+        }
+    }
+    if imported.is_empty() {
+        return;
+    }
+    let user = std::mem::take(&mut config.providers);
+    let mut merged = imported;
+    merged.extend(user);
+    config.providers = merged;
+}
+
+/// Serialize one provider route as a self-contained (TEMPLATES.md §8.2) template
+/// document: fields from the user config if present, else the catalog/package
+/// tables. Never writes a key value — only its environment-variable name.
+pub fn export_provider(route: &str, config: Option<&Config>) -> Result<String, TemplateError> {
+    use crate::config::{Protocol, catalog_entry, package_entry};
+    let invalid = |message: String| TemplateError::Invalid {
+        path: route.to_string(),
+        message,
+    };
+    let entry = config.and_then(|c| c.providers.get(route));
+    let catalog = catalog_entry(route);
+    let package = package_entry(route);
+
+    let base_url = entry
+        .and_then(|e| e.base_url.clone())
+        .or_else(|| catalog.map(|c| c.base_url.to_string()))
+        .or_else(|| package.map(|(_, p)| p.base_url.to_string()))
+        .unwrap_or_default();
+    let api_key_env = entry
+        .and_then(|e| e.api_key_env.clone())
+        .or_else(|| catalog.map(|c| c.api_key_env.to_string()))
+        .or_else(|| package.map(|(_, p)| p.api_key_env.to_string()))
+        .unwrap_or_default();
+    let api_key_command = entry.and_then(|e| e.api_key_command.clone());
+    let protocol = entry
+        .and_then(|e| e.protocol)
+        .or_else(|| catalog.map(|c| c.protocol))
+        .unwrap_or(Protocol::OpenAi);
+    let default_model = entry
+        .and_then(|e| e.default_model.clone())
+        .or_else(|| catalog.and_then(|c| c.default_model.map(str::to_string)))
+        .or_else(|| package.and_then(|(_, p)| p.default_model.map(str::to_string)));
+    let title = crate::config::provider_display_label(route);
+
+    if base_url.is_empty() {
+        return Err(invalid(qcode_i18n::trp(
+            "kernel.err.template.no_route",
+            &[route.to_string()],
+        )));
+    }
+
+    let mut provider = toml::Table::new();
+    provider.insert("base_url".to_string(), toml::Value::String(base_url));
+    if !api_key_env.is_empty() {
+        provider.insert(
+            "api_key_env".to_string(),
+            toml::Value::String(api_key_env.clone()),
+        );
+    } else if let Some(argv) = api_key_command {
+        provider.insert(
+            "api_key_command".to_string(),
+            toml::Value::Array(
+                argv.iter()
+                    .map(|arg| toml::Value::String(arg.clone()))
+                    .collect(),
+            ),
+        );
+    }
+    if protocol != Protocol::OpenAi {
+        provider.insert(
+            "protocol".to_string(),
+            toml::Value::String(protocol.as_str().to_string()),
+        );
+    }
+    if let Some(model) = default_model {
+        provider.insert("default_model".to_string(), toml::Value::String(model));
+    }
+    let mut providers = toml::Table::new();
+    providers.insert(route.to_string(), toml::Value::Table(provider));
+    let mut config_table = toml::Table::new();
+    config_table.insert("providers".to_string(), toml::Value::Table(providers));
+    let mut config_root = toml::Table::new();
+    config_root.insert("config".to_string(), toml::Value::Table(config_table));
+    let body = toml::to_string_pretty(&toml::Value::Table(config_root))
+        .map_err(|error| invalid(format!("cannot render exported template: {error}")))?;
+
+    let mut out = String::new();
+    out.push_str(&format!(
+        "# {title} —— 导出模板（TEMPLATES.md §8.2）。\n\
+         #\n\
+         # 自包含模板：字段完整，可在任意机器上用 `qc config init --template {route}`\n\
+         # 或 `qc template import` 使用。密钥只写环境变量名，不写值。\n\n"
+    ));
+    out.push_str("[template]\n");
+    out.push_str(&format!(
+        "kind = \"llm\"\n\
+         id = \"{route}\"\n\
+         title = \"{title}\"\n\
+         summary = \"导出自 qcode 内置目录/配置。\"\n\n"
+    ));
+    if !api_key_env.is_empty() {
+        out.push_str(&format!(
+            "[[prompt]]\n\
+             key = \"api_key\"\n\
+             label = \"{api_key_env}\"\n\
+             kind = \"secret\"\n\
+             env = \"{api_key_env}\"\n\n"
+        ));
+    }
+    out.push_str(&body);
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -907,28 +1494,296 @@ base_url = "https://example.com/v1"
         }
     }
 
-    /// The llm templates are the ADR-0104 §3 list: five catalog routes plus one
-    /// self-contained oauth2 example. Pinned rather than counted — a template
-    /// disappearing is a user-visible regression.
+    /// Every `CATALOG` and `PACKAGES` route has a physical `llm/` template, and
+    /// no llm template names a route that does not exist (TEMPLATES.md §6).
+    ///
+    /// Pinned as *coverage* rather than a fixed list on purpose: adding a
+    /// provider to the catalog/package table must not silently leave it without
+    /// a one-shot `qc config init --template <route>` scaffold. The only
+    /// non-route template allowed is the self-contained `_oauth2-example`.
     #[test]
-    fn the_llm_templates_cover_the_reference_routes() {
+    fn the_llm_templates_cover_every_catalog_and_package_route() {
+        use crate::config::{catalog_entries, package_routes};
         let templates = all().unwrap();
         let llm: Vec<&str> = templates
             .iter()
             .filter(|template| template.kind == Kind::Llm)
             .map(|template| template.id.as_str())
             .collect();
+        for entry in catalog_entries() {
+            assert!(
+                llm.contains(&entry.route),
+                "no llm template for catalog route {}",
+                entry.route
+            );
+        }
+        for route in package_routes() {
+            assert!(
+                llm.contains(&route),
+                "no llm template for package route {route}"
+            );
+        }
+        for id in &llm {
+            if *id == "_oauth2-example" {
+                continue;
+            }
+            assert!(
+                crate::config::catalog_entry(id).is_some()
+                    || crate::config::package_entry(id).is_some(),
+                "llm template {id} names a route that is neither catalog nor package"
+            );
+        }
+    }
+
+    /// Import → store → merge into a config (TEMPLATES.md §7): the imported
+    /// provider shows up under the user config, and the user's own entry still
+    /// wins for a route they configured themselves.
+    #[test]
+    fn import_then_merge_brings_the_provider_in() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("my-gateway.toml");
+        std::fs::write(
+            &source,
+            r#"[template]
+kind = "llm"
+id = "my-gateway"
+title = "My Gateway"
+summary = "self-contained"
+
+[config.providers.my-gateway]
+base_url = "https://gw.example.com/v1"
+api_key_env = "MY_GW_KEY"
+protocol = "openai"
+"#,
+        )
+        .expect("write source");
+        let imported = import_template(&source, dir.path()).expect("import");
+        assert_eq!(imported.kind, Kind::Llm);
+        assert_eq!(imported.id, "my-gateway");
+        assert!(dir.path().join("templates/llm/my-gateway.toml").exists());
+
+        let mut config = crate::config::Config::default();
+        merge_imported_providers(&mut config, dir.path());
+        let provider = config.providers.get("my-gateway").expect("merged in");
         assert_eq!(
-            llm,
-            vec![
-                "_oauth2-example",
-                "anthropic",
-                "deepseek",
-                "minimax",
-                "ollama",
-                "openai"
-            ],
+            provider.base_url.as_deref(),
+            Some("https://gw.example.com/v1")
         );
+        assert_eq!(provider.api_key_env.as_deref(), Some("MY_GW_KEY"));
+
+        // The user's own entry for the same route wins over the import.
+        let mut config = crate::config::Config::default();
+        config.providers.insert(
+            "my-gateway".to_string(),
+            crate::config::ProviderConfig {
+                api_key_env: Some("USER_KEY".to_string()),
+                ..Default::default()
+            },
+        );
+        merge_imported_providers(&mut config, dir.path());
+        assert_eq!(
+            config.providers["my-gateway"].api_key_env.as_deref(),
+            Some("USER_KEY")
+        );
+    }
+
+    /// A JSON template imports and normalizes to the same TOML store shape.
+    #[test]
+    fn json_templates_import_into_toml() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("gateway.json");
+        std::fs::write(
+            &source,
+            r#"{
+  "template": { "kind": "llm", "id": "gw", "title": "GW", "summary": "s" },
+  "config": {
+    "providers": {
+      "gw": { "base_url": "https://gw.example.com/v1", "api_key_env": "GW_KEY" }
+    }
+  }
+}"#,
+        )
+        .expect("write source");
+        let imported = import_template(&source, dir.path()).expect("import json");
+        assert_eq!(imported.id, "gw");
+        let stored = std::fs::read_to_string(dir.path().join("templates/llm/gw.toml"))
+            .expect("stored as toml");
+        assert!(stored.contains("api_key_env"), "{stored}");
+    }
+
+    /// Import refuses a template that would write a plaintext secret.
+    #[test]
+    fn import_rejects_plaintext_secrets() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("leaky.toml");
+        std::fs::write(
+            &source,
+            r#"[template]
+kind = "llm"
+id = "leaky"
+title = "t"
+summary = "s"
+
+[config.providers.leaky]
+base_url = "https://example.com/v1"
+api_key = "sk-plaintext"
+"#,
+        )
+        .expect("write source");
+        let error = import_template(&source, dir.path()).unwrap_err();
+        // The message names the leaked field path, which is locale-independent
+        // (the i18n text around it differs by locale). The path starts inside
+        // the `[config]` content, so it has no `config.` prefix.
+        assert!(
+            format!("{error}").contains("providers.leaky.api_key"),
+            "{error}"
+        );
+    }
+
+    /// Import refuses a file that does not declare its own kind or id: the
+    /// imported file name is the user's choice, not an authority.
+    #[test]
+    fn import_requires_declared_kind_and_id() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        for text in [
+            r#"[template]
+title = "t"
+summary = "s"
+"#,
+            r#"[template]
+kind = "llm"
+title = "t"
+summary = "s"
+"#,
+        ] {
+            let source = dir.path().join("anonymous.toml");
+            std::fs::write(&source, text).expect("write source");
+            assert!(
+                import_template(&source, dir.path()).is_err(),
+                "anonymous template must be refused: {text}"
+            );
+        }
+    }
+
+    /// `export_provider` renders a self-contained template that re-imports and
+    /// resolves to the same route, and never writes a key value.
+    #[test]
+    fn export_provider_round_trips() {
+        let text = export_provider("xiaomi", None).expect("export");
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("exported.toml");
+        std::fs::write(&source, &text).expect("write export");
+        let imported = import_template(&source, dir.path()).expect("re-import");
+        let config = imported.config().expect("exported config validates");
+        let provider = config.providers.get("xiaomi").expect("route declared");
+        assert_eq!(
+            provider.base_url.as_deref(),
+            Some("https://api.xiaomimimo.com/v1")
+        );
+        assert_eq!(provider.api_key_env.as_deref(), Some("XIAOMI_API_KEY"));
+        assert!(
+            !text.contains("sk-"),
+            "export must never contain a key value:\n{text}"
+        );
+    }
+
+    /// An exported route that is neither catalog nor package is refused.
+    #[test]
+    fn export_refuses_unknown_routes() {
+        assert!(export_provider("no-such-route", None).is_err());
+    }
+
+    /// `find_available` prefers an imported template over the built-in one (R3).
+    #[test]
+    fn find_available_prefers_imported() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let source = dir.path().join("deepseek.toml");
+        std::fs::write(
+            &source,
+            r#"[template]
+kind = "llm"
+id = "deepseek"
+title = "Imported DeepSeek"
+summary = "s"
+
+[config.providers.deepseek]
+base_url = "https://custom.example.com/v1"
+api_key_env = "CUSTOM_DEEPSEEK_KEY"
+"#,
+        )
+        .expect("write source");
+        import_template(&source, dir.path()).expect("import");
+        let found = find_available(Kind::Llm, "deepseek", dir.path()).expect("found");
+        assert_eq!(found.title, "Imported DeepSeek");
+        // Without a data dir the built-in one is still reachable.
+        let builtin = find(Kind::Llm, "deepseek").expect("builtin");
+        assert_eq!(builtin.title, "DeepSeek");
+    }
+
+    /// A skill directory imports under its frontmatter `name` (the skill
+    /// loader requires directory name == frontmatter name), and a second
+    /// import of the same skill is refused.
+    #[test]
+    fn skill_dir_import_uses_frontmatter_name() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let src = dir.path().join("any-dir-name");
+        std::fs::create_dir_all(&src).expect("mkdir");
+        std::fs::write(
+            src.join("SKILL.md"),
+            "---\nname: real-skill\ndescription: d\n---\nbody\n",
+        )
+        .expect("write SKILL.md");
+        let name = import_skill_dir(&src, dir.path()).expect("import");
+        assert_eq!(name, "real-skill");
+        assert!(
+            dir.path()
+                .join("skills/imported/real-skill/SKILL.md")
+                .exists()
+        );
+        // Same-name re-import is refused.
+        let error = import_skill_dir(&src, dir.path()).unwrap_err();
+        assert!(format!("{error}").contains("real-skill"), "{error}");
+    }
+
+    /// A directory without SKILL.md is refused as a skill package.
+    #[test]
+    fn skill_dir_import_requires_skill_md() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let src = dir.path().join("not-a-skill");
+        std::fs::create_dir_all(&src).expect("mkdir");
+        let error = import_skill_dir(&src, dir.path()).unwrap_err();
+        assert!(format!("{error}").contains("SKILL.md"), "{error}");
+    }
+
+    /// Every built-in skill package exists, is discoverable by name, and can
+    /// be materialised into a skills root with its `SKILL.md` intact.
+    #[test]
+    fn builtin_skill_packages_materialise() {
+        let names = builtin_skill_names();
+        assert!(
+            !names.is_empty(),
+            "no skill packages under template/skill/; rust-embed picks up files \
+             relative to qcode-kernel, so `template/skill/` must sit beside `llm/`"
+        );
+        for name in &names {
+            let template = find(Kind::Skill, name).expect("skill findable by name");
+            assert_eq!(template.id, *name);
+            let dir = tempfile::tempdir().expect("temp dir");
+            let dest = dir.path().join(name);
+            let files = materialize_builtin_skill(name, &dest).expect("materialise");
+            assert!(files > 0, "{name}: no files");
+            let md = std::fs::read_to_string(dest.join("SKILL.md"))
+                .unwrap_or_else(|error| panic!("{name}: {error}"));
+            assert!(
+                md.starts_with("---"),
+                "{name}: SKILL.md must open with frontmatter"
+            );
+            // The loader requires directory name == frontmatter name.
+            assert!(
+                md.contains(&format!("name: {name}")),
+                "{name}: frontmatter name must match the directory"
+            );
+        }
     }
 
     /// llm templates apply everywhere (ADR-0104 §9): unlike the security

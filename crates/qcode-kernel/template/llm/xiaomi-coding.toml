@@ -1,0 +1,20 @@
+# 小米 (Coding Plan) —— OpenAI 兼容端点，只需要一个 API key。
+#
+# 引用式模板（TEMPLATES.md §6）：base_url / 模型清单取自内置套餐表（PACKAGES），
+# 本文件只写 key 的环境变量名。
+
+[template]
+kind = "llm"
+id = "xiaomi-coding"
+package = "xiaomi-coding"
+title = "小米 (Coding Plan)"
+summary = "OpenAI 兼容端点；只需要一个 API key，模型清单由探测/手填。"
+
+[[prompt]]
+key = "api_key"
+label = "XIAOMI_CODING_API_KEY"
+kind = "secret"
+env = "XIAOMI_CODING_API_KEY"
+
+[config.providers.xiaomi-coding]
+api_key_env = "XIAOMI_CODING_API_KEY"

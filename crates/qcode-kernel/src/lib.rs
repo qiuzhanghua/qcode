@@ -687,7 +687,7 @@ impl qcode_tools::skills::RemoteSkillReader for McpSkillReader {
 }
 
 /// All discovery roots in increasing precedence: global, user, configured,
-/// project. The `.agents/skills` paths are what `npx skills` manages.
+/// imported, project. The `.agents/skills` paths are what `npx skills` manages.
 pub fn skill_roots(config: &config::SkillsConfig, workspace: &Path) -> Vec<(SkillSource, PathBuf)> {
     let mut roots = Vec::new();
     if let Some(home) = config::home_dir() {
@@ -696,6 +696,14 @@ pub fn skill_roots(config: &config::SkillsConfig, workspace: &Path) -> Vec<(Skil
         roots.push((SkillSource::User, home.join(".config/qcode/skills")));
     }
     roots.extend(config_roots(config, workspace));
+    // Imported skills (TEMPLATES.md §7) rank above configured roots but below
+    // project ones: an import is the user's deliberate choice, a project skill
+    // is the repo's own. The hint, not the resolved dir, so read-only commands
+    // never create the store.
+    roots.push((
+        SkillSource::Imported,
+        crate::data_dir_hint(None).join("skills").join("imported"),
+    ));
     roots.push((SkillSource::Project, workspace.join(".agents/skills")));
     roots.push((SkillSource::Project, workspace.join(".qcode/skills")));
     roots
@@ -747,12 +755,16 @@ pub fn load_config(
             )
             .into());
         }
-        return Ok(config::load_merged(&path, workspace)?);
+        let mut config = config::load_merged(&path, workspace)?;
+        template::merge_imported_providers(&mut config, &data_dir_hint(None));
+        return Ok(config);
     }
 
     let path = config::default_path()?;
     if path.exists() {
-        Ok(config::load_merged(&path, workspace)?)
+        let mut config = config::load_merged(&path, workspace)?;
+        template::merge_imported_providers(&mut config, &data_dir_hint(None));
+        Ok(config)
     } else {
         Ok(config::load_project(workspace)?)
     }

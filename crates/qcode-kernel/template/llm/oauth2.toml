@@ -1,0 +1,14 @@
+# OAuth2 —— 可配置 OAuth2 统一认证（授权码 / PKCE）。
+#
+# 引用式模板（ADR-0104 §5）：协议与认证方式取自内置 catalog，base_url 与
+# oauth2 客户端配置需在设置页填写。
+
+[template]
+kind = "llm"
+id = "oauth2"
+catalog = "oauth2"
+title = "OAuth2"
+summary = "可配置 OAuth2 统一认证；需在设置页填写 base_url 与 oauth2 配置。"
+
+[config.providers.oauth2]
+# 在设置页填写 base_url 与 [providers.oauth2.oauth2] 配置。

@@ -1178,19 +1178,52 @@ impl SetupView {
             }
             table_view = table_view.child(presets);
         }
-        table_view
-            .child(
-                Button::new(format!("add-{key}"))
-                    .label(qcode_i18n::tr("gui.setup.add_custom_row"))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        let spec = forms::TABLES
-                            .iter()
-                            .find(|spec| spec.path.join(".") == table_key)
-                            .expect("table spec");
-                        this.add_row(spec, window, cx);
+        table_view = table_view.child(
+            Button::new(format!("add-{key}"))
+                .label(qcode_i18n::tr("gui.setup.add_custom_row"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let spec = forms::TABLES
+                        .iter()
+                        .find(|spec| spec.path.join(".") == table_key)
+                        .expect("table spec");
+                    this.add_row(spec, window, cx);
+                })),
+        );
+        if table.path == ["mcp", "servers"] || table.path == ["providers"] {
+            // TEMPLATES.md §8: every sub-settings page must offer template
+            // import. A file import validates and stores the template; provider
+            // templates are merged into the effective config on the next load,
+            // mcp templates become available to the add-server flow.
+            let key_import = key.clone();
+            table_view = table_view.child(
+                Button::new(format!("import-{key_import}"))
+                    .label(qcode_i18n::tr("gui.setup.import_template"))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        let message = match crate::platform::pick_file() {
+                            Ok(Some(path)) => {
+                                match qcode_kernel::template::import_template(&path, &this.data_dir)
+                                {
+                                    Ok(template) => qcode_i18n::trp(
+                                        "gui.setup.imported_template",
+                                        &[template.kind.as_str(), template.id.as_str()],
+                                    ),
+                                    Err(error) => qcode_i18n::trp(
+                                        "gui.setup.import_error",
+                                        &[error.to_string().as_str()],
+                                    ),
+                                }
+                            }
+                            Ok(None) => return,
+                            Err(error) => {
+                                qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
+                            }
+                        };
+                        this.saved_notice = Some(message);
+                        cx.notify();
                     })),
-            )
-            .into_any_element()
+            );
+        }
+        table_view.into_any_element()
     }
 }
 

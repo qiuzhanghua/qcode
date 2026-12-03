@@ -1,0 +1,13 @@
+# Context7 —— 库/文档检索 MCP 服务器（streamable-http 传输）。
+#
+# 远程端点，无需本地进程；`url` 与 `command` 二选一（ADR-0067 §1）。
+
+[template]
+kind = "mcp"
+id = "context7"
+title = "Context7"
+summary = "远程 context7 检索端点；streamable-http 传输。"
+
+[[config.mcp.servers]]
+name = "context7"
+url = "https://mcp.context7.com/mcp"

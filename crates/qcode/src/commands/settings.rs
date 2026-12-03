@@ -284,6 +284,11 @@ fn config_init(
     use qcode_kernel::template::Kind;
 
     let (kind, id) = parse_template_arg(template_arg)?;
+    // A skill template is a directory package (TEMPLATES.md §5.3): `config init`
+    // materialises it into the user skills root instead of touching the config.
+    if kind == Kind::Skill {
+        return skill_init(&id, config_path);
+    }
     let template = qcode_kernel::template::find(kind, &id)?;
     // Answer the prompts before rendering: text/path answers are substituted
     // into the document, secrets are never written — only hinted at (§4).
@@ -293,9 +298,13 @@ fn config_init(
 
     // A provider template on an existing file takes the append path: one
     // `[providers.*]` added after a printed diff and a y/N prompt. Appending
-    // is already non-destructive, so `--force` does not apply here.
+    // is already non-destructive, so `--force` does not apply here. The same
+    // goes for an mcp template, which appends one `[[mcp.servers]]` entry.
     if path.exists() && kind == Kind::Llm {
         return provider_append(&template, &document, &path, confirm_append);
+    }
+    if path.exists() && kind == Kind::Mcp {
+        return mcp_append(&template, &document, &path, confirm_append);
     }
 
     if !template.applies_here() {
@@ -375,6 +384,34 @@ fn config_init(
         ),
     }
     print_key_hints(&template);
+    Ok(ExitCode::SUCCESS)
+}
+
+/// `qc config init --template skill/<name>`: extract a built-in skill package
+/// into the user skills root (`~/.config/qcode/skills/<name>/`, the
+/// `SkillSource::User` root) where skill discovery picks it up. This writes no
+/// config file — a skill is a directory, not a config section (TEMPLATES.md
+/// §5.3).
+fn skill_init(
+    id: &str,
+    config_path: Option<PathBuf>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let _ = config_path; // the config file is untouched by a skill template
+    let home = qcode_kernel::config::home_dir()
+        .ok_or_else(|| qcode_i18n::tr("kernel.err.template.no_home").to_string())?;
+    let dest = home.join(".config").join("qcode").join("skills").join(id);
+    let files = qcode_kernel::template::materialize_builtin_skill(id, &dest)?;
+    println!(
+        "{}",
+        qcode_i18n::trp(
+            "cli.cfg.skill_installed",
+            &[
+                id,
+                dest.display().to_string().as_str(),
+                files.to_string().as_str(),
+            ]
+        )
+    );
     Ok(ExitCode::SUCCESS)
 }
 
@@ -492,6 +529,66 @@ fn provider_append(
     Ok(ExitCode::SUCCESS)
 }
 
+/// Append one `[[mcp.servers]]` entry from an mcp template to an existing
+/// config file — the mcp analogue of [`provider_append`] (TEMPLATES.md §8.2).
+///
+/// Same text-level append, diff and confirmation; the only difference is the
+/// duplicate check (a server name, not a provider route) and that an mcp
+/// append never prints key hints (there are no prompts to answer).
+fn mcp_append(
+    template: &qcode_kernel::template::Template,
+    document: &str,
+    path: &std::path::Path,
+    confirm: impl FnOnce() -> Result<bool, Box<dyn std::error::Error>>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let id = &template.id;
+    let existing = std::fs::read_to_string(path)?;
+    let loaded = config::load(path)?;
+    if loaded
+        .mcp
+        .servers
+        .iter()
+        .any(|server| server.name.as_str() == id.as_str())
+    {
+        return Err(qcode_i18n::trp(
+            "err.cli.template.server_exists",
+            &[path.display().to_string().as_str(), id.as_str()],
+        )
+        .into());
+    }
+    let section = format!(
+        "# Added by `qc config init --template {}/{id}`.\n{document}",
+        template.kind.as_str(),
+    );
+    let combined = combine_config(&existing, &section)
+        .map_err(|error| qcode_i18n::trp("cli.err.not_writing", &[error.as_str()]))?;
+
+    println!("--- {} (existing)", path.display());
+    println!("+++ template {}/{}", template.kind.as_str(), id);
+    for line in line_diff(&existing, &combined) {
+        println!("{line}");
+    }
+    if !confirm()? {
+        println!(
+            "{}",
+            qcode_i18n::trp(
+                "cli.cfg.append_cancelled",
+                &[path.display().to_string().as_str()]
+            )
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
+    std::fs::write(path, &combined)?;
+    println!(
+        "{}",
+        qcode_i18n::trp(
+            "cli.cfg.append_done",
+            &[id.as_str(), path.display().to_string().as_str()]
+        )
+    );
+    Ok(ExitCode::SUCCESS)
+}
+
 /// Append `section` to `existing` at text level and check the result still
 /// loads.
 ///
@@ -559,10 +656,16 @@ fn parse_template_arg(arg: &str) -> Result<(qcode_kernel::template::Kind, String
         Some((Kind::Security, id))
     } else if let Some(id) = arg.strip_prefix("llm-") {
         Some((Kind::Llm, id))
+    } else if let Some(id) = arg.strip_prefix("mcp-") {
+        Some((Kind::Mcp, id))
+    } else if let Some(id) = arg.strip_prefix("skill-") {
+        Some((Kind::Skill, id))
     } else if let Some((kind, id)) = arg.split_once('/') {
         let kind = match kind {
             "security" => Kind::Security,
             "llm" => Kind::Llm,
+            "mcp" => Kind::Mcp,
+            "skill" => Kind::Skill,
             other => {
                 return Err(qcode_i18n::trp(
                     "err.cli.template.unknown_kind",
@@ -585,18 +688,27 @@ fn parse_template_arg(arg: &str) -> Result<(qcode_kernel::template::Kind, String
     }
     // Bare id: must resolve to exactly one template.
     let mut found: Option<Kind> = None;
-    for template in qcode_kernel::template::all().map_err(|error| error.to_string())? {
-        if template.id == arg {
-            if let Some(previous) = found
-                && previous != template.kind
-            {
-                return Err(qcode_i18n::trp(
-                    "err.cli.template.ambiguous_kind",
-                    &[format!("{arg:?}").as_str(), arg],
-                ));
-            }
-            found = Some(template.kind);
+    let mut consider = |kind: Kind, id: &str| -> Result<(), String> {
+        if id != arg {
+            return Ok(());
         }
+        if let Some(previous) = found
+            && previous != kind
+        {
+            return Err(qcode_i18n::trp(
+                "err.cli.template.ambiguous_kind",
+                &[format!("{arg:?}").as_str(), arg],
+            ));
+        }
+        found = Some(kind);
+        Ok(())
+    };
+    for template in qcode_kernel::template::all().map_err(|error| error.to_string())? {
+        consider(template.kind, &template.id)?;
+    }
+    // Skill packages are directories, not in `all()`; resolved separately.
+    for name in qcode_kernel::template::builtin_skill_names() {
+        consider(Kind::Skill, &name)?;
     }
     match found {
         Some(kind) => Ok((kind, arg.to_string())),
@@ -607,15 +719,16 @@ fn parse_template_arg(arg: &str) -> Result<(qcode_kernel::template::Kind, String
     }
 }
 
-/// `qc template list` (ADR-0104 §2): every embedded template, what it is, and
-/// whether it applies to this platform.
-///
-/// Source is `built-in` for now; user templates are a later decision, but the
-/// label is printed so the column exists when they arrive.
-pub(crate) fn cmd_template(args: TemplateArgs) -> Result<ExitCode, Box<dyn std::error::Error>> {
+/// `qc template list` / `qc template import` / `qc template export`
+/// (ADR-0104 §2, TEMPLATES.md §8).
+pub(crate) fn cmd_template(
+    args: TemplateArgs,
+    data_dir: Option<PathBuf>,
+) -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let data_dir = qcode_kernel::data_dir_hint(data_dir);
     match args.command {
         TemplateCommand::List => {
-            let templates = qcode_kernel::template::all()?;
+            let templates = qcode_kernel::template::all_available(&data_dir);
             for template in &templates {
                 let os = if template.os.is_empty() {
                     "all platforms".to_string()
@@ -627,10 +740,15 @@ pub(crate) fn cmd_template(args: TemplateArgs) -> Result<ExitCode, Box<dyn std::
                 } else {
                     qcode_i18n::tr("cli.template.not_for_platform").into_owned()
                 };
+                let imported = std::path::Path::new(&template.source).is_absolute();
                 println!(
                     "{}",
                     qcode_i18n::trp(
-                        "cli.template.line",
+                        if imported {
+                            "cli.template.imported_line"
+                        } else {
+                            "cli.template.line"
+                        },
                         &[
                             format!("{:<10}", template.kind.as_str()).as_str(),
                             format!("{:<14}", template.id).as_str(),
@@ -649,6 +767,62 @@ pub(crate) fn cmd_template(args: TemplateArgs) -> Result<ExitCode, Box<dyn std::
                     &[templates.len().to_string().as_str()]
                 )
             );
+        }
+        TemplateCommand::Import { path } => {
+            // A directory input is a skill package (TEMPLATES.md §5.3); a file
+            // is a provider/mcp/security template.
+            if path.is_dir() {
+                let name = qcode_kernel::template::import_skill_dir(&path, &data_dir)?;
+                let dest = data_dir.join("skills").join("imported").join(&name);
+                println!(
+                    "{}",
+                    qcode_i18n::trp(
+                        "cli.template.skill_imported",
+                        &[
+                            name.as_str(),
+                            path.display().to_string().as_str(),
+                            dest.display().to_string().as_str(),
+                        ]
+                    )
+                );
+            } else {
+                let template = qcode_kernel::template::import_template(&path, &data_dir)?;
+                let dest = qcode_kernel::template::imported_dir(&data_dir)
+                    .join(template.kind.as_str())
+                    .join(format!("{}.toml", template.id));
+                println!(
+                    "{}",
+                    qcode_i18n::trp(
+                        "cli.template.imported",
+                        &[
+                            template.kind.as_str(),
+                            template.id.as_str(),
+                            path.display().to_string().as_str(),
+                            dest.display().to_string().as_str(),
+                        ]
+                    )
+                );
+            }
+        }
+        TemplateCommand::Export { route, output } => {
+            let workspace = std::env::current_dir()?;
+            let config = qcode_kernel::load_config(None, &workspace).ok();
+            let text = qcode_kernel::template::export_provider(&route, config.as_ref())?;
+            if let Some(output) = output {
+                if let Some(parent) = output.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::write(&output, text)?;
+                println!(
+                    "{}",
+                    qcode_i18n::trp(
+                        "cli.template.exported",
+                        &[route.as_str(), output.display().to_string().as_str()]
+                    )
+                );
+            } else {
+                print!("{text}");
+            }
         }
     }
     Ok(ExitCode::SUCCESS)

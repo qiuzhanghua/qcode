@@ -1,0 +1,20 @@
+# Z.ai (按量计费) —— OpenAI 兼容端点，只需要一个 API key。
+#
+# 引用式模板（TEMPLATES.md §6）：base_url / 模型清单取自内置套餐表（PACKAGES），
+# 本文件只写 key 的环境变量名。
+
+[template]
+kind = "llm"
+id = "zai"
+package = "zai"
+title = "Z.ai (按量计费)"
+summary = "OpenAI 兼容端点；只需要一个 API key，模型清单由探测/手填。"
+
+[[prompt]]
+key = "api_key"
+label = "ZAI_API_KEY"
+kind = "secret"
+env = "ZAI_API_KEY"
+
+[config.providers.zai]
+api_key_env = "ZAI_API_KEY"

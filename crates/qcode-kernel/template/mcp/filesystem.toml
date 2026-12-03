@@ -1,0 +1,15 @@
+# Filesystem —— 文件系统访问 MCP 服务器（stdio 传输）。
+#
+# 由 npx 启动 `@modelcontextprotocol/server-filesystem`；工作目录与派生读写根之外
+# 的目录需在 `[[mcp.servers]]` 里显式加 `read_paths` / `writable_paths`（ADR-0066）。
+
+[template]
+kind = "mcp"
+id = "filesystem"
+title = "Filesystem"
+summary = "npx 启动的文件系统 MCP 服务器；stdio 传输，读/写根由配置派生。"
+
+[[config.mcp.servers]]
+name = "filesystem"
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem"]

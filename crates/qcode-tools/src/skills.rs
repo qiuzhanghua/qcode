@@ -64,6 +64,9 @@ pub enum SkillSource {
     Global,
     User,
     Config,
+    /// Imported through `qc template import` (TEMPLATES.md §7): stored under
+    /// `<data_dir>/skills/imported/`, discovered after the configured roots.
+    Imported,
     Project,
     /// A skill served by an MCP server (ADR-0108). The payload is the
     /// host-assigned server label.
@@ -81,6 +84,7 @@ impl SkillSource {
             Self::Global => "global",
             Self::User => "user",
             Self::Config => "config",
+            Self::Imported => "imported",
             Self::Project => "project",
             Self::Mcp(server) => server,
         }

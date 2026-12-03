@@ -188,6 +188,22 @@ pub(crate) struct TemplateArgs {
 pub(crate) enum TemplateCommand {
     /// List available templates (built-in and user), with their platform.
     List,
+    /// Validate and store an external template file (TOML or JSON) into the
+    /// user template directory, where it shadows the built-in one with the
+    /// same id (TEMPLATES.md §7).
+    Import {
+        /// Path to the template file.
+        path: PathBuf,
+    },
+    /// Write one provider route as a self-contained template document
+    /// (TEMPLATES.md §8.2).
+    Export {
+        /// Provider route, e.g. `xiaomi` or `volcano-coding`.
+        route: String,
+        /// Write to this file instead of stdout.
+        #[arg(long, value_name = "FILE")]
+        output: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Args)]

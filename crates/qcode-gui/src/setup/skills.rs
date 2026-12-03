@@ -246,6 +246,48 @@ impl SetupView {
                     )),
             )
             .child(
+                Button::new("skills-import")
+                    .label(qcode_i18n::tr("gui.setup.import_template"))
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        // TEMPLATES.md §8: import a skill directory (SKILL.md
+                        // package) into the imported-skills root, then rebuild
+                        // the index so the new skill shows up immediately.
+                        let message = match crate::platform::pick_directory() {
+                            Ok(Some(path)) => {
+                                match qcode_kernel::template::import_skill_dir(
+                                    &path,
+                                    &this.data_dir,
+                                ) {
+                                    Ok(name) => {
+                                        let (index, live) = SetupView::build_skill_index(
+                                            &this.config,
+                                            this.skills_workspace.clone(),
+                                            None,
+                                        );
+                                        this.skills = index;
+                                        this.skills_live = live;
+                                        this.skill_rows_revision = u64::MAX;
+                                        qcode_i18n::trp(
+                                            "gui.setup.imported_skill",
+                                            &[name.as_str()],
+                                        )
+                                    }
+                                    Err(error) => qcode_i18n::trp(
+                                        "gui.setup.import_error",
+                                        &[error.to_string().as_str()],
+                                    ),
+                                }
+                            }
+                            Ok(None) => return,
+                            Err(error) => {
+                                qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
+                            }
+                        };
+                        this.saved_notice = Some(message);
+                        cx.notify();
+                    })),
+            )
+            .child(
                 Button::new("skills-refresh")
                     .label(qcode_i18n::tr("gui.skills.refresh"))
                     .on_click(cx.listener(|this, _, _window, cx| {

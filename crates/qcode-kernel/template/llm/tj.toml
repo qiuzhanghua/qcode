@@ -1,0 +1,14 @@
+# 太极内网 —— 太极统一认证（public client + PKCE），无需 API key。
+#
+# 引用式模板（ADR-0104 §5）：端点与认证方式取自内置 catalog / providers::tj，
+# token 由 TjProvider 从 tj_auth.json 与授权码流程管理。
+
+[template]
+kind = "llm"
+id = "tj"
+catalog = "tj"
+title = "太极内网"
+summary = "太极统一认证；无需 API key，token 由 TjProvider 管理。"
+
+[config.providers.tj]
+# 无需 api_key_env；token 由 TjProvider 管理。

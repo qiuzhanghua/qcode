@@ -1920,6 +1920,18 @@ gui:
     add_custom_row:
       en: Add custom row
       zh-CN: 添加自定义行
+    import_template:
+      en: Import template
+      zh-CN: 导入模板
+    imported_template:
+      en: imported template %{0}/%{1}
+      zh-CN: 已导入模板 %{0}/%{1}
+    imported_skill:
+      en: imported skill %{0}
+      zh-CN: 已导入技能 %{0}
+    import_error:
+      en: "import failed: %{0}"
+      zh-CN: "导入失败：%{0}"
     autosave:
       en: Autosave · changes are written immediately
       zh-CN: 自动保存 · 修改即时写入
@@ -2675,17 +2687,20 @@ err:
         en: "unknown credential preset %{0}; use one of: %{1}"
         zh-CN: "不认识的凭据预设 %{0}；从这些里选：%{1}"
       unknown_kind:
-        en: "unknown template kind %{0}; use security/ or llm/"
-        zh-CN: "不认识的模板类别 %{0}；用 security/ 或 llm/"
+        en: "unknown template kind %{0}; use security/, llm/, mcp/ or skill/"
+        zh-CN: "不认识的模板类别 %{0}；用 security/、llm/、mcp/ 或 skill/"
       ambiguous_kind:
-        en: "%{0} exists in both security/ and llm/; spell it out, e.g. security-%{1} or llm-%{1}"
-        zh-CN: "%{0} 在 security/ 和 llm/ 里都有；写全一点，例如 security-%{1} 或 llm-%{1}"
+        en: "%{0} exists in more than one kind; spell it out, e.g. security-%{1}, llm-%{1} or mcp-%{1}"
+        zh-CN: "%{0} 存在于多个类别；写全一点，例如 security-%{1}、llm-%{1} 或 mcp-%{1}"
       already_exists:
         en: "%{0} already exists; refusing to overwrite (use --force to print a diff first)"
         zh-CN: "%{0} 已经存在；不覆盖（想先看 diff 就加 `--force`）"
       provider_exists:
         en: "%{0} already has a [providers.%{1}] section; edit it directly instead"
         zh-CN: "%{0} 里已经有 [providers.%{1}]；直接改它就行"
+      server_exists:
+        en: "%{0} already has a [[mcp.servers]] entry named %{1}; edit it directly instead"
+        zh-CN: "%{0} 里已经有名为 %{1} 的 [[mcp.servers]]；直接改它就行"
     logs:
       cannot_read:
         en: "cannot read %{0}: %{1}"
@@ -3580,6 +3595,9 @@ cli:
     append_done:
       en: "appended [providers.%{0}] to %{1}"
       zh-CN: "已把 `[providers.%{0}]` 追加到 %{1}"
+    skill_installed:
+      en: "installed skill %{0} into %{1} (%{2} files)"
+      zh-CN: "已把技能 %{0} 装到 %{1}（共 %{2} 个文件）"
     key_hint:
       en: "this provider reads the key from %{0}: set it in the environment, or store it with `echo <key> | qc config key set <provider>`"
       zh-CN: "这个供应商从 %{0} 读密钥：把它设在环境变量里，或者用 `echo <key> | qc config key set <provider>` 存起来"
@@ -3587,6 +3605,9 @@ cli:
     line:
       en: "%{0} %{1} [built-in] %{2} (%{3}; %{4})"
       zh-CN: "%{0} %{1} [built-in] %{2}（%{3}；%{4}）"
+    imported_line:
+      en: "%{0} %{1} [imported] %{2} (%{3}; %{4})"
+      zh-CN: "%{0} %{1} [imported] %{2}（%{3}；%{4}）"
     applies:
       en: "applies here"
       zh-CN: 本机适用
@@ -3596,6 +3617,18 @@ cli:
     count:
       en: "%{0} template(s)"
       zh-CN: "%{0} 个模板"
+    imported:
+      en: "imported template %{0}/%{1} from %{2} to %{3}"
+      zh-CN: "已导入模板 %{0}/%{1}：%{2} → %{3}"
+    exported:
+      en: "exported provider %{0} to %{1}"
+      zh-CN: "已把 provider %{0} 导出到 %{1}"
+    skill_imported:
+      en: "imported skill %{0} from %{1} to %{2}"
+      zh-CN: "已导入技能 %{0}：%{1} → %{2}"
+    skill_summary:
+      en: "a built-in skill package; install it with `qc config init --template skill/<name>`"
+      zh-CN: "内置技能包；用 `qc config init --template skill/<name>` 安装"
 
   sandbox_grant:
     granted:
@@ -4373,6 +4406,28 @@ cli:
         about:
           en: "List available templates (built-in and user), with their platform"
           zh-CN: "列出可用模板（内置与用户自备），连同它们适用的平台"
+      import:
+        about:
+          en: "Validate and store an external template file (TOML or JSON) into the user template directory, where it shadows the built-in one with the same id (TEMPLATES.md §7)"
+          zh-CN: "校验并把外部模板文件（TOML 或 JSON）存入用户模板目录；同名时它压过内置模板（TEMPLATES.md §7）"
+        arg:
+          path:
+            help:
+              en: "Path to the template file (TOML/JSON), or a skill directory containing SKILL.md"
+              zh-CN: "模板文件路径（TOML/JSON），或一个含 SKILL.md 的技能目录"
+      export:
+        about:
+          en: "Write one provider route as a self-contained template document (TEMPLATES.md §8.2)"
+          zh-CN: "把某个 provider 路由导出成自包含的模板文档（TEMPLATES.md §8.2）"
+        arg:
+          route:
+            help:
+              en: "Provider route, e.g. `xiaomi` or `volcano-coding`"
+              zh-CN: "provider 路由，例如 `xiaomi` 或 `volcano-coding`"
+          output:
+            help:
+              en: "Write to this file instead of stdout"
+              zh-CN: "写到这个文件，而不是标准输出"
     mcp:
       about:
         en: "Manage configured MCP servers"
@@ -4760,8 +4815,8 @@ kernel:
         en: "unexpected nesting; templates are template/<kind>/<id>.toml"
         zh-CN: "层级不对；模板路径是 template/<kind>/<id>.toml"
       unknown_kind:
-        en: "unknown template kind %{0}; expected one of llm, security"
-        zh-CN: "不认识的模板类型 %{0}；可选 llm、security"
+        en: "unknown template kind %{0}; expected one of llm, security, mcp, skill"
+        zh-CN: "不认识的模板类型 %{0}；可选 llm、security、mcp、skill"
       suffix:
         en: "template files must end in .toml"
         zh-CN: "模板文件必须以 .toml 结尾"
@@ -4786,6 +4841,39 @@ kernel:
       unresolved:
         en: "unresolved placeholder ${%{0}}; every ${…} must be answered by a text/path prompt"
         zh-CN: "还有没填的占位符 ${%{0}}；每个 ${…} 都得由 text/path 提示回答"
+      read:
+        en: "cannot read template file: %{0}"
+        zh-CN: "读不了模板文件：%{0}"
+      parse_json:
+        en: "template %{0} is not valid JSON: %{1}"
+        zh-CN: "模板 %{0} 不是合法 JSON：%{1}"
+      write:
+        en: "cannot write template to %{0}: %{1}"
+        zh-CN: "写不了模板到 %{0}：%{1}"
+      no_kind:
+        en: "imported template must declare `[template] kind`"
+        zh-CN: "导入的模板必须声明 `[template] kind`"
+      no_id:
+        en: "imported template must declare `[template] id`"
+        zh-CN: "导入的模板必须声明 `[template] id`"
+      plaintext_secret:
+        en: "template carries a plaintext secret at %{0}; store a reference (`*_env` / `${NAME}`) instead"
+        zh-CN: "模板在 %{0} 处写了明文密钥；请改成引用（`*_env` / `${NAME}`）"
+      no_route:
+        en: "cannot export %{0}: it is not a built-in provider route and not in the config"
+        zh-CN: "导不出 %{0}：它既不是内置 provider 路由，也不在配置里"
+      skill_dir:
+        en: "not a skill package: the directory must contain %{0}"
+        zh-CN: "这不是技能包：目录里必须有 %{0}"
+      no_name:
+        en: "skill directory has no name"
+        zh-CN: "技能目录没有名字"
+      skill_exists:
+        en: "%{0} is already imported; delete it from the imported skills directory first"
+        zh-CN: "%{0} 已经导入过了；先从已导入技能目录里删掉再导"
+      no_home:
+        en: "cannot determine the home directory to install the skill into"
+        zh-CN: "无法确定家目录，装不了技能"
 
   protocol:
     # 兼容性描述，不是厂商名，所以要翻。

@@ -122,20 +122,71 @@ impl SetupView {
         // V3: 「添加模型/供应商」→ Provider 选择框（只选择）→ 配置页；入口
         // 放在列表顶部（原默认行下拉按钮的位置）。
         cards = cards.child(
-            div().flex().flex_row().gap_2().child(
-                Button::new("open-provider-picker")
-                    .label(qcode_i18n::tr("gui.setup.card.add_provider"))
-                    // 编辑页/加模型弹框打开时禁用：点击套餐等操作的重渲染会让
-                    // mouseup 落到这个按钮上，误触发 open_provider_picker 把正在
-                    // 编辑的 provider 关掉（switch_package → cx.notify() 重渲染）。
-                    .when(
-                        self.editing_provider.is_some() || self.adding_model_provider.is_some(),
-                        |button| button.disabled(true),
-                    )
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_provider_picker(window, cx);
-                    })),
-            ),
+            div()
+                .flex()
+                .flex_row()
+                .gap_2()
+                .child(
+                    Button::new("open-provider-picker")
+                        .label(qcode_i18n::tr("gui.setup.card.add_provider"))
+                        // 编辑页/加模型弹框打开时禁用：点击套餐等操作的重渲染会让
+                        // mouseup 落到这个按钮上，误触发 open_provider_picker 把正在
+                        // 编辑的 provider 关掉（switch_package → cx.notify() 重渲染）。
+                        .when(
+                            self.editing_provider.is_some() || self.adding_model_provider.is_some(),
+                            |button| button.disabled(true),
+                        )
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_provider_picker(window, cx);
+                        })),
+                )
+                .child(
+                    // TEMPLATES.md §8: import a provider template file (TOML/JSON);
+                    // the imported template is merged into the effective config on
+                    // the next config load (user config > imported > catalog).
+                    Button::new("import-provider-template")
+                        .label(qcode_i18n::tr("gui.setup.import_template"))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            let message = match crate::platform::pick_file() {
+                                Ok(Some(path)) => {
+                                    match qcode_kernel::template::import_template(
+                                        &path,
+                                        &this.data_dir,
+                                    ) {
+                                        Ok(template) => {
+                                            // Mirror the load-time merge (TEMPLATES.md
+                                            // §7): bring the imported provider into the
+                                            // in-memory config right away so the card
+                                            // list refreshes without a config-file mtime
+                                            // change. The user's own entry still wins.
+                                            if let Ok(parsed) = template.config() {
+                                                for (route, entry) in parsed.providers {
+                                                    this.config
+                                                        .providers
+                                                        .entry(route)
+                                                        .or_insert(entry);
+                                                }
+                                            }
+                                            qcode_i18n::trp(
+                                                "gui.setup.imported_template",
+                                                &[template.kind.as_str(), template.id.as_str()],
+                                            )
+                                        }
+                                        Err(error) => qcode_i18n::trp(
+                                            "gui.setup.import_error",
+                                            &[error.to_string().as_str()],
+                                        ),
+                                    }
+                                }
+                                Ok(None) => return,
+                                Err(error) => {
+                                    qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
+                                }
+                            };
+                            this.saved_notice = Some(message);
+                            cx.notify();
+                        })),
+                ),
         );
         if let Some(notice) = &self.saved_notice {
             cards = cards.child(
