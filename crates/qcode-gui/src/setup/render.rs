@@ -1,6 +1,7 @@
 use super::*;
 use crate::CloseSettingsShortcut;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::popover::Popover;
@@ -459,7 +460,17 @@ impl Render for SetupView {
                 };
                 rail = rail.child(
                     Button::new(format!("settings-page-{index}"))
-                        .label(title)
+                        // 菜单项用固定 `px` 不用 `sp`：`sp` 随全局缩放放大，
+                        // 调过字号后会显得过大；按钮自带的 label 也是固定字号，
+                        // 固定 px 与它保持一致。
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(13.0))
+                                .child(title),
+                        )
                         .ghost()
                         .h(px(36.0))
                         .selected(index == self.page)
@@ -509,11 +520,20 @@ impl Render for SetupView {
                 ))
             })
             .child(
+                // 自绘标题栏：与主窗口同高（`TOOLBAR_H`），去掉系统标题栏后由
+                // 这里承担拖动与关闭。左侧标题（设置/向导页码），中间留白是
+                // 拖拽区，右上角一个关闭按钮（macOS 左侧 pl(80) 给 traffic
+                // lights 让位）。
                 div()
+                    .w_full()
+                    .flex_shrink_0()
+                    .h(px(crate::render::TOOLBAR_H))
                     .flex()
                     .flex_row()
+                    .items_center()
                     .gap_2()
-                    .p_2()
+                    .px_2()
+                    .when(cfg!(target_os = "macos"), |this| this.pl(px(80.0)))
                     .child(if self.wizard {
                         div().text_size(crate::sp(18.0)).child(format!(
                             "Setup {}/{}",
@@ -528,7 +548,41 @@ impl Render for SetupView {
                             .pl_3()
                             .child(qcode_i18n::tr("gui.setup.window_title"))
                     })
-                    .child(if self.wizard { page.title() } else { "".into() }),
+                    .child(if self.wizard { page.title() } else { "".into() })
+                    .child(crate::render::window_drag_region(window, cx))
+                    .child({
+                        // 右上角关闭按钮。用显式 `on_click` 而不是只靠
+                        // `window_control_area`：Linux 的 X11/Wayland 后端把
+                        // hit-test 回调置空（`on_hit_test_window_control` 不消费），
+                        // 只靠 window_control_area 的关闭按钮在 Linux 上点了没
+                        // 反应。统一走应用的关闭路径（flush 待保存 → 隐藏后移除）。
+                        let theme = cx.theme();
+                        let fg = theme.foreground;
+                        let danger = theme.danger;
+                        let danger_foreground = theme.danger_foreground;
+                        let danger_active = theme.danger_active;
+                        div()
+                            .id("window-control-close")
+                            .flex()
+                            .w(px(crate::render::TOOLBAR_H + 8.0))
+                            .h(px(crate::render::TOOLBAR_H))
+                            .flex_shrink_0()
+                            .justify_center()
+                            .items_center()
+                            .text_color(fg)
+                            .hover(move |style| style.bg(danger).text_color(danger_foreground))
+                            .active(move |style| style.bg(danger_active))
+                            .on_click(cx.listener(|_, _, window, cx| {
+                                crate::setup::close_settings_window(window, cx);
+                            }))
+                            .child(
+                                gpui_kit::component::Icon::new(
+                                    gpui_kit::assets::IconName::WindowClose,
+                                )
+                                .with_size(gpui_kit::component::Size::Size(px(18.0))),
+                            )
+                            .into_any_element()
+                    }),
             )
             .children(
                 self.error

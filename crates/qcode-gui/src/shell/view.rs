@@ -516,14 +516,23 @@ impl Shell {
             }
             None => (size(px(968.0), px(524.0)), point(px(280.0), px(120.0))),
         };
-        let options = window_icon::attach(WindowOptions {
+        let mut options = window_icon::attach(WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::new(origin, size))),
             titlebar: Some(TitlebarOptions {
                 title: Some(qcode_i18n::tr("gui.setup.window_title").into()),
-                ..Default::default()
+                appears_transparent: true,
+                traffic_light_position: Some(point(px(9.0), px(9.0))),
             }),
             ..Default::default()
         });
+        // 自绘标题栏：与主窗口一致（`run::run`）。Windows/macOS 由
+        // `appears_transparent` 隐藏系统标题栏，Linux 显式请求客户端装饰；
+        // 关闭按钮与拖拽区由设置页头部自绘。
+        options.app_owns_titlebar_drag = true;
+        #[cfg(target_os = "linux")]
+        {
+            options.window_decorations = Some(gpui_kit::WindowDecorations::Client);
+        }
         // 记录原生 HWND，供下次点「设置」时原生置顶。
         #[cfg(target_os = "windows")]
         let settings_hwnd: std::rc::Rc<std::cell::Cell<Option<isize>>> =

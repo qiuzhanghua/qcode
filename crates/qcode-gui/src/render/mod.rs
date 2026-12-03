@@ -104,8 +104,8 @@ fn sidebar_handle() -> gpui_kit::base::ResizeHandleRenderer {
 }
 
 /// 自绘工具栏高度。窗口控制按钮（最小化/最大化/关闭）宽 = 高 = 此值，做成
-/// 正方形。
-const TOOLBAR_H: f32 = 38.0;
+/// 正方形。设置窗口的自绘标题栏共用这个高度（`pub(crate)`）。
+pub(crate) const TOOLBAR_H: f32 = 38.0;
 
 /// 工具栏按钮的图标尺寸（折叠/搜索两个图形按钮）。
 const TOOLBAR_GLYPH: f32 = 18.0;
@@ -388,7 +388,6 @@ impl Shell {
                 .foreground(rgb(0x606060).into())
         };
         let sidebar = cx.theme().sidebar;
-        let drag_state = window.use_state(cx, |_, _| TitleBarDrag { should_move: false });
         div()
             .id("app-title-bar")
             .flex_shrink_0()
@@ -553,51 +552,16 @@ impl Shell {
             )
             .child(
                 // 中间留白 = 拖拽区：Windows 走 HTCAPTION 原生 caption，
-                // macOS 走手动 `start_window_move`。
-                div()
-                    .id("title-bar-drag")
-                    .flex_1()
-                    .min_w(px(0.0))
-                    .h(px(TOOLBAR_H))
-                    .window_control_area(WindowControlArea::Drag)
-                    .on_double_click(|_, window, _| window.zoom_window())
-                    .on_mouse_down_out(window.listener_for(&drag_state, |state, _, _, _| {
-                        state.should_move = false;
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        window.listener_for(&drag_state, |state, _, window, cx| {
-                            state.should_move = !window.default_prevented();
-                            gpui_kit::base::TextSelection::end(window, cx);
-                        }),
-                    )
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        window.listener_for(&drag_state, |state, _, _, _| {
-                            state.should_move = false;
-                        }),
-                    )
-                    .on_mouse_move(window.listener_for(
-                        &drag_state,
-                        |state, event: &MouseMoveEvent, window, cx| {
-                            if event.pressed_button != Some(MouseButton::Left) {
-                                state.should_move = false;
-                                return;
-                            }
-                            if state.should_move {
-                                state.should_move = false;
-                                cx.stop_active_drag(window);
-                                window.start_window_move();
-                            }
-                        },
-                    )),
+                // macOS/Linux 走手动 `start_window_move`（`window_drag_region`）。
+                window_drag_region(window, cx),
             )
             .child(self.render_window_controls(window, cx))
             .into_any_element()
     }
 
     /// 窗口控制按钮：最小化 / 最大化（还原）/ 关闭。Windows/Linux 自绘，
-    /// macOS 用系统 traffic lights。
+    /// macOS 用系统 traffic lights。仅主窗口用（设置窗口只自绘一个关闭
+    /// 按钮，见 `setup::render`）。
     fn render_window_controls(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if cfg!(target_os = "macos") || cfg!(target_family = "wasm") {
             return div().id("window-controls").into_any_element();
@@ -935,6 +899,53 @@ impl Shell {
             ))
             .into_any_element()
     }
+}
+
+/// 自绘标题栏的拖拽区：标题栏中间的空白段，按下左键移动窗口。
+///
+/// Windows 走 `HTCAPTION` 原生 caption；macOS/Linux 由这里手动
+/// `start_window_move`（Linux 的 X11/Wayland 没有系统级 caption 命中）。
+/// 主窗口与设置窗口共用。
+pub(crate) fn window_drag_region(window: &mut Window, cx: &mut gpui_kit::App) -> AnyElement {
+    let drag_state = window.use_state(cx, |_, _| TitleBarDrag { should_move: false });
+    div()
+        .id("title-bar-drag")
+        .flex_1()
+        .min_w(px(0.0))
+        .h(px(TOOLBAR_H))
+        .window_control_area(WindowControlArea::Drag)
+        .on_double_click(|_, window, _| window.zoom_window())
+        .on_mouse_down_out(window.listener_for(&drag_state, |state, _, _, _| {
+            state.should_move = false;
+        }))
+        .on_mouse_down(
+            MouseButton::Left,
+            window.listener_for(&drag_state, |state, _, window, cx| {
+                state.should_move = !window.default_prevented();
+                gpui_kit::base::TextSelection::end(window, cx);
+            }),
+        )
+        .on_mouse_up(
+            MouseButton::Left,
+            window.listener_for(&drag_state, |state, _, _, _| {
+                state.should_move = false;
+            }),
+        )
+        .on_mouse_move(window.listener_for(
+            &drag_state,
+            |state, event: &MouseMoveEvent, window, cx| {
+                if event.pressed_button != Some(MouseButton::Left) {
+                    state.should_move = false;
+                    return;
+                }
+                if state.should_move {
+                    state.should_move = false;
+                    cx.stop_active_drag(window);
+                    window.start_window_move();
+                }
+            },
+        ))
+        .into_any_element()
 }
 
 /// 一个窗口控制按钮：正方形（宽 = 工具栏高）、图标 18px，悬浮/按下配色与
