@@ -979,6 +979,13 @@ pub(crate) fn window_drag_region(window: &mut Window, cx: &mut gpui_kit::App) ->
 
 /// 一个窗口控制按钮：正方形（宽 = 工具栏高）、图标 18px，悬浮/按下配色与
 /// `TitleBar` 组件一致（关闭键红色底）。
+///
+/// 动作本身走 `window_control_area` 的 hit-test，由平台后端执行（Windows 的
+/// WM_NCHITTEST、macOS 的 traffic lights）。**Linux 例外**：X11/Wayland 后端
+/// 不消费该 hit-test 回调（`on_hit_test_window_control` 置空），所以 Linux 上
+/// 必须用显式 `on_click` 兜底——否则三个按钮点了没反应（与设置窗口关闭按钮
+/// 的修复同一模式，见 `setup/render.rs`）。Windows/macOS 保留原生路径，不绑
+/// on_click，避免一个动作被触发两次。
 fn window_control_button(
     icon: IconName,
     area: WindowControlArea,
@@ -1008,7 +1015,7 @@ fn window_control_button(
         WindowControlArea::Close => "window-control-close",
         _ => "window-control",
     };
-    div()
+    let button = div()
         .id(id)
         .flex()
         .w(px(TOOLBAR_H + 8.0))
@@ -1022,8 +1029,25 @@ fn window_control_button(
         .hover(move |style| style.bg(hover_bg).text_color(hover_fg))
         .active(move |style| style.bg(active_bg))
         .window_control_area(area)
-        .child(Icon::new(icon).with_size(Size::Size(px(TOOLBAR_GLYPH))))
-        .into_any_element()
+        .child(Icon::new(icon).with_size(Size::Size(px(TOOLBAR_GLYPH))));
+    #[cfg(target_os = "linux")]
+    let button = button.on_click(cx.listener(move |this, _, window, cx| {
+        match area {
+            WindowControlArea::Min => window.minimize_window(),
+            WindowControlArea::Max => window.zoom_window(),
+            WindowControlArea::Close => {
+                if this.minimize_on_close {
+                    // 关闭 = 隐藏到托盘（ADR-0052），与 `CloseWindowShortcut` 一致。
+                    crate::tray::hide_window_later(window, cx);
+                } else {
+                    window.remove_window();
+                }
+            }
+            _ => {}
+        }
+        cx.notify();
+    }));
+    button.into_any_element()
 }
 
 /// `Cmd+C` over the transcript: whatever a drag selected, in plain text.
