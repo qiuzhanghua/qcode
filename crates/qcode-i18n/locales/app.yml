@@ -2086,6 +2086,9 @@ gui:
       interrupted:
         en: Probe interrupted
         zh-CN: 探测中断
+      key_error:
+        en: "cannot read the API key: %{0}"
+        zh-CN: "读取 API 密钥失败：%{0}"
     # 表格表单里的密钥写入结果。
     keychain:
       empty:

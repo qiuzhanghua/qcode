@@ -604,15 +604,30 @@ impl SetupView {
                 .filter(|key| !key.is_empty())
         };
         // 钥匙串兜底：env 没有时执行该 route 的 `api_key_command`（存入钥匙串
-        // 的读取命令），否则探测不带 Authorization，网关会 401。
+        // 的读取命令）。读取失败（钥匙串在等密码输入、用户取消了授权等）时
+        // **不带空密钥继续探测**——网关只会回 401，看不出真因；直接提示读取
+        // 失败，让用户先去把密码输完再点。
         let api_key = match api_key {
             Some(key) => Some(key),
-            None => self
+            None => match self
                 .config
                 .providers
                 .get(&name)
                 .and_then(|profile| profile.api_key_command.as_deref())
-                .and_then(|argv| qcode_kernel::config::key_from_command(&name, argv).ok()),
+            {
+                Some(argv) => match qcode_kernel::config::key_from_command(&name, argv) {
+                    Ok(key) => Some(key),
+                    Err(error) => {
+                        self.probe_result = Some(qcode_i18n::trp(
+                            "gui.setup.probe.key_error",
+                            &[&error.to_string()],
+                        ));
+                        cx.notify();
+                        return;
+                    }
+                },
+                None => None,
+            },
         };
         // The form has no headers column yet; reuse the config's for this route
         // so a gateway that needs them can still be probed.
