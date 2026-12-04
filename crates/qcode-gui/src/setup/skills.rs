@@ -233,19 +233,6 @@ impl SetupView {
                 &[self.skill_rows.len().to_string().as_str()],
             )))
             .child(
-                div()
-                    .text_size(crate::sp(crate::CAPTION_SIZE))
-                    .text_color(muted)
-                    // A deep workspace path would otherwise push 刷新 off the
-                    // card; the row above already says which project this is.
-                    .max_w(px(260.0))
-                    .truncate()
-                    .child(qcode_i18n::trp(
-                        "gui.skills.workspace",
-                        &[self.skills_workspace.display().to_string().as_str()],
-                    )),
-            )
-            .child(
                 // TEMPLATES.md §8: settings mode manages skill templates
                 // through the shared dialog; the import action lives inside it.
                 Button::new("manage-template-skill")

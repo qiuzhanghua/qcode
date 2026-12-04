@@ -2121,9 +2121,6 @@ gui:
     header:
       en: "Discovered skills (%{0})"
       zh-CN: "已发现的技能（%{0}）"
-    workspace:
-      en: "project roots: %{0}"
-      zh-CN: "项目根按 %{0} 解析"
     refresh:
       en: "Refresh"
       zh-CN: "刷新"
