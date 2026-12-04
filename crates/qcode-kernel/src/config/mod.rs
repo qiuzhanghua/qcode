@@ -1333,13 +1333,12 @@ pub enum ConfigError {
 /// `security` 进程被杀，读不到密钥，探测/请求带着空密钥打出去就成了误导性的
 /// 401。这两类平台放宽到「足够打完一个密码」；Windows 的 CredRead 不提示、
 /// 命令基本瞬时返回，保持短超时兜住真正挂死的命令。
-const KEY_COMMAND_TIMEOUT: std::time::Duration = if cfg!(target_os = "macos") {
-    std::time::Duration::from_secs(60)
-} else if cfg!(target_os = "linux") {
-    std::time::Duration::from_secs(60)
-} else {
-    std::time::Duration::from_secs(5)
-};
+const KEY_COMMAND_TIMEOUT: std::time::Duration =
+    if cfg!(any(target_os = "macos", target_os = "linux")) {
+        std::time::Duration::from_secs(60)
+    } else {
+        std::time::Duration::from_secs(5)
+    };
 
 /// Read a secret from a command's stdout.
 ///

@@ -460,15 +460,15 @@ impl Render for SetupView {
                 };
                 rail = rail.child(
                     Button::new(format!("settings-page-{index}"))
-                        // 菜单项用固定 `px` 不用 `sp`：`sp` 随全局缩放放大，
-                        // 调过字号后会显得过大；按钮自带的 label 也是固定字号，
-                        // 固定 px 与它保持一致。
+                        // 菜单项跟 `Ctrl+= / Ctrl+-` 缩放（`sp` 随全局字号轴放大），
+                        // 与设置页其它文字保持一致；此前固定 `px` 导致缩放时
+                        // 只有导航菜单不变。
                         .child(
                             div()
                                 .min_w_0()
                                 .whitespace_nowrap()
                                 .text_ellipsis()
-                                .text_size(px(13.0))
+                                .text_size(crate::sp(13.0))
                                 .child(title),
                         )
                         .ghost()
