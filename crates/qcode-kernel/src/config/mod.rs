@@ -1336,7 +1336,7 @@ pub enum ConfigError {
 const KEY_COMMAND_TIMEOUT: std::time::Duration = if cfg!(target_os = "macos") {
     std::time::Duration::from_secs(60)
 } else if cfg!(target_os = "linux") {
-    std::time::Duration::from_secs(30)
+    std::time::Duration::from_secs(60)
 } else {
     std::time::Duration::from_secs(5)
 };
