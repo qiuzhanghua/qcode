@@ -358,17 +358,25 @@ impl ScheduleDriver {
                         fired.push((task.clone(), approval_timeout));
                     }
                 }
-                // 跳过这一轮并推进：与 config 的 skip 一致。
+                // 跳过这一轮并推进：与 config 的 skip 一致。记一条投放失败回执，
+                // 否则任务对着一个总忙的会话时运行记录永远空白，用户看不出为什么
+                // 没执行。
                 Action::SkipBusy { task_id } => {
-                    host.update_task(&task_id, &mut |task| advance_past(task, now));
+                    host.update_task(&task_id, &mut |task| {
+                        record_failure(task, "core.schedule.reason.skipped_busy", now);
+                        advance_past(task, now);
+                    });
                     report.skipped += 1;
                     touched = true;
                 }
                 // 目标会话已不存在：跳过本轮、推进、**保持 Active**，等用户改
                 // target 后继续。不能丢进「什么都不做」——那会让任务永久停摆，
-                // 而用户看不出来。
+                // 而用户看不出来。记失败回执给出原因。
                 Action::Orphaned { task_id } => {
-                    host.update_task(&task_id, &mut |task| advance_past(task, now));
+                    host.update_task(&task_id, &mut |task| {
+                        record_failure(task, "core.schedule.reason.orphaned", now);
+                        advance_past(task, now);
+                    });
                     report.orphaned += 1;
                     touched = true;
                 }
@@ -391,11 +399,20 @@ impl ScheduleDriver {
                         bind_session(host, &task.id, &id);
                         id
                     }
-                    // 建会话失败（磁盘满、store 坏了）：不记账、不推进，下一拍再试。
-                    None => continue,
+                    // 建会话失败（磁盘满、store 坏了）：记一条失败回执、不推进，
+                    // 下一拍再试。
+                    None => {
+                        host.update_task(&task.id, &mut |task| {
+                            record_failure(task, "core.schedule.reason.session_create_failed", now);
+                        });
+                        continue;
+                    }
                 },
             };
             let Some(delivery) = host.deliver(&session, &task, approval) else {
+                host.update_task(&task.id, &mut |task| {
+                    record_failure(task, "core.schedule.reason.delivery_failed", now);
+                });
                 continue;
             };
             tracing::info!(
@@ -592,11 +609,31 @@ fn record_delivery(
         message_id: message_id.to_string(),
         target_session_id: Some(session.to_string()),
         prompt: task.prompt.clone(),
+        error: None,
     };
     if append_delivery(&mut task.delivery_log, receipt.clone(), now) {
         task.earlier_records_pruned = true;
     }
     task.last_receipt = Some(receipt);
+}
+
+/// 记一次**投放失败**的回执（`DeliveryReceipt.error` 为失败 reason key）。
+///
+/// 失败回执**不写 `last_receipt`**：那个字段同时驱动「最近投递」展示与 60 秒投递
+/// 间隔护栏，失败的尝试不该占用这两个。`reason` 是 i18n key（`core.schedule.reason.*`
+/// / `gui.schedule.reject.*`），展示层按 key 翻译，持久化的记录不随写入方语言变化。
+pub fn record_failure(task: &mut ScheduledTask, reason: &str, now: PrimitiveDateTime) {
+    let receipt = DeliveryReceipt {
+        occurrence_at: task.next_fire_at.unwrap_or(now),
+        delivered_at: now,
+        message_id: format!("failed:{}", task.id),
+        target_session_id: None,
+        prompt: task.prompt.clone(),
+        error: Some(reason.to_string()),
+    };
+    if append_delivery(&mut task.delivery_log, receipt, now) {
+        task.earlier_records_pruned = true;
+    }
 }
 
 /// 给首次投递的任务绑定刚创建的会话：`NewOnce` 从此复用该会话；`New` 保持每次

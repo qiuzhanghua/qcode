@@ -211,10 +211,22 @@ fn target_busy(
 ///
 /// 返回 `Option<std::borrow::Cow<'static, str>>` 而不是 `&'static str`：理由是界面
 /// 文案，跟着 locale 走。
+///
+/// 生产路径现在直接用 [`run_now_reject_reason`]（要 reason key 写失败回执），
+/// 这一条保留给测试断言「命中即拒」的文案。
+#[cfg(test)]
 fn run_now_admission(
     store: &SessionStore,
     task: &ScheduledTask,
 ) -> Option<std::borrow::Cow<'static, str>> {
+    run_now_reject_reason(store, task).map(qcode_i18n::tr)
+}
+
+/// 命中的准入闸的 reason **key**（`gui.schedule.reject.*`），未命中返回 `None`。
+///
+/// [`run_now_admission`] 用它翻出展示文案；「立即执行」被拒时调用方把这个 key
+/// 写进失败回执（`DeliveryReceipt.error`），运行记录里就能看到这次被拒执行的原因。
+fn run_now_reject_reason(store: &SessionStore, task: &ScheduledTask) -> Option<&'static str> {
     let locked = task
         .target
         .session_id()
@@ -226,13 +238,13 @@ fn run_now_admission(
             )
         });
     if locked {
-        return Some(qcode_i18n::tr("gui.schedule.reject.busy"));
+        return Some("gui.schedule.reject.busy");
     }
     // 护栏时刻**还没到**才拒绝：`delivery_floor_end` 只回答「最早可再投时刻」，
     // 不判断它是否已过——拿 `.is_some()` 判断会把「投过一次」当成永远拒绝。
     let now = qcode_core::schedule::now_local();
     if qcode_core::schedule::delivery_floor_end(task).is_some_and(|end| end > now) {
-        return Some(qcode_i18n::tr("gui.schedule.reject.too_frequent"));
+        return Some("gui.schedule.reject.too_frequent");
     }
     None
 }
@@ -1348,15 +1360,23 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                         // 不 run_now / 不投递 / 不登记 / 不 advance，
                                         // 任务状态零变更，并回 `ScheduleRunNowRejected`
                                         // 让 shell 解除「执行中…」等待态。
-                                        let rejected = scheduler
+                                        let rejected_key = scheduler
                                             .find(&id)
                                             .and_then(|task| {
-                                                run_now_admission(&engine.store, &task)
+                                                run_now_reject_reason(&engine.store, &task)
                                             });
-                                        if let Some(message) = rejected {
+                                        if let Some(reason) = rejected_key {
                                             port.tagged(SessionTarget::Draft)
                                                 .send_schedule_run_now_rejected(id.clone());
-                                            Err(message.to_string())
+                                            // 记一条投放失败回执：用户点了「立即执行」
+                                            // 但被准入闸拦下，运行记录里要能看出这次
+                                            // 被拒的执行及原因（reason 是 i18n key）。
+                                            let _ = scheduler.update(&id, |task| {
+                                                qcode_driver::runtime::record_failure(
+                                                    task, reason, now,
+                                                );
+                                            });
+                                            Err(qcode_i18n::tr(reason).to_string())
                                         } else {
                                         match scheduler.run_now(&id, now) {
                                             Ok(()) => {
@@ -1670,6 +1690,7 @@ mod probe_tests {
             message_id: "m".to_string(),
             target_session_id: None,
             prompt: String::new(),
+            error: None,
         });
         qcode_i18n::pin_for_tests();
         assert_eq!(
@@ -1685,6 +1706,7 @@ mod probe_tests {
             message_id: "m".to_string(),
             target_session_id: None,
             prompt: String::new(),
+            error: None,
         });
         assert_eq!(run_now_admission(&store, &task), None);
     }

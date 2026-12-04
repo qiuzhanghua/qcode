@@ -3388,9 +3388,27 @@ core:
       delivery_line:
         en: "  - %{0} delivered to %{1} (message %{2}): %{3}"
         zh-CN: "  - %{0} 投递到 %{1}（message %{2}）：%{3}"
+      delivery_failed_line:
+        en: "  - %{0} delivery FAILED: %{1}"
+        zh-CN: "  - %{0} 投放失败：%{1}"
       pruned:
         en: (earlier entries have been pruned)
         zh-CN: （更早的记录已被裁剪）
+    # 投放失败回执里存的 reason key（`DeliveryReceipt.error`）。展示层用
+    # `qcode_i18n::tr` 按 key 翻译，所以这里存的是 key 而不是译文。
+    reason:
+      orphaned:
+        en: target session deleted
+        zh-CN: 目标会话已删除
+      skipped_busy:
+        en: target session busy, delivery skipped
+        zh-CN: 目标会话正忙，跳过本次投递
+      session_create_failed:
+        en: cannot create the session
+        zh-CN: 创建会话失败
+      delivery_failed:
+        en: delivery failed
+        zh-CN: 投递失败
     weekday:
       sun:
         en: Sun

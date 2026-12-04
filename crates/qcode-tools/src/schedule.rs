@@ -151,19 +151,31 @@ fn detail(task: &ScheduledTask) -> String {
         &[count.to_string()],
     ));
     for receipt in task.delivery_log.iter().rev().take(5) {
-        lines.push(qcode_i18n::trp(
-            "core.schedule.field.delivery_line",
-            &[
-                receipt.delivered_at.to_string(),
-                receipt
-                    .target_session_id
-                    .as_deref()
-                    .unwrap_or("-")
-                    .to_string(),
-                receipt.message_id.to_string(),
-                receipt.prompt.clone(),
-            ],
-        ));
+        if let Some(reason_key) = receipt.error.as_deref() {
+            // 投放失败：显示时间 + 失败原因（key 是运行期值，用 `try_tr` 翻，
+            // 解析不到时原样返回）。
+            let reason = qcode_i18n::try_tr(reason_key)
+                .map(|text| text.into_owned())
+                .unwrap_or_else(|| reason_key.to_string());
+            lines.push(qcode_i18n::trp(
+                "core.schedule.field.delivery_failed_line",
+                &[receipt.delivered_at.to_string(), reason],
+            ));
+        } else {
+            lines.push(qcode_i18n::trp(
+                "core.schedule.field.delivery_line",
+                &[
+                    receipt.delivered_at.to_string(),
+                    receipt
+                        .target_session_id
+                        .as_deref()
+                        .unwrap_or("-")
+                        .to_string(),
+                    receipt.message_id.to_string(),
+                    receipt.prompt.clone(),
+                ],
+            ));
+        }
     }
     if task.earlier_records_pruned {
         lines.push(qcode_i18n::tr("core.schedule.field.pruned").to_string());
@@ -1235,6 +1247,7 @@ mod tests {
             message_id: "m-1".to_string(),
             target_session_id: Some("s-1".to_string()),
             prompt: "生成日报".to_string(),
+            error: None,
         };
         let mut task = sample_task("t-1", "日报");
         task.last_receipt = Some(receipt.clone());

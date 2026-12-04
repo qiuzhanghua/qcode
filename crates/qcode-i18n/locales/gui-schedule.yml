@@ -361,3 +361,38 @@ gui:
         pruned:
           en: "(older entries have been trimmed)"
           zh-CN: （更早的记录已被裁剪）
+        # 投放失败的列表行（红边 + 直接给出原因）。
+        failed_meta:
+          en: "%{0} · delivery FAILED: %{1}"
+          zh-CN: "%{0} · 投放失败：%{1}"
+        # 点击列表项弹出的执行详情浮窗。
+        detail_title:
+          en: Execution detail
+          zh-CN: 执行详情
+        detail_close:
+          en: Close
+          zh-CN: 关闭
+        detail_time:
+          en: Time
+          zh-CN: 时间
+        detail_result:
+          en: Result
+          zh-CN: 结果
+        detail_success:
+          en: Delivered
+          zh-CN: 已投递
+        detail_failed:
+          en: Delivery failed
+          zh-CN: 投放失败
+        detail_reason:
+          en: Reason
+          zh-CN: 失败原因
+        detail_session:
+          en: Target session
+          zh-CN: 目标会话
+        detail_message:
+          en: Message ID
+          zh-CN: 消息 ID
+        detail_prompt:
+          en: Content
+          zh-CN: 任务内容

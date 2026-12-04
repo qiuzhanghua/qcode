@@ -1156,6 +1156,7 @@ mod tests {
             message_id: "m1".to_string(),
             target_session_id: Some("t1".to_string()),
             prompt: "review".to_string(),
+            error: None,
         };
         scheduler
             .update("nightly", |task| {

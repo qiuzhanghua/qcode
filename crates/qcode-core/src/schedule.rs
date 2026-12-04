@@ -964,7 +964,8 @@ impl TaskStatus {
 }
 
 /// 一次投递的回执。**回执 ≠ 执行完成**：只证明消息已作为 `user/message` 事件写入
-/// 目标会话日志。
+/// 目标会话日志。投递**失败**（目标会话已删、会话正忙被跳过、建会话失败等）也记
+/// 一条回执，`error` 非空即失败，展示层用红边标识并给出原因。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeliveryReceipt {
     /// 对应哪个发生点。
@@ -973,13 +974,19 @@ pub struct DeliveryReceipt {
     /// 投递确认时刻。
     #[serde(with = "serde_wall_clock")]
     pub delivered_at: PrimitiveDateTime,
-    /// 共享同一条投递消息（批量合并时多个任务共用一个 id）。
+    /// 共享同一条投递消息（批量合并时多个任务共用一个 id）。失败的投递没有
+    /// 消息，这里放一个 `failed:<id>` 标记。
     pub message_id: String,
-    /// 实际投往的会话（`new` 目标在投递后才确定）。
+    /// 实际投往的会话（`new` 目标在投递后才确定）。失败的投递为 `None`。
     pub target_session_id: Option<String>,
     /// 这次投递执行的任务内容（prompt）。旧记录没有该字段，显示时空缺。
     #[serde(default)]
     pub prompt: String,
+    /// 投放失败的原因 **key**（`core.schedule.reason.*` / `gui.schedule.reject.*`，
+    /// 展示层用 `qcode_i18n::tr` 翻译）。`None` = 投递成功。存 key 而不是译文，
+    /// 让持久化的记录不随写入方语言变化。
+    #[serde(default)]
+    pub error: Option<String>,
 }
 
 /// 这条任务是谁声明的（ADR-0092 §11 / ADR-0093）。

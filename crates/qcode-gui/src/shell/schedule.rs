@@ -600,6 +600,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// 打开运行记录单条的详情浮窗。
+    pub(crate) fn open_schedule_log_detail(
+        &mut self,
+        title: String,
+        receipt: qcode_core::schedule::DeliveryReceipt,
+        cx: &mut Context<Self>,
+    ) {
+        self.schedule_log_detail = Some((title, receipt));
+        cx.notify();
+    }
+
+    /// 关闭运行记录的详情浮窗。
+    pub(crate) fn close_schedule_log_detail(&mut self, cx: &mut Context<Self>) {
+        self.schedule_log_detail = None;
+        cx.notify();
+    }
+
     /// 详情页动作下发（暂停 / 恢复 / 立即执行 / 删除）。
     pub(crate) fn schedule_action(
         &mut self,

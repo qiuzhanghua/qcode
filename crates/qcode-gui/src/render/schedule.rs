@@ -55,6 +55,15 @@ fn status_label(status: TaskStatus) -> std::borrow::Cow<'static, str> {
     }
 }
 
+/// 把失败回执里的 reason key（`core.schedule.reason.*` / `gui.schedule.reject.*`）
+/// 翻成当前语言的文案。key 是运行期值（`tr` 只收 `&'static str`），用 `try_tr`；
+/// 解析不到时原样返回 key，不显示空串。
+fn translate_reason(key: &str) -> String {
+    qcode_i18n::try_tr(key)
+        .map(|text| text.into_owned())
+        .unwrap_or_else(|| key.to_string())
+}
+
 impl Shell {
     /// 内容区的定时任务视图：选中任务时展示「详情 + 运行记录」，否则是空态。
     pub(crate) fn render_schedule_view(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -103,6 +112,7 @@ impl Shell {
         let theme = cx.theme();
         let muted = theme.muted_foreground;
         let border = theme.border;
+        let danger = theme.danger;
         // 相对差值必须用本地墙钟（`next_fire_at` 是本地墙钟）：取 UTC 会
         // 让非零时区的"下次触发"凭空多出时区偏移（如 UTC+8 显示成 8 小时后）。
         let now = now_local();
@@ -393,8 +403,15 @@ impl Shell {
                                     .iter()
                                     .rev()
                                     .take(self.schedule_log_count)
-                                    .map(|receipt| {
+                                    .enumerate()
+                                    .map(|(index, receipt)| {
+                                        let failed = receipt.error.is_some();
+                                        let title = task.title.clone();
+                                        let receipt_for_click = receipt.clone();
+                                        // 投放失败的记录用红色边框标识，且可点击
+                                        // 查看详情（时间 / 结果 / 失败原因）。
                                         div()
+                                            .id(format!("schedule-log-item-{index}"))
                                             .w_full()
                                             .flex()
                                             .flex_col()
@@ -402,7 +419,15 @@ impl Shell {
                                             .p_2()
                                             .rounded(px(8.0))
                                             .border_1()
-                                            .border_color(border)
+                                            .border_color(if failed { danger } else { border })
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                this.open_schedule_log_detail(
+                                                    title.clone(),
+                                                    receipt_for_click.clone(),
+                                                    cx,
+                                                );
+                                            }))
                                             // 标题 = 任务名；实体内容（prompt）不展示。
                                             .child(
                                                 div()
@@ -412,24 +437,40 @@ impl Shell {
                                             .child(
                                                 div()
                                                     .text_size(sp(CAPTION_SIZE))
-                                                    .text_color(muted)
-                                                    .child(qcode_i18n::trp(
-                                                        "gui.schedule.detail.log.entry_meta",
-                                                        &[
-                                                            // 投递时间用实际投递确认时刻
-                                                            // （`delivered_at`）：点击
-                                                            // 「立即执行」时记录的就是那次
-                                                            // 执行的时间，而不是计划触发点
-                                                            // （`occurrence_at`）。
-                                                            receipt.delivered_at.to_string(),
-                                                            receipt
-                                                                .target_session_id
-                                                                .as_deref()
-                                                                .unwrap_or("-")
-                                                                .to_string(),
-                                                            receipt.message_id.to_string(),
-                                                        ],
-                                                    )),
+                                                    .text_color(if failed { danger } else { muted })
+                                                    .child(if failed {
+                                                        // 失败行直接给原因：列表里
+                                                        // 一眼能看出这次为什么没投出去。
+                                                        qcode_i18n::trp(
+                                                            "gui.schedule.detail.log.failed_meta",
+                                                            &[
+                                                                receipt.delivered_at.to_string(),
+                                                                receipt
+                                                                    .error
+                                                                    .as_deref()
+                                                                    .map(translate_reason)
+                                                                    .unwrap_or_default(),
+                                                            ],
+                                                        )
+                                                    } else {
+                                                        qcode_i18n::trp(
+                                                            "gui.schedule.detail.log.entry_meta",
+                                                            &[
+                                                                // 投递时间用实际投递确认时刻
+                                                                // （`delivered_at`）：点击
+                                                                // 「立即执行」时记录的就是那次
+                                                                // 执行的时间，而不是计划触发点
+                                                                // （`occurrence_at`）。
+                                                                receipt.delivered_at.to_string(),
+                                                                receipt
+                                                                    .target_session_id
+                                                                    .as_deref()
+                                                                    .unwrap_or("-")
+                                                                    .to_string(),
+                                                                receipt.message_id.to_string(),
+                                                            ],
+                                                        )
+                                                    }),
                                             )
                                             .into_any_element()
                                     }),
@@ -484,5 +525,177 @@ impl Shell {
                     .text_size(sp(BODY_SIZE))
                     .child(value.to_string()),
             )
+    }
+
+    /// 运行记录单条的详情浮窗：时间、结果、失败原因（投放失败时）。
+    ///
+    /// 遮罩吃下 mouse-down 防穿透（背后是详情页，点击会误触按钮）；点击遮罩
+    /// 关闭，弹窗内部 `stop_propagation`。
+    pub(crate) fn render_schedule_log_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some((title, receipt)) = self.schedule_log_detail.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let (popover, popover_fg, muted, border, danger) = (
+            theme.popover,
+            theme.popover_foreground,
+            theme.muted_foreground,
+            theme.border,
+            theme.danger,
+        );
+        let failed = receipt.error.is_some();
+        let reason = receipt.error.as_deref().map(translate_reason);
+        let result_text = if failed {
+            qcode_i18n::tr("gui.schedule.detail.log.detail_failed")
+        } else {
+            qcode_i18n::tr("gui.schedule.detail.log.detail_success")
+        };
+        let result_color = if failed { danger } else { theme.success };
+
+        let mut panel = div()
+            .w(px(480.0))
+            .max_h(relative(0.85))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(px(10.0))
+            .bg(popover)
+            .border_1()
+            .border_color(border)
+            .p_4()
+            .text_color(popover_fg)
+            // 点击弹窗内部不冒泡到遮罩，避免误关。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _event, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_grow(1.0)
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .min_w_0()
+                            .child(qcode_i18n::tr("gui.schedule.detail.log.detail_title"))
+                            .child(
+                                div()
+                                    .text_size(sp(CAPTION_SIZE))
+                                    .text_color(muted)
+                                    .truncate()
+                                    .child(title.clone()),
+                            ),
+                    )
+                    .child(
+                        Button::new("schedule-log-detail-close")
+                            .label(qcode_i18n::tr("gui.schedule.detail.log.detail_close"))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.close_schedule_log_detail(cx);
+                            })),
+                    ),
+            )
+            .child(self.detail_line(
+                cx,
+                &qcode_i18n::tr("gui.schedule.detail.log.detail_time"),
+                &receipt.delivered_at.to_string(),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_baseline()
+                    .gap_2()
+                    .text_size(sp(CAPTION_SIZE))
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .text_color(muted)
+                            .child(qcode_i18n::tr("gui.schedule.detail.log.detail_result")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(sp(BODY_SIZE))
+                            .text_color(result_color)
+                            .child(result_text),
+                    ),
+            );
+        if let Some(reason) = reason {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_baseline()
+                    .gap_2()
+                    .text_size(sp(CAPTION_SIZE))
+                    .child(
+                        div()
+                            .w(px(72.0))
+                            .text_color(muted)
+                            .child(qcode_i18n::tr("gui.schedule.detail.log.detail_reason")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .text_size(sp(BODY_SIZE))
+                            .text_color(danger)
+                            .child(reason),
+                    ),
+            );
+        } else if let Some(session) = &receipt.target_session_id {
+            panel = panel.child(self.detail_line(
+                cx,
+                &qcode_i18n::tr("gui.schedule.detail.log.detail_session"),
+                session,
+            ));
+        }
+        panel = panel.child(self.detail_line(
+            cx,
+            &qcode_i18n::tr("gui.schedule.detail.log.detail_message"),
+            &receipt.message_id,
+        ));
+        if !receipt.prompt.is_empty() {
+            panel = panel.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_size(sp(CAPTION_SIZE))
+                            .text_color(muted)
+                            .child(qcode_i18n::tr("gui.schedule.detail.log.detail_prompt")),
+                    )
+                    .child(div().text_size(sp(BODY_SIZE)).child(receipt.prompt.clone())),
+            );
+        }
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down 防穿透；点击遮罩关闭浮窗。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.close_schedule_log_detail(cx);
+                }),
+            )
+            .child(panel.id("schedule-log-detail"))
+            .into_any_element()
     }
 }

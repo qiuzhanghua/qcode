@@ -371,6 +371,8 @@ impl Render for Shell {
             .child(self.render_quit_dialog(cx))
             .child(self.render_about_dialog(cx))
             .child(self.render_update_check_dialog(cx))
+            // 运行记录单条的详情浮窗（定时详情页里的「执行列表」项点击弹出）。
+            .child(self.render_schedule_log_detail(cx))
             // 搜索弹窗放最后：盖在所有弹窗之上。
             .child(self.render_search_dialog(window, cx))
     }

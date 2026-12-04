@@ -178,6 +178,7 @@ fn delivery_floor_end_anchors_like_dsh() {
         message_id: "m1".to_string(),
         target_session_id: None,
         prompt: "p".to_string(),
+        error: None,
     };
     // 没有回执：从未投递过，不受护栏限制。
     let fresh = task_with(
@@ -513,6 +514,7 @@ fn delivery_log_is_pruned_to_the_retention_policy() {
                 message_id: format!("m{day}"),
                 target_session_id: None,
                 prompt: format!("task {day}"),
+                error: None,
             },
             now,
         );
@@ -531,6 +533,7 @@ fn delivery_log_is_pruned_to_the_retention_policy() {
                 message_id: format!("m{index}"),
                 target_session_id: None,
                 prompt: format!("task {index}"),
+                error: None,
             },
             now,
         );
