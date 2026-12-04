@@ -4413,8 +4413,8 @@ cli:
         arg:
           path:
             help:
-              en: "Path to the template file (TOML/JSON), or a skill directory containing SKILL.md"
-              zh-CN: "模板文件路径（TOML/JSON），或一个含 SKILL.md 的技能目录"
+              en: "Path to a template file (TOML/JSON), a skill package archive (.zip / .tar.gz), or a skill directory containing SKILL.md"
+              zh-CN: "模板文件路径（TOML/JSON）、技能包压缩包（.zip / .tar.gz）、或含 SKILL.md 的技能目录"
       export:
         about:
           en: "Write one provider route as a self-contained template document (TEMPLATES.md §8.2)"
@@ -4874,6 +4874,18 @@ kernel:
       no_home:
         en: "cannot determine the home directory to install the skill into"
         zh-CN: "无法确定家目录，装不了技能"
+      archive_unsupported:
+        en: "unsupported archive format %{0}; use .zip or .tar.gz"
+        zh-CN: "不支持的压缩包格式 %{0}；请用 .zip 或 .tar.gz"
+      archive_traversal:
+        en: "archive contains a path that escapes the target directory"
+        zh-CN: "压缩包里含有逃出目标目录的路径"
+      archive_symlink:
+        en: "archive contains a link at %{0}; links are refused for safety"
+        zh-CN: "压缩包里 %{0} 是链接；出于安全拒绝链接"
+      no_skill_in_archive:
+        en: "archive contains no %{0} (at the root, or in exactly one subdirectory)"
+        zh-CN: "压缩包里没有 %{0}（根目录下，或恰好一个子目录里）"
 
   protocol:
     # 兼容性描述，不是厂商名，所以要翻。

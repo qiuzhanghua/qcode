@@ -71,6 +71,11 @@ serde_json = "1"
 serde-saphyr = "1"
 toml = "1"
 thiserror = "2"
+# Skill 归档导入（TEMPLATES.md §15 待办→已做）：zip 与 tar.gz 都支持，
+# 只在 qcode-kernel 的 `import_skill_archive` 里用。
+zip = { version = "2", default-features = false, features = ["deflate"] }
+tar = "0.4"
+flate2 = "1"
 # Config templates are embedded assets (ADR-0104 §3). Debug builds read from
 # disk, so editing a template does not need a rebuild.
 rust-embed = "8.13"

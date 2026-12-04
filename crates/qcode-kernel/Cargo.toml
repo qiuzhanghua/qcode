@@ -21,6 +21,11 @@ tracing-subscriber.workspace = true
 tracing-appender.workspace = true
 toml.workspace = true
 toml_edit = "0.22"
+# Skill 归档导入（TEMPLATES.md §15）：解压 zip / tar.gz 到临时目录再校验。
+zip.workspace = true
+tar.workspace = true
+flate2.workspace = true
+tempfile.workspace = true
 # ADR-0104 §3: `template/` is embedded here rather than in `crates/qcode`
 # because all three frontends read templates and `qcd` does not depend on
 # `crates/qcode`.
@@ -49,6 +54,5 @@ name = "mcp-http-probe"
 path = "tests/support/http_probe_server.rs"
 
 [dev-dependencies]
-tempfile.workspace = true
 # Captures the `skipping MCP server` warnings the grant tests would otherwise
 # drop (no subscriber in a test process), so a failed spawn says why.

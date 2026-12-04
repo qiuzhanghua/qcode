@@ -894,6 +894,202 @@ pub fn import_skill_dir(src: &Path, data_dir: &Path) -> Result<String, TemplateE
     Ok(name)
 }
 
+/// Import a skill **archive** (`.zip` or `.tar.gz`, TEMPLATES.md §5.3) into
+/// `<data_dir>/skills/imported/<name>/`.
+///
+/// The archive is extracted to a temporary directory first, then reuses
+/// [`import_skill_dir`] for validation, naming and the final copy — so a
+/// traversal attempt or a missing `SKILL.md` can never leave a half-written
+/// package behind. Symlinks and hard links are refused outright.
+pub fn import_skill_archive(path: &Path, data_dir: &Path) -> Result<String, TemplateError> {
+    let fname = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let temp = tempfile::tempdir().map_err(|error| TemplateError::WriteFile {
+        path: std::env::temp_dir(),
+        error,
+    })?;
+    if fname.ends_with(".zip") {
+        extract_zip(path, temp.path())?;
+    } else if fname.ends_with(".tar.gz") || fname.ends_with(".tgz") {
+        extract_tar_gz(path, temp.path())?;
+    } else {
+        return Err(TemplateError::Invalid {
+            path: path.display().to_string(),
+            message: qcode_i18n::trp("kernel.err.template.archive_unsupported", &[fname]),
+        });
+    }
+    let package_dir = locate_skill_package(temp.path())?;
+    import_skill_dir(&package_dir, data_dir)
+}
+
+/// Extract a `.zip` archive into `dest`, refusing path traversal and links.
+fn extract_zip(path: &Path, dest: &Path) -> Result<(), TemplateError> {
+    let file = std::fs::File::open(path).map_err(|_error| TemplateError::ReadFile {
+        path: path.to_path_buf(),
+    })?;
+    let mut archive = zip::ZipArchive::new(file).map_err(|error| TemplateError::Invalid {
+        path: path.display().to_string(),
+        message: format!("cannot read zip archive: {error}"),
+    })?;
+    for index in 0..archive.len() {
+        let mut entry = archive
+            .by_index(index)
+            .map_err(|error| TemplateError::Invalid {
+                path: path.display().to_string(),
+                message: format!("cannot read zip entry: {error}"),
+            })?;
+        let target = sanitize_archive_path(&entry.name(), dest)?;
+        if entry.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|error| TemplateError::WriteFile {
+                path: target.clone(),
+                error,
+            })?;
+            continue;
+        }
+        if entry
+            .unix_mode()
+            .map(|mode| (mode & 0o170000) == 0o120000)
+            .unwrap_or(false)
+        {
+            return Err(TemplateError::Invalid {
+                path: path.display().to_string(),
+                message: qcode_i18n::trp(
+                    "kernel.err.template.archive_symlink",
+                    &[entry.name().to_string()],
+                ),
+            });
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| TemplateError::WriteFile {
+                path: parent.to_path_buf(),
+                error,
+            })?;
+        }
+        let mut out = std::fs::File::create(&target).map_err(|error| TemplateError::WriteFile {
+            path: target.clone(),
+            error,
+        })?;
+        std::io::copy(&mut entry, &mut out).map_err(|error| TemplateError::WriteFile {
+            path: target.clone(),
+            error,
+        })?;
+    }
+    Ok(())
+}
+
+/// Extract a `.tar.gz` archive into `dest`, refusing path traversal and links.
+fn extract_tar_gz(path: &Path, dest: &Path) -> Result<(), TemplateError> {
+    let file = std::fs::File::open(path).map_err(|_error| TemplateError::ReadFile {
+        path: path.to_path_buf(),
+    })?;
+    let decoder = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive.entries().map_err(|error| TemplateError::Invalid {
+        path: path.display().to_string(),
+        message: format!("cannot read tar archive: {error}"),
+    })? {
+        let mut entry = entry.map_err(|error| TemplateError::Invalid {
+            path: path.display().to_string(),
+            message: format!("cannot read tar entry: {error}"),
+        })?;
+        let ty = entry.header().entry_type();
+        if ty.is_symlink() || ty.is_hard_link() {
+            return Err(TemplateError::Invalid {
+                path: path.display().to_string(),
+                message: qcode_i18n::trp(
+                    "kernel.err.template.archive_symlink",
+                    &[entry
+                        .path()
+                        .map(|p| p.to_string_lossy().into_owned())
+                        .unwrap_or_default()],
+                ),
+            });
+        }
+        let rel = entry
+            .path()
+            .map(|p| p.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let target = sanitize_archive_path(&rel, dest)?;
+        if ty.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|error| TemplateError::WriteFile {
+                path: target.clone(),
+                error,
+            })?;
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| TemplateError::WriteFile {
+                path: parent.to_path_buf(),
+                error,
+            })?;
+        }
+        entry
+            .unpack(&target)
+            .map_err(|error| TemplateError::WriteFile {
+                path: target.clone(),
+                error,
+            })?;
+    }
+    Ok(())
+}
+
+/// Resolve an archive member name against `dest`, refusing anything that
+/// escapes it: absolute paths, `..` components, and Windows drive letters.
+fn sanitize_archive_path(name: &str, dest: &Path) -> Result<PathBuf, TemplateError> {
+    let normalized = name.replace('\\', "/");
+    let rel = Path::new(&normalized);
+    if rel.is_absolute()
+        || normalized.split('/').any(|component| component == "..")
+        || normalized
+            .split('/')
+            .next()
+            .is_some_and(|first| first.len() == 2 && first.as_bytes()[1] == b':')
+    {
+        return Err(TemplateError::Invalid {
+            path: name.to_string(),
+            message: qcode_i18n::tr("kernel.err.template.archive_traversal").into_owned(),
+        });
+    }
+    let target = dest.join(rel);
+    if !target.starts_with(dest) {
+        return Err(TemplateError::Invalid {
+            path: name.to_string(),
+            message: qcode_i18n::tr("kernel.err.template.archive_traversal").into_owned(),
+        });
+    }
+    Ok(target)
+}
+
+/// Find the skill package inside an extracted archive: either `SKILL.md` at
+/// the root, or exactly one subdirectory that holds it.
+fn locate_skill_package(root: &Path) -> Result<PathBuf, TemplateError> {
+    let invalid = |message: String| TemplateError::Invalid {
+        path: root.display().to_string(),
+        message,
+    };
+    if root.join(qcode_tools::skills::SKILL_FILE).is_file() {
+        return Ok(root.to_path_buf());
+    }
+    let subdirs: Vec<PathBuf> = std::fs::read_dir(root)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok())
+                .map(|entry| entry.path())
+                .filter(|path| path.is_dir())
+                .collect()
+        })
+        .unwrap_or_default();
+    if subdirs.len() == 1 && subdirs[0].join(qcode_tools::skills::SKILL_FILE).is_file() {
+        return Ok(subdirs[0].clone());
+    }
+    Err(invalid(qcode_i18n::trp(
+        "kernel.err.template.no_skill_in_archive",
+        &[qcode_tools::skills::SKILL_FILE],
+    )))
+}
+
 /// Recursively copy a directory tree. Used by [`import_skill_dir`]; only files
 /// and directories are followed (symlinks are left to the skill loader's own
 /// checks at discovery time).
@@ -1784,6 +1980,101 @@ api_key_env = "CUSTOM_DEEPSEEK_KEY"
                 "{name}: frontmatter name must match the directory"
             );
         }
+    }
+
+    /// A `.zip` skill archive imports under the frontmatter name, exactly like
+    /// a directory import.
+    #[test]
+    fn zip_skill_archive_imports() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = dir.path().join("pkg.zip");
+        let mut writer = zip::write::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file("SKILL.md", zip::write::SimpleFileOptions::default())
+            .expect("start");
+        writer
+            .write_all(b"---\nname: zip-skill\ndescription: d\n---\nbody\n")
+            .expect("write");
+        let bytes = writer.finish().expect("finish zip").into_inner();
+        std::fs::write(&archive, bytes).expect("write archive");
+
+        let name = import_skill_archive(&archive, dir.path()).expect("import");
+        assert_eq!(name, "zip-skill");
+        assert!(
+            dir.path()
+                .join("skills/imported/zip-skill/SKILL.md")
+                .exists()
+        );
+    }
+
+    /// A `.tar.gz` skill archive imports too, and a single wrapping directory
+    /// inside the archive is followed to `SKILL.md`.
+    #[test]
+    fn tar_gz_skill_archive_imports() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = dir.path().join("pkg.tar.gz");
+        let body = b"---\nname: tar-skill\ndescription: d\n---\nbody\n";
+        let mut tar_buf = Vec::new();
+        {
+            let mut builder = tar::Builder::new(&mut tar_buf);
+            let mut header = tar::Header::new_gnu();
+            header.set_path("wrapped/SKILL.md").expect("path");
+            header.set_size(body.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder.append(&header, body.as_slice()).expect("append");
+            builder.finish().expect("finish tar");
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        encoder.write_all(&tar_buf).expect("gzip");
+        let gz_bytes = encoder.finish().expect("finish gzip");
+        std::fs::write(&archive, gz_bytes).expect("write archive");
+
+        let name = import_skill_archive(&archive, dir.path()).expect("import");
+        assert_eq!(name, "tar-skill");
+        assert!(
+            dir.path()
+                .join("skills/imported/tar-skill/SKILL.md")
+                .exists()
+        );
+    }
+
+    /// An archive member that escapes the target directory is refused.
+    #[test]
+    fn skill_archive_rejects_path_traversal() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = dir.path().join("evil.zip");
+        let mut writer = zip::write::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file("../escape.txt", zip::write::SimpleFileOptions::default())
+            .expect("start");
+        writer.write_all(b"x").expect("write");
+        let bytes = writer.finish().expect("finish zip").into_inner();
+        std::fs::write(&archive, bytes).expect("write archive");
+
+        let error = import_skill_archive(&archive, dir.path()).unwrap_err();
+        assert!(format!("{error}").contains("escape"), "{error}");
+    }
+
+    /// An archive without SKILL.md is refused.
+    #[test]
+    fn skill_archive_requires_skill_md() {
+        use std::io::Write as _;
+        let dir = tempfile::tempdir().expect("temp dir");
+        let archive = dir.path().join("empty.zip");
+        let mut writer = zip::write::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        writer
+            .start_file("readme.txt", zip::write::SimpleFileOptions::default())
+            .expect("start");
+        writer.write_all(b"hello").expect("write");
+        let bytes = writer.finish().expect("finish zip").into_inner();
+        std::fs::write(&archive, bytes).expect("write archive");
+
+        let error = import_skill_archive(&archive, dir.path()).unwrap_err();
+        assert!(format!("{error}").contains("SKILL.md"), "{error}");
     }
 
     /// llm templates apply everywhere (ADR-0104 §9): unlike the security

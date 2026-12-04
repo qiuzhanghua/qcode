@@ -416,18 +416,21 @@ CLI/环境 (--provider/--base-url/QCODE_*)
 1. **存储位置**：模板仓逻辑并入 `crate::template`（未另建 `config/templates.rs`），避免两个同名模板模块。
 2. **导入格式**：沿用现有 `[template]`+`[config]` 系统格式（无需顶层 `schema_version`）；JSON 导入在落盘前归一化为 TOML，下游只见到一种格式。
 3. **R3 的实现方式**：导入的 provider 模板在 `load_config` 时合并进 `config.providers`（用户 config 压过导入、导入压过 catalog），而不是给 `resolve` 加一层 store——改动面更小、效果等价。
-4. **Skill**：目录导入（`import_skill_dir`，按 frontmatter `name` 命名目标目录）**与内置技能包**
-   （`template/skill/<name>/`，`qc config init --template skill/<name>` 物化到用户技能根）均已实现；
-   `.zip`/`.tar.gz` 归档导入待后续（需新增归档依赖）。
+4. **Skill**：目录导入（`import_skill_dir`，按 frontmatter `name` 命名目标目录）、**内置技能包**
+   （`template/skill/<name>/`，`qc config init --template skill/<name>` 物化到用户技能根）、以及
+   **zip / tar.gz 归档导入**（`import_skill_archive`：先解压到临时目录校验、拒绝路径穿越与链接，
+   再复用目录导入）均已实现。
 5. **security 不变**：未纳入 import/export/覆盖（§11 约定），沙箱/网络代码与 5 份 security 模板原样保留。
 
 ---
 
 ## 15. 已决与待办
 
-以下开放问题在实现中已定案；仅保留 zip/tar 归档作为待办：
+以下开放问题在实现中已定案；无未完成待办（原 zip/tar 待办已在本轮完成）：
 
 1. ~~Skill 的 `imported` root 优先级~~ **已定**：`global < user < config < imported < project`（已实现）。
 2. ~~CLI 还是设置页导入~~ **已定**：两者都提供（`qc template import/export` + 设置页三页按钮，均已实现）。
 3. ~~`template/llm/` 文件提交 vs 构建生成~~ **已定**：提交进仓库 + CI 全覆盖校验（已实现）。
-4. **待办**：Skill `.zip` / `.tar.gz` 归档导入（需新增归档依赖）；GUI 导入「预览/差异」面板（当前为文件选择 + 成功/失败提示）。
+4. ~~Skill `.zip` / `.tar.gz` 归档导入~~ **已做**：`zip`/`tar`/`flate2` 依赖 + `import_skill_archive`
+   （临时目录解压 → 校验 → 复用目录导入），路径穿越与链接一律拒绝。
+5. **可选增强**：GUI 导入「预览/差异」面板（当前为文件选择 + 成功/失败提示）。

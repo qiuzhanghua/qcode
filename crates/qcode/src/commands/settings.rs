@@ -769,10 +769,32 @@ pub(crate) fn cmd_template(
             );
         }
         TemplateCommand::Import { path } => {
-            // A directory input is a skill package (TEMPLATES.md §5.3); a file
-            // is a provider/mcp/security template.
+            // A directory is a skill package (TEMPLATES.md §5.3); an archive
+            // (.zip / .tar.gz) is a packaged skill; anything else is a
+            // provider/mcp/security template file. File-name suffix, not
+            // `extension()`: `foo.tar.gz` has extension `gz`.
+            let fname = path
+                .file_name()
+                .map(|name| name.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let is_archive =
+                fname.ends_with(".zip") || fname.ends_with(".tar.gz") || fname.ends_with(".tgz");
             if path.is_dir() {
                 let name = qcode_kernel::template::import_skill_dir(&path, &data_dir)?;
+                let dest = data_dir.join("skills").join("imported").join(&name);
+                println!(
+                    "{}",
+                    qcode_i18n::trp(
+                        "cli.template.skill_imported",
+                        &[
+                            name.as_str(),
+                            path.display().to_string().as_str(),
+                            dest.display().to_string().as_str(),
+                        ]
+                    )
+                );
+            } else if is_archive {
+                let name = qcode_kernel::template::import_skill_archive(&path, &data_dir)?;
                 let dest = data_dir.join("skills").join("imported").join(&name);
                 println!(
                     "{}",
