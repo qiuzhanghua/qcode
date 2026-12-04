@@ -167,6 +167,18 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩必须吃下 mouse-down：没有监听的元素在 GPUI 命中测试里会被
+            // 跳过，点击会穿透到背后页面（Models 页的「添加 Provider」按钮）
+            // 并误触发。这里同时做「点击遮罩关闭」——与搜索弹框同一约定。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.template_manager = None;
+                    this.template_delete = None;
+                    this.template_notice = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .w(px(600.0))
@@ -180,6 +192,13 @@ impl SetupView {
                     .border_color(border)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩，避免误关。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         div()
                             .flex()
@@ -288,6 +307,15 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 同管理弹框：吃下 mouse-down 防穿透（背后是管理弹框的列表项，
+            // 点击会误触发删除）；点击遮罩 = 取消删除。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.template_delete = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .w(px(440.0))
@@ -300,6 +328,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩，避免误取消。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(qcode_i18n::trp("gui.setup.delete_template_title", &[&id]))
                     .child(
                         div()
