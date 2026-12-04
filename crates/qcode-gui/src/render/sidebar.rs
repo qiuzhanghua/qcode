@@ -569,6 +569,15 @@ impl Shell {
                                 .w(px(MARKER_SLOT_WIDTH))
                                 .flex_shrink_0()
                                 .overflow_hidden()
+                                .flex()
+                                .items_center()
+                                // 右对齐而不是默认左对齐：窄字形的平台（如
+                                // Windows 的 Segoe UI Symbol，约 0.7em）槽内会
+                                // 留白，圆点看起来离标题远；贴槽右缘后圆点只
+                                // 剩 gap(4) 与标题相隔。槽宽 / fit_marker_size /
+                                // overflow_hidden 都保留，Ubuntu 的宽字形占满
+                                // 槽、行为不变——不复发圆点压标题的排版问题。
+                                .justify_end()
                                 .text_size(fit_marker_size(
                                     cx,
                                     if state == TaskState::Running && !active {
@@ -1449,10 +1458,14 @@ impl Shell {
                                 div()
                                     // 状态点槽同任务行：固定 MARKER_SLOT_WIDTH，
                                     // 放不下时 `fit_marker_size` 等比缩小（见
-                                    // `render_task_rows` 的说明）。
+                                    // `render_task_rows` 的说明）。内容右对齐，
+                                    // 窄字形平台下圆点贴向标题（同任务行）。
                                     .w(px(MARKER_SLOT_WIDTH))
                                     .flex_shrink_0()
                                     .overflow_hidden()
+                                    .flex()
+                                    .items_center()
+                                    .justify_end()
                                     .text_size(fit_marker_size(cx, sp(14.0), marker))
                                     .text_color(dot)
                                     .child(marker),
