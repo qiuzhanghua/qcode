@@ -260,9 +260,6 @@ name = "arbitrary"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
-dependencies = [
- "derive_arbitrary",
-]
 
 [[package]]
 name = "arc-swap"
@@ -1124,6 +1121,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "constant_time_eq"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
+dependencies = [
+ "rustversion",
+]
+
+[[package]]
 name = "convert_case"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1453,17 +1459,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "derive_arbitrary"
-version = "1.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b034bd7d5f032402a2479444dcc6f74e36a03f31854d41680fb240ef682a1ac"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
 ]
 
 [[package]]
@@ -5154,9 +5149,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -5371,7 +5366,7 @@ checksum = "d55d956fa96f5ec02be2e13af0e20391a5aa83d6a074e3ad368959d0fab299ea"
 
 [[package]]
 name = "qcd"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "libc",
@@ -5391,7 +5386,7 @@ dependencies = [
 
 [[package]]
 name = "qcode"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5432,7 +5427,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-acp"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "qcode-core",
@@ -5449,7 +5444,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-attachments"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "image",
  "qcode-i18n",
@@ -5462,7 +5457,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-core"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5488,7 +5483,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-driver"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "qcode-core",
  "serde_json",
@@ -5499,7 +5494,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-eval"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -5509,7 +5504,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-gui"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5548,7 +5543,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-i18n"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "rust-i18n",
  "serde-saphyr",
@@ -5558,7 +5553,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-image"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -5569,7 +5564,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-kernel"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "flate2",
@@ -5598,7 +5593,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-mcp"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5619,7 +5614,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-net"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "base64 0.22.1",
  "qcode-core",
@@ -5636,7 +5631,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-providers"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -5660,14 +5655,14 @@ dependencies = [
 
 [[package]]
 name = "qcode-shell"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "qcode-terminal"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -5676,7 +5671,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-tools"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "encoding_rs",
@@ -5706,7 +5701,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-tui"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "insta",
  "qcode-core",
@@ -5719,7 +5714,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-ui-bridge"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "async-trait",
  "qcode-core",
@@ -5730,7 +5725,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-ui-state"
-version = "0.22.1"
+version = "0.23.0"
 dependencies = [
  "qcode-attachments",
  "qcode-core",
@@ -7915,6 +7910,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "typed-path"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9ce898823d8cd0f028662d2f349694b1af0a5cc9be83f1d213a00d3147445e1e"
+
+[[package]]
 name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9769,16 +9770,21 @@ dependencies = [
 
 [[package]]
 name = "zip"
-version = "2.6.1"
+version = "9.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dcb24d0152526ae49b9b96c1dcf71850ca1e0b882e4e28ed898a93c41334744"
+checksum = "07db37dec4a7c468df4723fba4cadb4822d1d0f10dbea367100b6a6881b2a9c9"
 dependencies = [
- "arbitrary",
+ "constant_time_eq",
  "crc32fast",
- "crossbeam-utils",
  "flate2",
+ "getrandom 0.4.3",
  "indexmap",
+ "libc",
  "memchr",
+ "nix",
+ "typed-path",
+ "windows-sys 0.60.2",
+ "zeroize",
  "zopfli",
 ]
 

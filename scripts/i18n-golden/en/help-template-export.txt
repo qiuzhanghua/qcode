@@ -1,0 +1,13 @@
+Write one provider route as a self-contained template document (TEMPLATES.md §8.2)
+
+Usage: qc template export [OPTIONS] <ROUTE>
+
+Arguments:
+  <ROUTE>  Provider route, e.g. `xiaomi` or `volcano-coding`
+
+Options:
+      --data-dir <DATA_DIR>     Data directory. Defaults to the XDG data home
+      --output <FILE>           Write to this file instead of stdout
+      --config <CONFIG>         Config file. Defaults to ~/.config/qcode/config.toml
+      --approval-policy <PATH>  Approval policy file ([[rules]]). Replaces the config's approval rules
+  -h, --help                    Print help

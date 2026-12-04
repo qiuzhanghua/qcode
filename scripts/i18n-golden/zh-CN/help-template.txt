@@ -3,8 +3,10 @@
 用法：qc template [OPTIONS] <COMMAND>
 
 命令：
-  list  列出可用模板（内置与用户自备），连同它们适用的平台
-  help  打印本帮助或指定子命令的帮助
+  list    列出可用模板（内置与用户自备），连同它们适用的平台
+  import  校验并把外部模板文件（TOML 或 JSON）存入用户模板目录；同名时它压过内置模板（TEMPLATES.md §7）
+  export  把某个 provider 路由导出成自包含的模板文档（TEMPLATES.md §8.2）
+  help    打印本帮助或指定子命令的帮助
 
 选项：
       --data-dir <DATA_DIR>     数据目录。默认取 XDG 数据目录

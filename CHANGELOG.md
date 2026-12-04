@@ -1,5 +1,117 @@
 # Changelog
 
+## 0.23.0 — 2026-12-04
+
+模板化版：Provider / MCP / Skill 三类对象统一由模板管理，模板可导入可导出，外部模板
+覆盖同名内置；Skill 支持 zip / tar.gz 归档导入。同时把 GUI 的骨架补上——自绘标题栏、
+应用/编辑/查看菜单、全局搜索，设置页三处「管理模板」弹框。**没有破坏性变更**：
+`CONFIG_VERSION` 仍是 2、事件 schema 仍是 13，`DeliveryReceipt` 的新字段是
+`#[serde(default)]` 加性字段，旧的 `tasks.json` 与旧会话日志照常读。
+
+### 为什么是 minor 而不是 patch
+
+- 新增系统级能力：三类对象的模板管理、模板仓导入导出、归档导入
+- 新增用户可见入口：自绘标题栏与菜单栏、全局搜索、管理模板弹框、提问面板的「其他」
+- 没有删字段、没有改配置格式、没有改事件 schema
+
+### 模板化：Provider / MCP / Skill 统一管理（TEMPLATES.md）
+
+以前「模板」只是 `qc config init --template <id>` 的脚手架，写完就再不参与加载，且
+`template/llm/` 只有 6 份文件却对应 30+ 条内置 route——`qc config init --template xiaomi`
+会报「no such template」，尽管 xiaomi 完全可用。现在模板成为三类对象的统一管理面：
+
+- **全量内置模板**：`llm` 35 份（覆盖 `CATALOG` + `PACKAGES` 全部 route）、`security` 5 份、
+  `mcp` 2 份、`skill` 1 份；`[template] catalog = "..."` 现在同时认得套餐表
+- **用户模板仓**：`$DATA_DIR/templates`，`qc template import <file>`（TOML 或 JSON）
+  校验后落盘，`qc template export <route>` 把一条 provider 写成自包含模板
+- **覆盖顺序**：外部/文件优先于内置（同名 id 时），即配置改一处就生效，不必重编
+- **归档导入**：Skill 支持 zip 与 tar.gz——临时目录解压 → 校验 → 复用目录导入路径；
+  拒绝路径穿越与符号链接
+- **设置页三处「管理模板」弹框**（Provider / MCP / Skill 共用）：手动导入的列在上方、
+  可删除；系统内置的列在下方、不可删；导入动作移到弹框顶部
+- kernel 新增删除导入模板 / 列出导入技能名的接口
+
+### 定时任务：投放失败不再静默（ADR-0093 延伸）
+
+投递失败以前与「投递成功但还没跑」在列表里长得一样。现在：
+
+- `DeliveryReceipt` 新增 `error` 字段（`#[serde(default)]`），存**原因 key** 而不是译文，
+  持久化记录不随写入方语言变化；失败投递的 `message_id` 记 `failed:<id>`、
+  `target_session_id` 为 `None`
+- 驱动在四种情况下记失败回执：目标会话已删、会话忙被跳过、建会话失败、投递失败；
+  「立即执行」被准入闸拦下也记
+- GUI 列表失败条目红色边框 + 直接显示原因，点击弹出执行详情浮窗（时间 / 结果 /
+  失败原因 / 会话 / 消息 / 内容）；CLI 详情同步显示失败行
+
+### 无人值守与审批
+
+- **定时回合不再弹授权/提问框**：没人看着的回合弹框等于挂住。`Ask` 改为 fail-closed
+  拒绝并注入无人值守提示，模型知道「这里需要人」而不是卡死
+- **`apply_patch` 按写路径判定审批级别**：只改工作区内自己写的文件不再提权，越界才提；
+  shell 沙箱提权说明改为一次性重试
+
+### GUI 骨架
+
+- **自绘标题栏**：三端统一，去掉系统标题栏，右上角关闭按钮 + 中间拖拽区
+- **工具栏菜单**：应用（关于 / 更新 / 退出）、编辑、查看（缩放），`Ctrl+0` 重置缩放；
+  菜单项字号统一由常量控制
+- **全局搜索**：会话与定时任务一个入口
+- **提问面板**每题新增「其他」自由输入（GUI/TUI 共用）
+- 侧边栏与对话排版一轮调整：状态标记槽固定宽度并按字形等比缩放（Ubuntu 回退字体
+  不再溢出压住标题）、收起态 rail、行高与间距、表头图标悬浮变箭头
+- 设置页左侧导航项随 `Ctrl+=` / `Ctrl+-` 缩放（`px` → `sp`）
+
+### 修复
+
+- **钥匙串解锁弹窗被超时打断（macOS / Linux）**：5 秒的密钥命令超时不够打完一个系统密码，
+  `security` / `libsecret` 进程被杀、读不到密钥，于是探测和请求带着**空密钥**打出去，
+  变成误导性的 401。修复：(1) 超时按平台放宽到 60 秒（Windows 的 `CredRead` 不提示，
+  保持 5 秒兜住真正挂死的命令）；(2) 读到钥匙串失败时直接提示「读取 API 密钥失败」，
+  不再吞错换一个 401 回来
+- **Windows `run_shell` 没有输出**：`pwsh` 被 `DETACHED_PROCESS` 拉起后哑掉（无输出、
+  退出码恒 0）。`parent_has_console` 改用 `GetConsoleCP` 补隐藏控制台判定；输出改为
+  隐式解码（UTF-8 严格优先，失败回退 GBK）并剥掉 ANSI CSI 转义，`job_read` 同步
+- **导入模板的 provider 点不开、重开后消失**：不在 catalog/套餐表里的 provider 建不出
+  表格行、编辑框空白；现在增加 config 回退分支，且所有磁盘重载路径（窗口初始化、
+  config ticker、auto-save 回调、关闭前同步保存）统一合入导入模板，与 kernel 一致
+- **弹框遮罩点击穿透**：设置页七类弹框（Provider 选择/编辑、添加模型、自定义 Provider、
+  探测候选、删除确认、沙箱说明、技能内容）统一补上遮罩监听 + 内部 `stop_propagation`。
+  选择/确认类弹框遮罩点击 = 取消，编辑/说明类仅阻断穿透不误关
+- **Linux 窗口控制按钮点击无效**：X11/Wayland 后端不消费 `window_control_area` 的
+  hit-test，改用显式 `on_click` 兜底（最小化 / 最大化 / 关闭）
+- 技能页头部去掉「项目根按 … 解析」一行（纯展示、深路径被截断价值有限），
+  每行已有 source 标注来源
+
+### 依赖与安全
+
+发布门禁抓出两类问题，都在这版修掉：
+
+- **`zip` 2.6.1 有 6 条 RUSTSEC**（`RUSTSEC-2026-0367/0368/0369` 等）：符号链接目标不受
+  约束、SUID/SGID 位被保留、大尺寸链接条目会让进程 abort。它们都落在
+  `ZipArchive::extract()` 的内部实现上，而归档导入（本版新功能）只用了 `by_index`
+  逐条读并自己校验（`sanitize_archive_path` 拒路径穿越、显式拒绝 symlink、用
+  `create` + `copy` 不写权限位），所以没有实际被利用的路径。但既然依赖本身有洞，
+  就升到 `zip` 9 而不是留一条 ignore —— 代价只有 `name()` 从 `&str` 变成
+  `Result<Cow<str>, _>`（编码错误改为上报而不是有损解码），解一次复用即可
+- **`pin-project-lite` 0.2.17 被 yank**：`deny.toml` 明确 `yanked = "deny"`（yanked
+  的版本随时可能从 registry 消失，不该发版），升到 0.2.19
+
+`cargo deny check` 现在四项全过：`advisories ok, bans ok, licenses ok, sources ok`。
+
+### 验证
+
+`fmt --all --check`、`clippy --workspace --all-targets -D warnings`、workspace 全量测试
+（144 个测试二进制 / 1693 个用例全过）、双语 golden（92 项）、`cargo deny check`、
+跨平台 type-check（3 个目标）全绿；`qc --version` 与 `qcd --version` 都自报 0.23.0。
+
+发布准备时还修了一个门禁抓出的真 bug：`qc template export <route>` 的正文用
+`print!` 写到 stdout，而 `stdout_channels` 的约定是 stdout 只给产品、`print!`
+（无 `ln`）一律视为「提问」必须走 stderr。改成 `println!` 并裁掉正文自带的结尾换行，
+重定向到文件的字节数与原来完全一致（已实测 `export → import` 闭环）。
+
+`docs/design/TEMPLATES.md` 随本版新增（436 行），记录模板格式、覆盖顺序与归档导入的
+安全边界。
+
 ## 0.22.1 — 2026-11-28
 
 `job_read` 的长轮询上限从 2 分钟放开到 **2 小时**，任务寿命随之加倍到 4 小时。修的是

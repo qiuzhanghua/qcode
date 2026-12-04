@@ -46,7 +46,7 @@ xim-ctext = { path = "vendor/xim-ctext" }
 gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
 
 [workspace.package]
-version = "0.22.1"
+version = "0.23.0"
 edition = "2024"
 license = "MIT"
 # The floor is deliberately the version every entry point already uses: the
@@ -73,7 +73,7 @@ toml = "1"
 thiserror = "2"
 # Skill 归档导入（TEMPLATES.md §15 待办→已做）：zip 与 tar.gz 都支持，
 # 只在 qcode-kernel 的 `import_skill_archive` 里用。
-zip = { version = "2", default-features = false, features = ["deflate"] }
+zip = { version = "9", default-features = false, features = ["deflate"] }
 tar = "0.4"
 flate2 = "1"
 # Config templates are embedded assets (ADR-0104 §3). Debug builds read from

@@ -1,0 +1,12 @@
+Validate and store an external template file (TOML or JSON) into the user template directory, where it shadows the built-in one with the same id (TEMPLATES.md §7)
+
+Usage: qc template import [OPTIONS] <PATH>
+
+Arguments:
+  <PATH>  Path to a template file (TOML/JSON), a skill package archive (.zip / .tar.gz), or a skill directory containing SKILL.md
+
+Options:
+      --data-dir <DATA_DIR>     Data directory. Defaults to the XDG data home
+      --config <CONFIG>         Config file. Defaults to ~/.config/qcode/config.toml
+      --approval-policy <PATH>  Approval policy file ([[rules]]). Replaces the config's approval rules
+  -h, --help                    Print help

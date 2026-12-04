@@ -949,7 +949,20 @@ fn extract_zip(path: &Path, dest: &Path) -> Result<(), TemplateError> {
                     &[error.to_string().as_str()],
                 ),
             })?;
-        let target = sanitize_archive_path(entry.name(), dest)?;
+        // `zip` 9 took `name` from `&str` to `Result<Cow<str>, _>` (encoding
+        // errors are reported instead of decoded lossily). Resolve it once: the
+        // entry name is needed for the path and the symlink error, nothing else.
+        let name = entry
+            .name()
+            .map_err(|error| TemplateError::Invalid {
+                path: path.display().to_string(),
+                message: qcode_i18n::trp(
+                    "kernel.err.template.zip_entry",
+                    &[error.to_string().as_str()],
+                ),
+            })?
+            .to_string();
+        let target = sanitize_archive_path(&name, dest)?;
         if entry.is_dir() {
             std::fs::create_dir_all(&target).map_err(|error| TemplateError::WriteFile {
                 path: target.clone(),
@@ -964,10 +977,7 @@ fn extract_zip(path: &Path, dest: &Path) -> Result<(), TemplateError> {
         {
             return Err(TemplateError::Invalid {
                 path: path.display().to_string(),
-                message: qcode_i18n::trp(
-                    "kernel.err.template.archive_symlink",
-                    &[entry.name().to_string()],
-                ),
+                message: qcode_i18n::trp("kernel.err.template.archive_symlink", &[name.as_str()]),
             });
         }
         if let Some(parent) = target.parent() {

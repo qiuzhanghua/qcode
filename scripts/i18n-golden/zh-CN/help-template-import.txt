@@ -1,0 +1,12 @@
+校验并把外部模板文件（TOML 或 JSON）存入用户模板目录；同名时它压过内置模板（TEMPLATES.md §7）
+
+用法：qc template import [OPTIONS] <PATH>
+
+参数：
+  <PATH>  模板文件路径（TOML/JSON）、技能包压缩包（.zip / .tar.gz）、或含 SKILL.md 的技能目录
+
+选项：
+      --data-dir <DATA_DIR>     数据目录。默认取 XDG 数据目录
+      --config <CONFIG>         配置文件。默认 ~/.config/qcode/config.toml
+      --approval-policy <PATH>  审批策略文件（[[rules]]）。会替换配置文件里的审批规则
+  -h, --help                    打印帮助

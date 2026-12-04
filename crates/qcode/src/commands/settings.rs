@@ -843,7 +843,10 @@ pub(crate) fn cmd_template(
                     )
                 );
             } else {
-                print!("{text}");
+                // `println!` 而不是 `print!`：stdout 上写产品正文用 `println!`
+                // 表达（`stdout_channels` 的约定），而正文本身已以换行结尾，
+                // 先裁掉再补一个，重定向到文件得到的字节与原来一致。
+                println!("{}", text.trim_end_matches('\n'));
             }
         }
     }

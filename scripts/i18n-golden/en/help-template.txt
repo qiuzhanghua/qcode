@@ -3,8 +3,10 @@ List available config templates (ADR-0104)
 Usage: qc template [OPTIONS] <COMMAND>
 
 Commands:
-  list  List available templates (built-in and user), with their platform
-  help  Print this message or the help of the given subcommand(s)
+  list    List available templates (built-in and user), with their platform
+  import  Validate and store an external template file (TOML or JSON) into the user template directory, where it shadows the built-in one with the same id (TEMPLATES.md §7)
+  export  Write one provider route as a self-contained template document (TEMPLATES.md §8.2)
+  help    Print this message or the help of the given subcommand(s)
 
 Options:
       --data-dir <DATA_DIR>     Data directory. Defaults to the XDG data home
