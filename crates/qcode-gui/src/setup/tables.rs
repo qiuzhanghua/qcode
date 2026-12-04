@@ -389,23 +389,54 @@ impl SetupView {
             qcode_kernel::config::catalog_entry(route)
                 .map(|entry| {
                     (
-                        entry.route,
-                        entry.base_url,
-                        entry.api_key_env,
-                        entry.default_model,
-                        entry.protocol,
-                        entry.models,
+                        entry.route.to_string(),
+                        entry.base_url.to_string(),
+                        entry.api_key_env.to_string(),
+                        entry.default_model.map(str::to_string),
+                        entry.protocol.as_str().to_string(),
+                        entry
+                            .models
+                            .iter()
+                            .map(|id| (*id).to_string())
+                            .collect::<Vec<String>>(),
                     )
                 })
                 .or_else(|| {
                     qcode_kernel::config::package_entry(route).map(|(_, pkg)| {
                         (
-                            pkg.route,
-                            pkg.base_url,
-                            pkg.api_key_env,
-                            pkg.default_model,
-                            pkg.protocol,
-                            pkg.models,
+                            pkg.route.to_string(),
+                            pkg.base_url.to_string(),
+                            pkg.api_key_env.to_string(),
+                            pkg.default_model.map(str::to_string),
+                            pkg.protocol.as_str().to_string(),
+                            pkg.models
+                                .iter()
+                                .map(|id| (*id).to_string())
+                                .collect::<Vec<String>>(),
+                        )
+                    })
+                })
+                .or_else(|| {
+                    // 导入模板的 provider（TEMPLATES.md §7）不在 catalog/套餐表里：
+                    // 预设从内存 config 里的 profile 来，否则选择框点了它之后编辑
+                    // 框会因找不到表格行而空白（catalog/套餐分支都拿不到时原本直接
+                    // `return false`，行建不出来）。
+                    self.config.providers.get(route).map(|profile| {
+                        (
+                            route.to_string(),
+                            profile.base_url.clone().unwrap_or_default(),
+                            profile.api_key_env.clone().unwrap_or_default(),
+                            profile.default_model.clone(),
+                            profile
+                                .protocol
+                                .unwrap_or(qcode_kernel::config::Protocol::OpenAi)
+                                .as_str()
+                                .to_string(),
+                            profile
+                                .models
+                                .iter()
+                                .map(|m| m.id.clone())
+                                .collect::<Vec<String>>(),
                         )
                     })
                 })
@@ -418,7 +449,7 @@ impl SetupView {
                 ("base_url", base_url.to_string()),
                 ("api_key_env", api_key_env.to_string()),
                 ("api_key_command", String::new()),
-                ("default_model", default_model.unwrap_or("").to_string()),
+                ("default_model", default_model.unwrap_or_default()),
                 ("extra_body", String::new()),
                 ("__key", String::new()),
             ],
@@ -449,7 +480,7 @@ impl SetupView {
         // 了但用不了。凭据库里有该路由的密钥时，把读取命令恢复进本行，
         // 保存后 `api_key_command` 继续走钥匙串。返回是否恢复，让调用方
         // （picker）在打开编辑框后提示用户。
-        let restored = if let Some(argv) = keychain_exists(route_id) {
+        let restored = if let Some(argv) = keychain_exists(&route_id) {
             if let Some(command) = row.textareas.get_mut("api_key_command") {
                 command.update(cx, |input, cx| {
                     input.set_value(argv.join("\n"), window, cx);

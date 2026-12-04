@@ -441,7 +441,12 @@ impl SetupView {
         } else {
             None
         };
-        let config = loaded.unwrap_or_else(|_| Config::default());
+        let mut config = loaded.unwrap_or_else(|_| Config::default());
+        // 与 kernel `load_config` 一致：导入的 provider 模板合并进有效配置
+        // （user > imported > catalog）。GUI 不合并的话，导入的 provider 会在
+        // 任何一次从磁盘重载配置/重开设置窗口时消失——模板文件还在（管理模板
+        // 页仍显示），只是内存配置里没了它。
+        qcode_kernel::template::merge_imported_providers(&mut config, &data_dir);
         let prefs = GuiPreferences::load(&data_dir);
         let edit = ConfigEdit::open(&path).unwrap_or_else(|_| ConfigEdit::empty(&path));
         let (live_index, workspace) = match skills {
@@ -649,7 +654,13 @@ impl SetupView {
                         .and_then(|meta| meta.modified().ok());
                     if now.is_some() && now != last {
                         last = now;
-                        if let Ok(loaded) = qcode_kernel::config::load(&path) {
+                        if let Ok(mut loaded) = qcode_kernel::config::load(&path) {
+                            // 磁盘重载同样要合入导入模板，否则一次外部写盘
+                            // （主窗口「切即默认」）就把导入的 provider 刷掉。
+                            qcode_kernel::template::merge_imported_providers(
+                                &mut loaded,
+                                &view.data_dir,
+                            );
                             view.config = loaded;
                         }
                         cx.notify();

@@ -723,6 +723,12 @@ impl SetupView {
                 match write_config(&self.path, &config) {
                     Ok(()) => {
                         self.config = config;
+                        // 同 `spawn_config_write` 的完成回调：写盘后重新合入
+                        // 导入模板，保住导入的 provider。
+                        qcode_kernel::template::merge_imported_providers(
+                            &mut self.config,
+                            &self.data_dir,
+                        );
                         // 这次保存成功了：清掉旧的失败提示，否则弹框
                         // 「保存」用 `self.error` 判断成败时会误判失败、
                         // 怎么点都关不掉。
@@ -785,6 +791,13 @@ impl SetupView {
                 match result {
                     Ok(()) => {
                         view.config = state_config;
+                        // 表格重建的配置不含导入模板的 provider（它们只活在
+                        // 模板文件里），写盘后重新合入，否则卡片列表/选择框里
+                        // 导入的 provider 会消失。
+                        qcode_kernel::template::merge_imported_providers(
+                            &mut view.config,
+                            &view.data_dir,
+                        );
                         view.error = None;
                         // 写盘完成后 `self.config` 换成了新值，必须重绘：卡片
                         // 列表按 `self.config` 过滤（`configured_models`），
