@@ -947,7 +947,7 @@ impl SetupView {
     /// bubblewrap): a modal explains how to make it available, and the
     /// selection stays put. The modal is deliberately a plain overlay like the
     /// delete confirmation — the whole point is that the click changed nothing.
-    pub(crate) fn render_sandbox_blocked_dialog(&self, cx: &Context<Self>) -> AnyElement {
+    pub(crate) fn render_sandbox_blocked_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(message) = self.sandbox_blocked_message.clone() else {
             return div().into_any_element();
         };
@@ -967,6 +967,9 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；说明弹框不随遮罩
+            // 点击关闭（要读完），关闭走弹框内按钮。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
             .child(
                 div()
                     .w(px(520.0))
@@ -979,6 +982,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(qcode_i18n::tr("gui.setup.sandbox.unavailable"))
                     .child(
                         div()

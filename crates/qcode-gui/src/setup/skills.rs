@@ -523,6 +523,13 @@ impl SetupView {
             .border_color(border)
             .p_4()
             .text_color(popover_fg)
+            // 点击弹窗内部不冒泡到遮罩，避免误关。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _event, _window, cx| {
+                    cx.stop_propagation();
+                }),
+            )
             .child(
                 div()
                     .flex()
@@ -621,6 +628,9 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；内容弹框不随遮罩
+            // 点击关闭，关闭走弹框内按钮。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
             // `key` keeps the dialog identity stable across re-renders.
             .child(panel.id(format!("skill-dialog-{key}")))
             .into_any_element()

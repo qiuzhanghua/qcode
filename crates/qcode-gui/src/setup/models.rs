@@ -546,6 +546,14 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down：无监听的元素在 GPUI 命中测试里被跳过，
+            // 点击会穿透到背后页面并误触发按钮。这里同时做「点击遮罩取消」。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.close_provider_picker(cx);
+                }),
+            )
             .child(
                 div()
                     .w(px(420.0))
@@ -558,6 +566,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩，避免误关。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(div().child(qcode_i18n::tr("gui.setup.editor.choose_provider")))
                     .child(
                         div()
@@ -618,6 +633,9 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；编辑类弹框不随
+            // 遮罩点击关闭（会丢未保存的草稿），关闭走弹框内按钮。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
             .child(
                 div()
                     .w(px(520.0))
@@ -633,6 +651,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(div().child(qcode_i18n::trp(
                         "gui.setup.editor.add_model_title",
                         &[route],
@@ -1639,6 +1664,9 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；编辑类弹框不随
+            // 遮罩点击关闭（会丢未保存的草稿），关闭走弹框内按钮。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
             .child(
                 div()
                     .w(px(480.0))
@@ -1655,6 +1683,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(
                         // 标题行：Provider 名字后面跟一个灰色小字的安全级别标识。
                         // 级别是内生字段（catalog/套餐表硬编码），不是配置项，
@@ -2177,6 +2212,9 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；声明卡不随遮罩点击
+            // 关闭（草稿在弹框内输入），取消走弹框内按钮。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
             .child(
                 div()
                     .w(px(480.0))
@@ -2189,6 +2227,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(div().child(qcode_i18n::tr("gui.setup.custom.title")))
                     .child(
                         div()
@@ -2305,6 +2350,10 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；候选选择框不随遮罩
+            // 点击关闭（已勾选的状态要保留给「确认」或「取消」按钮），关闭走
+            // 弹框内按钮。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
             .child(
                 div()
                     .w(px(460.0))
@@ -2317,6 +2366,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(div().child(qcode_i18n::tr("gui.setup.picker.title")))
                     .child(
                         div()
@@ -2410,6 +2466,14 @@ impl SetupView {
             .items_center()
             .justify_center()
             .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；点击遮罩 = 取消删除。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.delete_target = None;
+                    cx.notify();
+                }),
+            )
             .child(
                 div()
                     .w(px(440.0))
@@ -2422,6 +2486,13 @@ impl SetupView {
                     .border_color(border_color)
                     .p_4()
                     .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩，避免误取消。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
                     .child(qcode_i18n::trp("gui.setup.delete.title", &[&display]))
                     .child(
                         div()
