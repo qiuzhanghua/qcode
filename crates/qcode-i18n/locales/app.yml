@@ -1932,6 +1932,33 @@ gui:
     import_error:
       en: "import failed: %{0}"
       zh-CN: "导入失败：%{0}"
+    # 三个设置页共用的「管理模板」弹框（TEMPLATES.md §8）：手动导入的在上面、
+    # 系统内置的在下面，导入动作也移进弹框顶部。内置模板内嵌在二进制里，
+    # 不能删除。
+    manage_template:
+      en: Manage templates
+      zh-CN: 管理模板
+    template_close:
+      en: Close
+      zh-CN: 关闭
+    template_imported:
+      en: Imported
+      zh-CN: 手动导入
+    template_builtin:
+      en: Built-in
+      zh-CN: 系统内置
+    template_none:
+      en: No templates
+      zh-CN: 暂无模板
+    deleted_template:
+      en: deleted template %{0}
+      zh-CN: 已删除模板 %{0}
+    delete_template_title:
+      en: Delete template %{0}?
+      zh-CN: 删除模板 %{0}？
+    delete_template_body:
+      en: The imported template %{0} will be removed. Built-in templates are embedded in the app and are never affected.
+      zh-CN: 将删除手动导入的模板 %{0}。内置模板内嵌在应用中，不受影响。
     autosave:
       en: Autosave · changes are written immediately
       zh-CN: 自动保存 · 修改即时写入
@@ -4886,6 +4913,24 @@ kernel:
       no_skill_in_archive:
         en: "archive contains no %{0} (at the root, or in exactly one subdirectory)"
         zh-CN: "压缩包里没有 %{0}（根目录下，或恰好一个子目录里）"
+      reserialize:
+        en: "cannot re-serialize imported template: %{0}"
+        zh-CN: "无法重新序列化导入的模板：%{0}"
+      zip_archive:
+        en: "cannot read zip archive: %{0}"
+        zh-CN: "读不了 zip 压缩包：%{0}"
+      zip_entry:
+        en: "cannot read zip entry: %{0}"
+        zh-CN: "读不了 zip 条目：%{0}"
+      tar_archive:
+        en: "cannot read tar archive: %{0}"
+        zh-CN: "读不了 tar 压缩包：%{0}"
+      tar_entry:
+        en: "cannot read tar entry: %{0}"
+        zh-CN: "读不了 tar 条目：%{0}"
+      export_render:
+        en: "cannot render exported template: %{0}"
+        zh-CN: "渲染不出导出的模板：%{0}"
 
   protocol:
     # 兼容性描述，不是厂商名，所以要翻。

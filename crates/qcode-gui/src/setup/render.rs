@@ -609,6 +609,10 @@ impl Render for SetupView {
             // ADR-0110 §7: the skill content panel. Hangs here with the other
             // overlays so it covers the whole window.
             .child(self.render_open_skill_dialog(cx))
+            // TEMPLATES.md §8: the 管理模板 dialog (imported on top with delete
+            // buttons, built-in below) and its delete confirmation.
+            .child(self.render_template_manager(cx))
+            .child(self.render_template_delete_dialog(cx))
             // Ctrl+= / Ctrl+- (Cmd+= / Cmd+- on macOS) zoom the whole UI's text
             // while this window has focus; the key bindings are app-global, the
             // handlers are per-window (see `SetupView::zoom_font`).
@@ -1190,38 +1194,55 @@ impl SetupView {
                 })),
         );
         if table.path == ["mcp", "servers"] || table.path == ["providers"] {
-            // TEMPLATES.md §8: every sub-settings page must offer template
-            // import. A file import validates and stores the template; provider
-            // templates are merged into the effective config on the next load,
-            // mcp templates become available to the add-server flow.
+            // TEMPLATES.md §8: settings mode manages templates through one
+            // dialog — imported on top with delete buttons, the built-in ones
+            // below. The wizard has no manager dialog, so it keeps the one-shot
+            // import button for first-run users.
             let key_import = key.clone();
-            table_view = table_view.child(
-                Button::new(format!("import-{key_import}"))
-                    .label(qcode_i18n::tr("gui.setup.import_template"))
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        let message = match crate::platform::pick_file() {
-                            Ok(Some(path)) => {
-                                match qcode_kernel::template::import_template(&path, &this.data_dir)
-                                {
-                                    Ok(template) => qcode_i18n::trp(
-                                        "gui.setup.imported_template",
-                                        &[template.kind.as_str(), template.id.as_str()],
-                                    ),
-                                    Err(error) => qcode_i18n::trp(
-                                        "gui.setup.import_error",
-                                        &[error.to_string().as_str()],
-                                    ),
+            let kind = if table.path == ["mcp", "servers"] {
+                qcode_kernel::template::Kind::Mcp
+            } else {
+                qcode_kernel::template::Kind::Llm
+            };
+            if self.wizard {
+                table_view = table_view.child(
+                    Button::new(format!("import-{key_import}"))
+                        .label(qcode_i18n::tr("gui.setup.import_template"))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            let message = match crate::platform::pick_file() {
+                                Ok(Some(path)) => {
+                                    match qcode_kernel::template::import_template(
+                                        &path,
+                                        &this.data_dir,
+                                    ) {
+                                        Ok(template) => qcode_i18n::trp(
+                                            "gui.setup.imported_template",
+                                            &[template.kind.as_str(), template.id.as_str()],
+                                        ),
+                                        Err(error) => qcode_i18n::trp(
+                                            "gui.setup.import_error",
+                                            &[error.to_string().as_str()],
+                                        ),
+                                    }
                                 }
-                            }
-                            Ok(None) => return,
-                            Err(error) => {
-                                qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
-                            }
-                        };
-                        this.saved_notice = Some(message);
-                        cx.notify();
-                    })),
-            );
+                                Ok(None) => return,
+                                Err(error) => {
+                                    qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
+                                }
+                            };
+                            this.saved_notice = Some(message);
+                            cx.notify();
+                        })),
+                );
+            } else {
+                table_view = table_view.child(
+                    Button::new(format!("manage-template-{key_import}"))
+                        .label(qcode_i18n::tr("gui.setup.manage_template"))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.open_template_manager(kind, cx);
+                        })),
+                );
+            }
         }
         table_view.into_any_element()
     }

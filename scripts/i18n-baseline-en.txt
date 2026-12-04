@@ -5,3 +5,7 @@
 # 判定按**位置**（`.label(` / `.aria_label(` / `group_heading(` /
 # `label:` / `help:` / `title:`，forms.rs 另加 `=> `），不按内容——
 # 「像不像文案」没有可靠判据，见 `ui_text_positions` 的注释。
+qcode-kernel/template.rs	# {title} —— 导出模板（TEMPLATES.md §8.2）。\n #\n # 自包含模板：字段完整，可在任意机器上用 `qc config init --template {route}`\n # 或 `qc template import` 使用。密钥只写环境变量名，不写值。\n\n
+qcode-kernel/template.rs	[[prompt]]\n key = \"api_key\"\n label = \"{api_key_env}\"\n kind = \"secret\"\n env = \"{api_key_env}\"\n\n
+qcode-kernel/template.rs	kind = \"llm\"\n id = \"{route}\"\n title = \"{title}\"\n summary = \"导出自 qcode 内置目录/配置。\"\n\n
+qcode-kernel/template.rs	skill/{name}

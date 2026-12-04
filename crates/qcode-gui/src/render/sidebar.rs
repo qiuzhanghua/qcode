@@ -762,7 +762,7 @@ impl Shell {
                                     .py(px(2.0))
                                     .rounded(px(4.0))
                                     .whitespace_nowrap()
-                                    .child("AI 工具"),
+                                    .child(qcode_i18n::tr("gui.sidebar.product_name")),
                             ),
                     ),
             )

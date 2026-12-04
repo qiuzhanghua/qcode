@@ -429,10 +429,19 @@ impl Shell {
                     .px_1()
                     .child(
                         // 按钮不撑满工具栏：恢复默认高度（Medium≈32px），由
-                        // 外层 items_center 纵向居中，上下留对称间隙。
+                        // 外层 items_center 纵向居中，上下留对称间隙。按钮
+                        // 在展开态折叠侧栏、收起态展开侧栏，提示语跟着翻。
                         Button::new("collapse-sidebar")
-                            .tooltip(qcode_i18n::tr("gui.sidebar.rail.collapse"))
-                            .accessibility_label(qcode_i18n::tr("gui.sidebar.rail.collapse"))
+                            .tooltip(qcode_i18n::tr(if self.sidebar_expanded {
+                                "gui.sidebar.rail.collapse"
+                            } else {
+                                "gui.sidebar.rail.expand"
+                            }))
+                            .accessibility_label(qcode_i18n::tr(if self.sidebar_expanded {
+                                "gui.sidebar.rail.collapse"
+                            } else {
+                                "gui.sidebar.rail.expand"
+                            }))
                             .custom(variant(cx))
                             .child(
                                 Icon::new(IconName::PanelLeft)

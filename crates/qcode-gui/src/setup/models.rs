@@ -141,50 +141,13 @@ impl SetupView {
                         })),
                 )
                 .child(
-                    // TEMPLATES.md §8: import a provider template file (TOML/JSON);
-                    // the imported template is merged into the effective config on
-                    // the next config load (user config > imported > catalog).
-                    Button::new("import-provider-template")
-                        .label(qcode_i18n::tr("gui.setup.import_template"))
+                    // TEMPLATES.md §8: settings mode manages templates through
+                    // one dialog — imported on top with delete buttons, the
+                    // built-in ones below (which cannot be deleted).
+                    Button::new("manage-template-llm")
+                        .label(qcode_i18n::tr("gui.setup.manage_template"))
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            let message = match crate::platform::pick_file() {
-                                Ok(Some(path)) => {
-                                    match qcode_kernel::template::import_template(
-                                        &path,
-                                        &this.data_dir,
-                                    ) {
-                                        Ok(template) => {
-                                            // Mirror the load-time merge (TEMPLATES.md
-                                            // §7): bring the imported provider into the
-                                            // in-memory config right away so the card
-                                            // list refreshes without a config-file mtime
-                                            // change. The user's own entry still wins.
-                                            if let Ok(parsed) = template.config() {
-                                                for (route, entry) in parsed.providers {
-                                                    this.config
-                                                        .providers
-                                                        .entry(route)
-                                                        .or_insert(entry);
-                                                }
-                                            }
-                                            qcode_i18n::trp(
-                                                "gui.setup.imported_template",
-                                                &[template.kind.as_str(), template.id.as_str()],
-                                            )
-                                        }
-                                        Err(error) => qcode_i18n::trp(
-                                            "gui.setup.import_error",
-                                            &[error.to_string().as_str()],
-                                        ),
-                                    }
-                                }
-                                Ok(None) => return,
-                                Err(error) => {
-                                    qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
-                                }
-                            };
-                            this.saved_notice = Some(message);
-                            cx.notify();
+                            this.open_template_manager(qcode_kernel::template::Kind::Llm, cx);
                         })),
                 ),
         );

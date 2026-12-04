@@ -814,7 +814,10 @@ pub fn import_template(path: &Path, data_dir: &Path) -> Result<Template, Templat
     };
     let normalized = toml::to_string_pretty(&raw).map_err(|error| TemplateError::Invalid {
         path: path.display().to_string(),
-        message: format!("cannot re-serialize imported template: {error}"),
+        message: qcode_i18n::trp(
+            "kernel.err.template.reserialize",
+            &[error.to_string().as_str()],
+        ),
     })?;
     let template = template_from_raw(path, raw)?;
     // The template must produce a config that passes the same checks a
@@ -931,16 +934,22 @@ fn extract_zip(path: &Path, dest: &Path) -> Result<(), TemplateError> {
     })?;
     let mut archive = zip::ZipArchive::new(file).map_err(|error| TemplateError::Invalid {
         path: path.display().to_string(),
-        message: format!("cannot read zip archive: {error}"),
+        message: qcode_i18n::trp(
+            "kernel.err.template.zip_archive",
+            &[error.to_string().as_str()],
+        ),
     })?;
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| TemplateError::Invalid {
                 path: path.display().to_string(),
-                message: format!("cannot read zip entry: {error}"),
+                message: qcode_i18n::trp(
+                    "kernel.err.template.zip_entry",
+                    &[error.to_string().as_str()],
+                ),
             })?;
-        let target = sanitize_archive_path(&entry.name(), dest)?;
+        let target = sanitize_archive_path(entry.name(), dest)?;
         if entry.is_dir() {
             std::fs::create_dir_all(&target).map_err(|error| TemplateError::WriteFile {
                 path: target.clone(),
@@ -988,11 +997,17 @@ fn extract_tar_gz(path: &Path, dest: &Path) -> Result<(), TemplateError> {
     let mut archive = tar::Archive::new(decoder);
     for entry in archive.entries().map_err(|error| TemplateError::Invalid {
         path: path.display().to_string(),
-        message: format!("cannot read tar archive: {error}"),
+        message: qcode_i18n::trp(
+            "kernel.err.template.tar_archive",
+            &[error.to_string().as_str()],
+        ),
     })? {
         let mut entry = entry.map_err(|error| TemplateError::Invalid {
             path: path.display().to_string(),
-            message: format!("cannot read tar entry: {error}"),
+            message: qcode_i18n::trp(
+                "kernel.err.template.tar_entry",
+                &[error.to_string().as_str()],
+            ),
         })?;
         let ty = entry.header().entry_type();
         if ty.is_symlink() || ty.is_hard_link() {
@@ -1090,6 +1105,61 @@ fn locate_skill_package(root: &Path) -> Result<PathBuf, TemplateError> {
     )))
 }
 
+/// Delete one **imported** template (TEMPLATES.md §8): a skill package removes
+/// its directory under `skills/imported/`, every other kind removes its file
+/// under `templates/<kind>/<id>.toml`. Built-in templates are embedded in the
+/// binary and cannot be deleted — that is the caller's job to enforce.
+pub fn delete_imported_template(
+    kind: Kind,
+    id: &str,
+    data_dir: &Path,
+) -> Result<(), TemplateError> {
+    let target = if kind == Kind::Skill {
+        data_dir.join("skills").join("imported").join(id)
+    } else {
+        imported_dir(data_dir)
+            .join(kind.as_str())
+            .join(format!("{id}.toml"))
+    };
+    if !target.exists() {
+        return Err(TemplateError::NotFound {
+            name: format!("{}/{id}", kind.as_str()),
+        });
+    }
+    let meta = std::fs::symlink_metadata(&target).map_err(|error| TemplateError::WriteFile {
+        path: target.clone(),
+        error,
+    })?;
+    if meta.is_dir() {
+        std::fs::remove_dir_all(&target).map_err(|error| TemplateError::WriteFile {
+            path: target.clone(),
+            error,
+        })?;
+    } else {
+        std::fs::remove_file(&target).map_err(|error| TemplateError::WriteFile {
+            path: target.clone(),
+            error,
+        })?;
+    }
+    tracing::info!(kind = kind.as_str(), id = %id, "deleted imported template");
+    Ok(())
+}
+
+/// The imported skill directories under `<data_dir>/skills/imported/`.
+pub fn imported_skill_names(data_dir: &Path) -> Vec<String> {
+    let dir = data_dir.join("skills").join("imported");
+    let Ok(entries) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| entry.path().is_dir())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
 /// Recursively copy a directory tree. Used by [`import_skill_dir`]; only files
 /// and directories are followed (symlinks are left to the skill loader's own
 /// checks at discovery time).
@@ -1142,10 +1212,10 @@ fn reject_plaintext_secrets(config: &toml::Table) -> Result<(), TemplateError> {
             };
             match value {
                 toml::Value::Table(sub) => scan(sub, &at, out),
-                toml::Value::String(text) => {
-                    if matches!(key.as_str(), "api_key" | "client_secret") && !text.is_empty() {
-                        out.push(at);
-                    }
+                toml::Value::String(text)
+                    if matches!(key.as_str(), "api_key" | "client_secret") && !text.is_empty() =>
+                {
+                    out.push(at);
                 }
                 _ => {}
             }
@@ -1290,8 +1360,12 @@ pub fn export_provider(route: &str, config: Option<&Config>) -> Result<String, T
     config_table.insert("providers".to_string(), toml::Value::Table(providers));
     let mut config_root = toml::Table::new();
     config_root.insert("config".to_string(), toml::Value::Table(config_table));
-    let body = toml::to_string_pretty(&toml::Value::Table(config_root))
-        .map_err(|error| invalid(format!("cannot render exported template: {error}")))?;
+    let body = toml::to_string_pretty(&toml::Value::Table(config_root)).map_err(|error| {
+        invalid(qcode_i18n::trp(
+            "kernel.err.template.export_render",
+            &[error.to_string()],
+        ))
+    })?;
 
     let mut out = String::new();
     out.push_str(&format!(
@@ -2277,5 +2351,68 @@ extra_body = { dir = "${dir}" }
             "{out}"
         );
         assert!(!out.contains("~/lib"), "the raw answer leaked:\n{out}");
+    }
+
+    /// Imported templates and skill packages can be deleted; a second delete
+    /// of the same id is refused, and a built-in template is never found in
+    /// the import directory.
+    #[test]
+    fn delete_imported_template_removes_the_file_or_dir() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // A provider template.
+        let source = dir.path().join("gw.toml");
+        std::fs::write(
+            &source,
+            r#"[template]
+kind = "llm"
+id = "del-gw"
+title = "t"
+summary = "s"
+
+[config.providers.del-gw]
+base_url = "https://gw.example.com/v1"
+api_key_env = "GW_KEY"
+"#,
+        )
+        .expect("write");
+        import_template(&source, dir.path()).expect("import");
+        let file = dir.path().join("templates/llm/del-gw.toml");
+        assert!(file.exists());
+        delete_imported_template(Kind::Llm, "del-gw", dir.path()).expect("delete");
+        assert!(!file.exists());
+        assert!(delete_imported_template(Kind::Llm, "del-gw", dir.path()).is_err());
+
+        // A skill package directory.
+        let skill = dir.path().join("pkg");
+        std::fs::create_dir_all(&skill).expect("mkdir");
+        std::fs::write(
+            skill.join("SKILL.md"),
+            "---\nname: del-skill\ndescription: d\n---\nbody\n",
+        )
+        .expect("write");
+        import_skill_dir(&skill, dir.path()).expect("import skill");
+        let skill_dir = dir.path().join("skills/imported/del-skill");
+        assert!(skill_dir.exists());
+        delete_imported_template(Kind::Skill, "del-skill", dir.path()).expect("delete skill");
+        assert!(!skill_dir.exists());
+    }
+
+    /// `imported_skill_names` lists exactly the imported skill directories.
+    #[test]
+    fn imported_skill_names_lists_imported_dirs() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(imported_skill_names(dir.path()).is_empty());
+        for name in ["a-skill", "b-skill"] {
+            let skill = dir.path().join(name);
+            std::fs::create_dir_all(&skill).expect("mkdir");
+            std::fs::write(
+                skill.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: d\n---\n"),
+            )
+            .expect("write");
+            import_skill_dir(&skill, dir.path()).expect("import");
+        }
+        let names = imported_skill_names(dir.path());
+        assert_eq!(names, vec!["a-skill".to_string(), "b-skill".to_string()]);
     }
 }

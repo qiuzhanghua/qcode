@@ -246,51 +246,12 @@ impl SetupView {
                     )),
             )
             .child(
-                Button::new("skills-import")
-                    .label(qcode_i18n::tr("gui.setup.import_template"))
+                // TEMPLATES.md §8: settings mode manages skill templates
+                // through the shared dialog; the import action lives inside it.
+                Button::new("manage-template-skill")
+                    .label(qcode_i18n::tr("gui.setup.manage_template"))
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        // TEMPLATES.md §8: import a skill package — a .zip /
-                        // .tar.gz archive, or a plain directory — into the
-                        // imported-skills root, then rebuild the index so the
-                        // new skill shows up immediately.
-                        let message = match crate::platform::pick_file() {
-                            Ok(Some(path)) => {
-                                let import = if path.is_dir() {
-                                    qcode_kernel::template::import_skill_dir(&path, &this.data_dir)
-                                } else {
-                                    qcode_kernel::template::import_skill_archive(
-                                        &path,
-                                        &this.data_dir,
-                                    )
-                                };
-                                match import {
-                                    Ok(name) => {
-                                        let (index, live) = SetupView::build_skill_index(
-                                            &this.config,
-                                            this.skills_workspace.clone(),
-                                            None,
-                                        );
-                                        this.skills = index;
-                                        this.skills_live = live;
-                                        this.skill_rows_revision = u64::MAX;
-                                        qcode_i18n::trp(
-                                            "gui.setup.imported_skill",
-                                            &[name.as_str()],
-                                        )
-                                    }
-                                    Err(error) => qcode_i18n::trp(
-                                        "gui.setup.import_error",
-                                        &[error.to_string().as_str()],
-                                    ),
-                                }
-                            }
-                            Ok(None) => return,
-                            Err(error) => {
-                                qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
-                            }
-                        };
-                        this.saved_notice = Some(message);
-                        cx.notify();
+                        this.open_template_manager(qcode_kernel::template::Kind::Skill, cx);
                     })),
             )
             .child(

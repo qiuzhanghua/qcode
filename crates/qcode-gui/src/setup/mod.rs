@@ -35,6 +35,7 @@ mod render;
 mod save;
 mod skills;
 mod tables;
+mod templates;
 
 #[cfg(test)]
 mod tests;
@@ -251,6 +252,15 @@ pub struct SetupView {
     stale_skill_keys: Vec<String>,
     /// The content dialog (ADR-0110 §7).
     open_skill: Option<OpenSkill>,
+    /// The 管理模板 dialog (TEMPLATES.md §8): which kind it manages — the
+    /// Models page opens `Llm`, the MCP page `Mcp`, the Skills page `Skill`.
+    /// One dialog at a time.
+    template_manager: Option<qcode_kernel::template::Kind>,
+    /// `(kind, id)` awaiting the delete confirmation inside the manager dialog.
+    /// Only imported templates can be deleted; built-in ones never reach here.
+    template_delete: Option<(qcode_kernel::template::Kind, String)>,
+    /// One-line status inside the manager dialog (import/delete results).
+    template_notice: Option<String>,
 }
 
 /// Install the one close path every settings/setup window shares.
@@ -513,6 +523,9 @@ impl SetupView {
             skill_rows_revision: u64::MAX,
             stale_skill_keys: Vec::new(),
             open_skill: None,
+            template_manager: None,
+            template_delete: None,
+            template_notice: None,
         };
         for field in forms::FIELDS {
             let key = field.path.join(".");
