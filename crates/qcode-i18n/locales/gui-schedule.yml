@@ -396,3 +396,10 @@ gui:
         detail_prompt:
           en: Content
           zh-CN: 任务内容
+        # 执行详情浮窗「跳转到会话」：跳转到会话并滚动到该次投递的回合。
+        detail_locate:
+          en: Jump to session
+          zh-CN: 跳转会话
+        locate_missing:
+          en: Could not locate this delivery in the session
+          zh-CN: 未找到该次执行在会话中的位置

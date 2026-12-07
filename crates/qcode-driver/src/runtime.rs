@@ -472,7 +472,13 @@ impl ScheduleDriver {
             if let Some((session, at)) = landed {
                 let message = format!("recovered:{}:{at}", task.id);
                 host.update_task(&task.id, &mut |fresh| {
-                    record_delivery(fresh, &message, &session, now);
+                    record_delivery(
+                        fresh,
+                        &message,
+                        &session,
+                        fresh.next_fire_at.unwrap_or(now),
+                        now,
+                    );
                 });
             }
             host.update_task(&task.id, &mut |fresh| {
@@ -513,7 +519,10 @@ impl ScheduleDriver {
                             message_id.clone(),
                         );
                         if host.update_task(&id, &mut |task| {
-                            record_delivery(task, &message, &session, now);
+                            // 发生点用登记时的 `entry.at`：GUI 的 RunNow 在投递后
+                            // 立即 `advance_past`，此刻 `task.next_fire_at` 已不是
+                            // 这次投递的发生点，回执记错的话「跳转到会话」对不上。
+                            record_delivery(task, &message, &session, entry.at, now);
                             // 推进判据是「这次投递的发生点」而不是确认时刻：`RunNow`
                             // 已把下次触发拨到未来（点击时刻之后），若拿确认时刻判
                             // `next <= now`，一条排队到下一个周期之后才落盘的投递
@@ -584,7 +593,13 @@ impl ScheduleDriver {
             // 在回执里说明「这条是补记的」（审计时能一眼看出）。
             let message = format!("recovered:{task_id}:{at}");
             host.update_task(task_id, &mut |task| {
-                record_delivery(task, &message, &session, now);
+                record_delivery(
+                    task,
+                    &message,
+                    &session,
+                    task.next_fire_at.unwrap_or(now),
+                    now,
+                );
                 advance_past(task, now);
             });
         }
@@ -597,14 +612,22 @@ impl ScheduleDriver {
 /// 抽出来是因为确认路径与恢复路径要做**完全相同**的四步，而它们原先在 GUI 里
 /// 各写了一遍。两份一样的代码不是问题，两份各自演化才是：其中一处漏掉
 /// `earlier_records_pruned`，投递历史的裁剪标记就会在重启后与裁剪策略不一致。
+///
+/// `occurrence` 是**这次投递的发生点**，由调用方给出：确认时用登记的发生点
+/// （`entry.at`），恢复时用任务当前的 `next_fire_at`。不能在这里读
+/// `task.next_fire_at`——GUI 的 RunNow 在投递后立即 `advance_past`，确认时
+/// `next_fire_at` 已被拨到下一个周期，回执的 `occurrence_at` 就会指向错误
+/// 的发生点，与投递消息上的 `scheduled.at`（同一发生点）对不上，「跳转到会话」
+/// 也因此定位不到。
 fn record_delivery(
     task: &mut ScheduledTask,
     message_id: &str,
     session: &str,
+    occurrence: PrimitiveDateTime,
     now: PrimitiveDateTime,
 ) {
     let receipt = DeliveryReceipt {
-        occurrence_at: task.next_fire_at.unwrap_or(now),
+        occurrence_at: occurrence,
         delivered_at: now,
         message_id: message_id.to_string(),
         target_session_id: Some(session.to_string()),

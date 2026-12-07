@@ -11,6 +11,7 @@ use qcode_core::schedule::{
     Overlap, Rule, ScheduledTask, Target, TaskStatus, now_local, parse_rule,
 };
 use qcode_ui_bridge::ScheduleOp;
+use qcode_ui_state::Block;
 
 /// 详情页 / 侧栏对单个任务可做的动作。
 #[derive(Debug, Clone, Copy)]
@@ -603,11 +604,12 @@ impl Shell {
     /// 打开运行记录单条的详情浮窗。
     pub(crate) fn open_schedule_log_detail(
         &mut self,
+        task_id: String,
         title: String,
         receipt: qcode_core::schedule::DeliveryReceipt,
         cx: &mut Context<Self>,
     ) {
-        self.schedule_log_detail = Some((title, receipt));
+        self.schedule_log_detail = Some((task_id, title, receipt));
         cx.notify();
     }
 
@@ -615,6 +617,45 @@ impl Shell {
     pub(crate) fn close_schedule_log_detail(&mut self, cx: &mut Context<Self>) {
         self.schedule_log_detail = None;
         cx.notify();
+    }
+
+    /// 在会话里定位某次投递的回合并滚动过去。
+    ///
+    /// 每次投递的用户消息在会话里都带 `scheduled` 标记（`task_id` + 触发时刻
+    /// `at`，与回执的 `occurrence_at` 同源），`Turn::input_block` 指到这条消息，
+    /// 所以按 (task_id, 触发时刻) 就能找到对应回合，`jump_to_turn` 滚动到它——
+    /// 该回合里就有这次执行的输入与结果，不用用户手动滚动。
+    pub(crate) fn locate_delivery(
+        &mut self,
+        task_id: &str,
+        occurrence_at: time::PrimitiveDateTime,
+        cx: &mut Context<Self>,
+    ) {
+        // 投递消息上的 `scheduled.at` 由 `task.next_fire_at.to_string()` 生成，
+        // 与回执的 `occurrence_at` 同源同格式（time 的 Display 会带纳秒），
+        // 必须用同一个 `to_string()` 匹配——自定秒级格式会永远对不上。
+        let target = occurrence_at.to_string();
+        let index = self.ui.app.turns.iter().position(|turn| {
+            turn.input_block
+                .and_then(|index| self.ui.app.blocks.get(index))
+                .and_then(|block| match block {
+                    Block::User {
+                        scheduled: Some(scheduled),
+                        ..
+                    } => Some(scheduled.task_id == task_id && scheduled.at == target),
+                    _ => None,
+                })
+                .unwrap_or(false)
+        });
+        match index {
+            Some(index) => self.jump_to_turn(index, cx),
+            None => {
+                self.ui.app.push_notice(
+                    qcode_i18n::tr("gui.schedule.detail.log.locate_missing").into_owned(),
+                );
+                cx.notify();
+            }
+        }
     }
 
     /// 详情页动作下发（暂停 / 恢复 / 立即执行 / 删除）。

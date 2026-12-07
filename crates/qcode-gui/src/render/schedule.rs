@@ -406,6 +406,7 @@ impl Shell {
                                     .enumerate()
                                     .map(|(index, receipt)| {
                                         let failed = receipt.error.is_some();
+                                        let task_id = task.id.clone();
                                         let title = task.title.clone();
                                         let receipt_for_click = receipt.clone();
                                         // 投放失败的记录用红色边框标识，且可点击
@@ -423,6 +424,7 @@ impl Shell {
                                             .cursor_pointer()
                                             .on_click(cx.listener(move |this, _, _window, cx| {
                                                 this.open_schedule_log_detail(
+                                                    task_id.clone(),
                                                     title.clone(),
                                                     receipt_for_click.clone(),
                                                     cx,
@@ -532,7 +534,7 @@ impl Shell {
     /// 遮罩吃下 mouse-down 防穿透（背后是详情页，点击会误触按钮）；点击遮罩
     /// 关闭，弹窗内部 `stop_propagation`。
     pub(crate) fn render_schedule_log_detail(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some((title, receipt)) = self.schedule_log_detail.as_ref() else {
+        let Some((task_id, title, receipt)) = self.schedule_log_detail.as_ref() else {
             return div().into_any_element();
         };
         let theme = cx.theme();
@@ -554,7 +556,9 @@ impl Shell {
 
         let mut panel = div()
             .w(px(480.0))
-            .max_h(relative(0.85))
+            // 浮窗固定为主界面高度的 70%：内容再多也不会被撑大（此前 min/max
+            // 会把弹窗顶到 85%，内容框跟着超出去）。
+            .h(relative(0.7))
             .flex()
             .flex_col()
             .gap_3()
@@ -564,6 +568,9 @@ impl Shell {
             .border_color(border)
             .p_4()
             .text_color(popover_fg)
+            // 固定高度的面板必须裁剪溢出：内容框再长也被限制在浮窗内滚动，
+            // 不会画出下边框（参照 main.rs 的 command-output 面板）。
+            .overflow_hidden()
             // 点击弹窗内部不冒泡到遮罩，避免误关。
             .on_mouse_down(
                 MouseButton::Left,
@@ -593,6 +600,31 @@ impl Shell {
                                     .child(title.clone()),
                             ),
                     )
+                    .when_some(receipt.target_session_id.clone(), |this, session| {
+                        this.child(
+                            Button::new("schedule-locate-delivery")
+                                .label(qcode_i18n::tr("gui.schedule.detail.log.detail_locate"))
+                                .on_click({
+                                    let task_id = task_id.clone();
+                                    let session = session.clone();
+                                    let occurrence = receipt.occurrence_at;
+                                    cx.listener(move |this, _, window, cx| {
+                                        this.close_schedule_log_detail(cx);
+                                        this.open_sidebar_section(SidebarSection::Tasks, cx);
+                                        // listener 是 Fn（可多次调用），不能消费 session，只能克隆。
+                                        this.resume(session.clone(), window, cx);
+                                        // 延迟到本帧结束再定位：resume 刚把 scroller
+                                        // 重置成「跟随尾部」，紧接着 scroll_to_item 会被
+                                        // 随后的布局覆盖回底部；defer 让布局稳定后再滚。
+                                        let task_id = task_id.clone();
+                                        let occurrence = occurrence;
+                                        cx.defer_in(window, move |this, _window, cx| {
+                                            this.locate_delivery(&task_id, occurrence, cx);
+                                        });
+                                    })
+                                }),
+                        )
+                    })
                     .child(
                         Button::new("schedule-log-detail-close")
                             .label(qcode_i18n::tr("gui.schedule.detail.log.detail_close"))
@@ -675,7 +707,31 @@ impl Shell {
                             .text_color(muted)
                             .child(qcode_i18n::tr("gui.schedule.detail.log.detail_prompt")),
                     )
-                    .child(div().text_size(sp(BODY_SIZE)).child(receipt.prompt.clone())),
+                    .child(
+                        // 任务内容：灰色边框盒 + 小字号，占满浮窗剩余高度，
+                        // 内容超出时纵向滚动（`flex_1` 撑开、`overflow_y_scroll` 兜底）。
+                        // `.id()` 让盒子成为 stateful 元素，`overflow_y_scroll` 才可用。
+                        div()
+                            .id("schedule-log-detail-prompt")
+                            .w_full()
+                            .flex()
+                            .flex_col()
+                            // 高度显式取浮窗高度的 55%（由执行详情整体高度决定），
+                            // 下方留出空白避免盒底与浮窗底边重合：靠 flex 收缩给
+                            // 滚动容器定高在 gpui 里不可靠，确定高度才能滚动。
+                            .h(relative(0.60))
+                            .p_2()
+                            .rounded(px(6.0))
+                            .border_1()
+                            .border_color(border)
+                            .overflow_y_scroll()
+                            .child(
+                                div()
+                                    .text_size(sp(13.0))
+                                    .text_color(popover_fg)
+                                    .child(receipt.prompt.clone()),
+                            ),
+                    ),
             );
         }
 

@@ -161,8 +161,9 @@ pub(crate) struct Shell {
     /// 每次打开详情页（或新建任务后自动跳入）重置；`delivery_log` 本身已在
     /// 内存（最多 200 条），这只是渲染上限，不是数据分页。
     pub(crate) schedule_log_count: usize,
-    /// 运行记录单条的详情浮窗：`(任务标题, 回执)`。`Some` = 浮窗打开中。
-    pub(crate) schedule_log_detail: Option<(String, qcode_core::schedule::DeliveryReceipt)>,
+    /// 运行记录单条的详情浮窗：`(任务 id, 任务标题, 回执)`。`Some` = 浮窗打开中。
+    /// 任务 id 用于「定位到执行位置」时在会话里找到对应回合。
+    pub(crate) schedule_log_detail: Option<(String, String, qcode_core::schedule::DeliveryReceipt)>,
     /// 手动创建定时任务的表单（`Some` = 弹窗打开中）。
     pub(crate) schedule_form: Option<ScheduleFormState>,
     /// 有托盘时关闭窗口 = 最小化（ADR-0052）。
