@@ -52,7 +52,7 @@ impl Default for TitleConfig {
             fallback_max_words: 5,
             fallback_max_bytes: 40,
             max_input_bytes: 2000,
-            max_output_tokens: 64,
+            max_output_tokens: 256,
             timeout: Duration::from_secs(15),
             target_words: 5,
             target_cjk_chars: 12,
@@ -410,7 +410,14 @@ pub async fn generate_title(
         }
         // 静默回退（设计 §9）：把确定性兜底写成事件——既给出标题，也把这次
         // 尝试记进日志，后续 turn 看到已有标题便不再调度（设计 §5 不重试）。
-        Err(_) => {
+        // 诊断用：warn 只在这一条路径上打，日志文件里能看到确切的失败原因
+        // （超时 / provider 错误原文 / stopped early: <reason> / empty output）。
+        Err(error) => {
+            tracing::warn!(
+                session = %session_id,
+                %error,
+                "session title generation failed; writing truncated fallback"
+            );
             let fallback = fallback_title(
                 &first_text,
                 config.fallback_max_words,
@@ -502,7 +509,11 @@ async fn run_title_call(
             qcode_i18n::tr("core.err.title.cancelled").to_string(),
         ));
     }
-    if collected.stop_reason != StopReason::EndTurn {
+    // 实测（诊断日志 error=标题输出提前结束（MaxTokens））：deepseek 等推理
+    // 型模型会先输出推理内容，把 token 预算耗光后以 MaxTokens 收尾——只要
+    // 下面解析出的标题非空就接受（受 max_title_bytes 约束）；仅 ToolUse 视为
+    // 失败（标题调用不带工具，正常不会发生）。
+    if collected.stop_reason == StopReason::ToolUse {
         return Err(TitleError::Failed(qcode_i18n::trp(
             "core.err.title.stopped_early",
             &[format!("{:?}", collected.stop_reason)],

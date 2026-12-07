@@ -605,7 +605,7 @@ fn default_max_turns() -> u32 {
 /// `qcode_core::title::TitleConfig::default()` 一致，缺省整体关闭。
 #[derive(Debug, Clone, Deserialize)]
 pub struct SessionTitleConfig {
-    #[serde(default)]
+    #[serde(default = "default_session_title_enabled")]
     pub enabled: bool,
     #[serde(default = "default_max_title_bytes")]
     pub max_title_bytes: usize,
@@ -633,7 +633,7 @@ pub struct SessionTitleConfig {
 impl Default for SessionTitleConfig {
     fn default() -> Self {
         Self {
-            enabled: false,
+            enabled: true,
             max_title_bytes: default_max_title_bytes(),
             fallback_max_words: default_fallback_max_words(),
             fallback_max_bytes: default_fallback_max_bytes(),
@@ -676,6 +676,9 @@ impl SessionTitleConfig {
     }
 }
 
+fn default_session_title_enabled() -> bool {
+    true
+}
 fn default_max_title_bytes() -> usize {
     80
 }
@@ -689,7 +692,7 @@ fn default_max_input_bytes() -> usize {
     2000
 }
 fn default_max_output_tokens() -> u64 {
-    64
+    256
 }
 fn default_title_timeout_ms() -> u64 {
     15_000

@@ -108,12 +108,12 @@ pub enum TitleSource {
 
 | 配置项 | 默认 | 说明 |
 |---|---|---|
-| `enabled` | `false` | 显式开启，避免默认给所有会话增加成本 |
+| `enabled` | `true` | 默认开启（体验优先）；显式写 `false` 关闭 |
 | `max_title_bytes` | `80` | **任何被接受标题**的 UTF-8 字节硬上限（含重命名、生成、兜底），不拆码点截断 |
 | `fallback_max_words` | `5` | 确定性兜底的词数上限（空白分隔） |
 | `fallback_max_bytes` | `40` | 确定性兜底字节上限；校验 `≤ max_title_bytes` |
 | `max_input_bytes` | `2000` | 输入（含 JSON 框架）UTF-8 字节上限，超限放弃生成 |
-| `max_output_tokens` | `64` | 独立于对话调用的输出 token 上限 |
+| `max_output_tokens` | `256` | 独立于对话调用的输出 token 上限 |
 | `timeout_ms` | `15_000` | 端到端超时，超时按失败处理 |
 | `provider` / `model` | 空 | 必须成对出现；空 = 跟随会话主路由 |
 | `target_words` | `5` | 非 CJK 目标词数（软目标，见下） |
@@ -150,7 +150,10 @@ pub enum TitleSource {
 
 ## 8. 输出解析与校验
 
-- 只接受流终止原因为「正常结束」（`StopReason::EndTurn`）；`MaxTokens` / `ToolUse` 视为失败。
+- 只接受流终止原因不为 `ToolUse` 的流（标题调用不带工具，`ToolUse` 视为失败）。
+  实测（诊断日志 `error=标题输出提前结束（MaxTokens）`）：推理型模型常先输出推理
+  内容、把 `max_output_tokens` 预算耗光后以 `MaxTokens` 收尾——只要解析出的标题
+  非空就接受（受 `max_title_bytes` 约束），不再因 `MaxTokens` 直接回退。
 - 取模型输出的**第一个非空行**作为候选标题（模型可能违反单行要求把标题写在前面、
   注释在后面）；剥掉整行星号强调包裹（如 `**标题**`）。
 - 规范化（复用/扩展现有清洗）：剥 OSC/CSI/ESC 转义与控制字符、不可见方向控制符
@@ -204,5 +207,5 @@ pub enum TitleSource {
 
 ## 14. 开放问题
 
-1. 默认 `enabled` 是 `false`（省成本）还是 `true`（体验优先）？建议 `false`，UI 提供开关。
+1. 默认 `enabled` 定为 `true`（体验优先，2026-12-07 决定）；关掉需显式写 `enabled = false`。
 2. 「每条新消息重生成」（all-prompts）是否作为后续独立设计；v1 只留 cadence 字段占位。
