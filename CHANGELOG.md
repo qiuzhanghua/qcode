@@ -4,8 +4,10 @@
 
 三处 `fix` 加两处界面重排：网络抖动先被重试吸收、窗口不再每启动一次就往上爬、
 命令输出不再被当 Markdown 渲染，提问面板与定时任务详情浮窗重新排版，中断改在结果
-位置标注。另外 `[agent] max_turns` 默认值 64 → 100。**没有破坏性变更**：
-`CONFIG_VERSION` 仍是 2，事件 schema 仍是 13，新增的只有 i18n 文案。
+位置标注。另外 `[agent] max_turns` 默认值 64 → 100，并修掉 gpui 0.13 升级在门禁上
+翻出的三件事（一条依赖环境变量的测试、一条 license 白名单、两个被超时掐掉的 job）。
+**没有破坏性变更**：`CONFIG_VERSION` 仍是 2，事件 schema 仍是 13，新增的只有
+i18n 文案。
 
 ### 为什么是 patch 而不是 minor
 
@@ -70,12 +72,43 @@ Windows 上 `window.bounds()` 返回的是「外框原点 + 客户区尺寸」�
 `--max-turns` 与 `[agent] max_turns` 仍可覆盖，同工具同参数连续 3 轮的跑飞兜底不变。
 `config/tests.rs` 里的默认值断言与用例名（原名还写着 eight）同步更新。
 
+### 门禁第一次跑到这次改动上，翻出三件事
+
+这批提交一直只推了 gitee，GitHub 上的 `main` 还停在 `2ebc0fa`（0.23.1），
+所以「CI 绿」从来没在这批代码上验证过——README 里那段「只推一个远端等于没跑
+CI」说的正是这个。补推之后三条一起红：
+
+- **一条测试依赖开发机的环境变量。** `gui::backend::tests::a_route_reports_whether_it_takes_pictures`
+  直接用 `std::env::var` 判断 `DEEPSEEK_API_KEY` 在不在：开发机上导出了，绿；
+  CI runner 上没有，`resolve` 报 `MissingKey`，用例拿到 `None` 而不是 `Some(false)`。
+  改法不是「让 CI 也导出个 key」——那样只是把依赖藏起来：`route_images` 拆出
+  `route_images_with_env(config_path, route, model, env)`，生产路径喂
+  `std::env::var`，用例喂一个只认 `DEEPSEEK_API_KEY` 的假环境（`config::resolve`
+  本来就把 `env` 当参数，这里只是把同一道缝露出来）。顺带补一条用例钉住
+  「解析不出来时返回 `None`」——调用方据此保留上一次的答案，而不是猜一个。
+  踩到的坑记在用例注释里：假环境不能对**任何**变量名都答 `Some`，`resolve` 还会
+  问 `QCODE_BASE_URL`，全域答 `Some` 会把 `test-key` 当成 base_url。
+- **`cargo deny` 的 licenses 红在 `BSL-1.0`。** gpui 0.13 带来 `notify 9` →
+  `xxhash-rust 0.8.21`，Boost 1.0 没在白名单里。BSL 是 OSI 认可、只看署名的宽松
+  许可，加进 `deny.toml` 并注明来源。
+- **两个 job 撞上超时被「取消」，而不是失败。** gpui 0.13 把构建时间抬了一档：
+  `ci` 的 macOS test job 从 28m 涨到 30m+（上限 30），`ci` 的 windows-build 与
+  `release` 的 windows build 都跑到 40m04s（上限 40）——release 那次 x86_64 单独
+  编了 20m50s，aarch64 还没编完就被掐，publish 因此 skipped，**一个产物都没发
+  出来**。而「取消」不发失败通知，从外面看只是「还没发出来」，正是 `release.yml`
+  里 v0.8.7 那段注释预警过的情形。上限改为 ci test 50m / ci windows 70m /
+  release build 90m，都是按新实际耗时取 1.4–2 倍。
+
 ### 验证
 
 `fmt --all --check`、`clippy --workspace --all-targets -D warnings`、workspace 全量
-测试（144 个测试二进制、1699 项全绿）、双语 golden（92 项）均通过。`cargo deny check`
-的 bans / licenses / sources 三项通过；advisories 一项因本机取不到
-`RustSec/advisory-db`（`HTTP2 framing layer` 错误）无法离线复核，不是本期引入的告警。
+测试、双语 golden（92 项）通过；`cargo deny check` 的 bans / licenses / sources 三项
+通过（advisories 一项因本机取不到 `RustSec/advisory-db` 无法离线复核，不是本期引入
+的告警）。GUI 那条用例另外用 `env -u DEEPSEEK_API_KEY` 单跑过，确认它不再依赖开发机
+环境。
+
+第一次全量测试是「假绿」：本机 `DEEPSEEK_API_KEY` 有值，隐藏了上面那条依赖。之后
+按 CI 的环境（无 key）复跑才暴露，修法与上面一致。
 
 ## 0.23.1 — 2026-12-08
 

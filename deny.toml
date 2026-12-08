@@ -71,6 +71,10 @@ allow = [
     # conditions at all — strictly more permissive than MIT, and the SPDX id is
     # detected with full confidence.
     "Unlicense",
+    # Boost 1.0 (xxhash-rust 0.8.21, via notify 9 → the GPUI 0.13 file watcher,
+    # 2026-12). OSI-approved and permissive: attribution only, no copyleft, no
+    # source-disclosure condition.
+    "BSL-1.0",
 ]
 confidence-threshold = 0.9
 

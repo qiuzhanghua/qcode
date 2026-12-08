@@ -436,6 +436,23 @@ pub struct LocalBackend {
 /// `None` means the config could not be read or resolved at all — the caller
 /// keeps the previous answer instead of claiming a capability it cannot check.
 fn route_images(config_path: &Path, route: &str, model: &str) -> Option<bool> {
+    route_images_with_env(config_path, route, model, &|key| std::env::var(key).ok())
+}
+
+/// [`route_images`] with the environment handed in instead of read from the
+/// process.
+///
+/// The seam exists because `resolve` needs to know whether the route's
+/// `api_key_env` is set, and a test that reads the real environment answers
+/// differently on the developer's machine (a key is exported) than on CI (it is
+/// not) — the 0.23.2 gate found exactly that: green locally, red on
+/// `ubuntu-latest`. Same shape as `config::resolve`'s own `env` parameter.
+fn route_images_with_env(
+    config_path: &Path,
+    route: &str,
+    model: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Option<bool> {
     let config = qcode_kernel::config::load(config_path).ok()?;
     let overrides = qcode_kernel::config::Overrides {
         provider: Some(route.to_string()),
@@ -444,8 +461,7 @@ fn route_images(config_path: &Path, route: &str, model: &str) -> Option<bool> {
         model: (!model.is_empty()).then(|| model.to_string()),
         ..Default::default()
     };
-    let resolved =
-        qcode_kernel::config::resolve(&config, &overrides, &|key| std::env::var(key).ok()).ok()?;
+    let resolved = qcode_kernel::config::resolve(&config, &overrides, env).ok()?;
     Some(resolved.images)
 }
 
@@ -720,12 +736,22 @@ impl Backend for LocalBackend {
 
 #[cfg(test)]
 mod tests {
-    use super::route_images;
+    use super::route_images_with_env;
 
     fn write_config(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
         let path = dir.join("config.toml");
         std::fs::write(&path, body).expect("write config");
         path
+    }
+
+    /// 一个「key 已导出」的环境。测试不读真实环境：CI runner 上没有
+    /// `DEEPSEEK_API_KEY`，而开发机上通常有，同一条用例于是绿在本地、红在 CI
+    /// （0.23.2 的门禁就是这样翻的）。
+    ///
+    /// 只答这一个变量名：`resolve` 也问 `QCODE_BASE_URL`，全域答 Some 会把
+    /// `test-key` 当成 base_url，报「invalid base URL: test-key」。
+    fn key_present(key: &str) -> Option<String> {
+        (key == "DEEPSEEK_API_KEY").then(|| "test-key".to_string())
     }
 
     /// 切路由要立刻知道新路由收不收图片，否则用户得等模型开始念占位串才发现。
@@ -743,7 +769,7 @@ mod tests {
              api_key_env = \"DEEPSEEK_API_KEY\"\nimages = false\n",
         );
         assert_eq!(
-            route_images(&path, "deepseek", "deepseek-flash"),
+            route_images_with_env(&path, "deepseek", "deepseek-flash", &key_present),
             Some(false)
         );
 
@@ -754,7 +780,7 @@ mod tests {
              api_key_env = \"DEEPSEEK_API_KEY\"\n",
         );
         assert_eq!(
-            route_images(&path, "deepseek", "deepseek-flash"),
+            route_images_with_env(&path, "deepseek", "deepseek-flash", &key_present),
             Some(true)
         );
 
@@ -763,6 +789,24 @@ mod tests {
             dir.path(),
             "[providers.gw]\nbase_url = \"http://127.0.0.1:6573/v1\"\n",
         );
-        assert_eq!(route_images(&path, "gw", "some-model"), Some(false));
+        assert_eq!(
+            route_images_with_env(&path, "gw", "some-model", &key_present),
+            Some(false)
+        );
+    }
+
+    /// key 没导出时配置解析不出来，调用方应保留上一次的答案，而不是猜一个。
+    #[test]
+    fn an_unresolvable_route_reports_nothing() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = write_config(
+            dir.path(),
+            "[providers.deepseek]\nbase_url = \"https://api.deepseek.com/v1\"\n\
+             api_key_env = \"DEEPSEEK_API_KEY\"\n",
+        );
+        assert_eq!(
+            route_images_with_env(&path, "deepseek", "deepseek-flash", &|_| None),
+            None
+        );
     }
 }

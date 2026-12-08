@@ -52,7 +52,12 @@ jobs:
     # 被取消，publish 跟着取消，GitHub Release 一个产物都没有——而「取消」不发送
     # 失败通知，所以从外面看只是「还没发出来」。按 v0.8.6 的实际耗时（linux 8m /
     # macos 8m / windows 15m）取 2.5 倍余量。
-    timeout-minutes: 40
+    #
+    # 40 → 90：gpui 0.13（2026-12-08）让 Windows 两个 target 从 29m 变成 45m 上下
+    # ——v0.23.2 那次 x86_64 单独就编了 20m50s，aarch64 还没编完就撞上 40 分钟
+    # 上限被取消，publish 因此 skipped，一个产物都没发出来，正是上面这段提醒的
+    # 情形又来了一遍。90 ≈ 新实际耗时的 2 倍，与「取 2.5 倍余量」的初衷一致。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 

@@ -12,9 +12,15 @@ jobs:
     # no timeout here until a macOS test blocked on a GUI approval prompt nobody
     # could answer: the job ran for four hours, was cancelled by hand, and CI
     # stayed red for two days because the run never *failed* — it never finished.
-    # Budgets are ~3-4x the slowest observed run (macos 7m, ubuntu 6m, windows 12m,
+    # Budgets are ~3-4x the slowest observed run (ubuntu 6m, windows 12m,
     # msrv 1.2m, deny 0.9m).
-    timeout-minutes: 30
+    #
+    # macOS is the exception and no longer 3-4x: gpui 0.13 (2026-12-08) pushed it
+    # from 28m to over 30m, so the old ceiling turned a slow-but-fine run into a
+    # "cancelled" job — which, per the note above, is the one state that reads
+    # like "still running" from outside. 50m is ~1.4x the new actual; the other
+    # OSes stay far under it, so one number still covers the matrix.
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix:
@@ -198,7 +204,10 @@ jobs:
   windows-build:
     name: windows (build + smoke)
     # Same reasoning as the `test` job: see the note there.
-    timeout-minutes: 40
+    # 40 → 70 for the same reason: the unoptimized GPUI 0.13 build pushed this
+    # job to 40m04s and it was cancelled on the ceiling. A cancelled build sends
+    # no failure notification, so it looked like "still going".
+    timeout-minutes: 70
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v5
