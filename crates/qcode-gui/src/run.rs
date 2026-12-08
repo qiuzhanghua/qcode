@@ -65,6 +65,32 @@ fn first_run_size(work: Size<Pixels>) -> Size<Pixels> {
     )
 }
 
+/// 把窗口原点钳制进 `visible` 可见区域：窗口能放得下时整体留在屏幕内
+/// （上沿不低于桌面顶、左沿不越出），放不下时从原点对齐。防止上次会话
+/// 保存的位置（显示器变了、或历史 bug 留下的漂移）把自绘工具栏顶到屏幕外。
+fn clamp_into_visible(bounds: Bounds<Pixels>, visible: Bounds<Pixels>) -> Bounds<Pixels> {
+    let x = if bounds.size.width <= visible.size.width {
+        bounds.origin.x.clamp(
+            visible.origin.x,
+            visible.origin.x + visible.size.width - bounds.size.width,
+        )
+    } else {
+        visible.origin.x
+    };
+    let y = if bounds.size.height <= visible.size.height {
+        bounds.origin.y.clamp(
+            visible.origin.y,
+            visible.origin.y + visible.size.height - bounds.size.height,
+        )
+    } else {
+        visible.origin.y
+    };
+    Bounds {
+        origin: point(x, y),
+        size: bounds.size,
+    }
+}
+
 /// Open the window and drive it until the user closes it.
 ///
 /// `single` 是本进程抢到的那把单实例锁（ADR-0083）。它必须一路传到这里：
@@ -135,13 +161,22 @@ pub fn run(
                 single.serve(activator(tray_tx));
             }
             let mut window_options = match prefs.window_geometry.as_ref() {
-                Some(geometry) => WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                Some(geometry) => {
+                    // 历史保存值可能已经漂出屏幕（或显示器变了），先把窗口
+                    // 原点拉回当前显示器的可见区域，再交给平台恢复。
+                    let restored = Bounds::new(
                         point(px(geometry.x), px(geometry.y)),
                         size(px(geometry.width), px(geometry.height)),
-                    ))),
-                    ..Default::default()
-                },
+                    );
+                    let restored = match cx.primary_display() {
+                        Some(display) => clamp_into_visible(restored, display.visible_bounds()),
+                        None => restored,
+                    };
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(restored)),
+                        ..Default::default()
+                    }
+                }
                 // First run: no saved geometry yet, so size the window to the
                 // screen and centre it instead of the platform default. The
                 // size is the largest 16:9 window that fits 90% of the work

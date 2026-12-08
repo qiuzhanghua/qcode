@@ -127,7 +127,11 @@ struct TitleBarDrag {
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.reload_on_config_change(cx);
-        let bounds = window.bounds();
+        // 用 `window_bounds()`（与恢复路径对称的 placement 矩形）而不是
+        // `bounds()`：Windows 上 `bounds()` 是「外框左上角 + 客户区尺寸」的
+        // 混搭，存进 gui.json 后再按客户区换算回外框恢复，每次启动都会把窗口
+        // 再上移半个隐形边框的高度，反复启动就一路往上爬（工具栏跑到桌面外）。
+        let bounds = window.window_bounds().get_bounds();
         let geometry = crate::gui_prefs::WindowGeometry {
             x: bounds.origin.x.as_f32(),
             y: bounds.origin.y.as_f32(),
