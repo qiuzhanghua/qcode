@@ -738,6 +738,10 @@ gui:
     view_diff:
       en: View
       zh-CN: 查看
+    # 工具被用户手动中断/取消时，在执行结果（输出块）位置显示的一行灰字。
+    tool_aborted:
+      en: Manually interrupted
+      zh-CN: 已手动中断
     # 定时投递的消息：说明它不是你刚打的字。
     scheduled:
       en: "⏱ Scheduled · %{0}"

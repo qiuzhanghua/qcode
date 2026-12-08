@@ -567,7 +567,12 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 }
             })
             .child(process_title)
-            .child(status_label)
+            // 手动中断/取消不在过程头部挂 "cancelled" 标签（改由执行结果的
+            // 输出块里一行灰字标识）；done/failed/running 等状态照旧显示。
+            .children(
+                (turn.status != Some(qcode_core::event::TurnStatus::Cancelled))
+                    .then_some(status_label),
+            )
             .child(elapsed_label)
             .child(conversation_icon(if process_open {
                 IconName::ChevronDown
@@ -617,6 +622,29 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     .text_size(sp(ANSWER_SIZE))
                     .line_height(sp(ANSWER_LINE)),
                 ),
+        );
+    }
+    // 回合被用户手动中断/取消：在结果位置（答案区下方/空白处）用一行灰字
+    // 标识，而不是在过程头部挂 "cancelled" 标签。中途中断（有部分答案或
+    // 工具已输出）时同样追加这行标记。
+    if turn.status == Some(qcode_core::event::TurnStatus::Cancelled) {
+        card = card.child(
+            div()
+                .px_6()
+                .py_1()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .text_size(sp(RESULT_SIZE))
+                .line_height(sp(RESULT_LINE))
+                .text_color(rgb(0x999999))
+                .child(
+                    Icon::new(IconName::Ban)
+                        .with_size(Size::Small)
+                        .text_color(rgb(0x999999)),
+                )
+                .child(qcode_i18n::tr("gui.transcript.tool_aborted")),
         );
     }
     card.into_any_element()
@@ -1208,7 +1236,13 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
             let label = tool_label(&tool.name);
             let summary = short_preview(&tool.summary, 150);
             let expanded = shell.tool_expanded(&tool.call_id);
-            let status = (tool.status != Some(ToolStatus::Ok)).then(|| tool_status(tool.status));
+            // 手动中断/取消不再在头部挂 "cancelled" 标签：那会混进「执行了命令…」
+            // 的摘要行里，改成在执行结果（输出块）里用一行灰字标识（见下）。
+            let status = (!matches!(
+                tool.status,
+                Some(ToolStatus::Ok) | Some(ToolStatus::Cancelled) | Some(ToolStatus::Interrupted)
+            ))
+            .then(|| tool_status(tool.status));
             let mut row = div().flex().flex_col().w_full().px_6().py_1().items_start();
             let mut header = div()
                 .flex()
