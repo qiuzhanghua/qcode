@@ -39,7 +39,10 @@ fn setup() -> tempfile::TempDir {
         // The mock provider needs no key; the sandbox is pinned off so a nested
         // container does not abort before the turn starts, and the update check
         // is off so the pause path never waits on GitHub.
-        "[sandbox]\nmode = \"none\"\n\n[update]\nenabled = false\n",
+        "[sandbox]\nmode = \"none\"\n\n[update]\nenabled = false\n\n\
+         # 标题生成会再花一次模型调用，把 mock 按顺序发出的脚本吃掉一条；\n\
+         # `--max-turns 1` 的暂停点就跟着错位。\n\
+         [session_title]\nenabled = false\n",
     )
     .expect("write config");
     dir

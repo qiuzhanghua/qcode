@@ -774,8 +774,14 @@ impl Shell {
         // turn 卡（那是用户消息条数，与 `max_turns` 的「单条消息内的模型调用
         // 数」不是同一件事，ADR-0060 §1.3）。暂停后由对话流里的暂停卡片接管，
         // 两处不重复提示。
+        //
+        // 只在回合跑着的时候显示：提示的语义是「这一轮快撞上限了」，回合结束后
+        // 它就不再成立（撞上了有暂停卡片）。少了这个条件，回放一个几天前暂停过
+        // 的会话会把当时的 `已用 N/M 轮` 一直挂在界面上，哪怕 `[agent] max_turns`
+        // 早已改过、当前这一轮一次工具都没调。
         let round_hint = self.ui.app.budget_hint.clone().filter(|_| {
-            self.ui.app.paused_turn().is_none()
+            self.ui.app.status.running
+                && self.ui.app.paused_turn().is_none()
                 && !self
                     .active
                     .as_ref()

@@ -4448,7 +4448,8 @@ enabled = true
 - 收尾调用花的是真实 token：一次 `Paused` 比过去「直接报错」贵一点，但换来可继续的
   交接；估算放不下时会跳过。
 - 状态行与提示卡的轮数口径统一到 `budget_hint`，`round_hint_threshold` 字段与
-  `ROUND_HINT_THRESHOLD` 常量删除。
+  `ROUND_HINT_THRESHOLD` 常量删除。一条 `budget_hint` 的生命周期到下一个
+  `turn_started` 为止，不跨轮复用（见 BUDGET-PAUSE.md §落地差异 2）。
 - 预算窗口（`window > 1`）会出现在三处：暂停卡片、状态行、`qc run --json` 的 pause 行。
 - 老日志回放不产生卡片动作，pause 缺失时一切按 v5 行为（`Failed` 无 `pause`）。
 

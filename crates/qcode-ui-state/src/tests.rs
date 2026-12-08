@@ -1804,3 +1804,56 @@ fn command_entry_point_matches_submit_for_the_same_line() {
         matches!(app.blocks.last(), Some(Block::Notice(text)) if text.contains("不认识的命令")),
     );
 }
+
+/// `budget_hint` 是「这一轮快用完了」的一次性提示，不是会话级状态。
+///
+/// 曾经的后果（2026-12-08 查出来的）：回放一个几天前跨过 75% 的会话，最后一条
+/// `budget_hint` 留在 `app.budget_hint` 里再也不清，界面就一直挂着当时的
+/// `已用 48/64 轮` —— 哪怕 `[agent] max_turns` 早已改成 1024、当前这一轮一次
+/// 工具都没调。提示条指向一个当天根本没生效过的上限。
+#[test]
+fn a_budget_hint_does_not_outlive_its_turn() {
+    pin();
+    use qcode_core::event::{BudgetHint, TurnEnded, TurnStatus};
+
+    let mut app = App::new("mock", "mock-1");
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "first".to_string(),
+    })));
+    app.apply(&event(EventKind::BudgetHint(BudgetHint {
+        turns: 48,
+        max_turns: 64,
+        cost_usd: 0.0,
+        max_cost_usd: None,
+        window: 1,
+    })));
+    assert_eq!(
+        app.budget_hint
+            .as_ref()
+            .map(|hint| (hint.turns, hint.max_turns)),
+        Some((48, 64)),
+        "the hint of the running turn should be kept"
+    );
+
+    app.apply(&event(EventKind::TurnEnded(TurnEnded {
+        status: TurnStatus::Completed,
+        usage: Usage::default(),
+        cost_usd: 0.0,
+        pause: None,
+    })));
+    // 回合结束后仍要留着：TUI 的暂停状态行在 `turn_ended` 之后才读它。
+    assert!(
+        app.budget_hint.is_some(),
+        "a finished turn still needs its hint for the paused status line"
+    );
+
+    // 下一轮开始：上一轮的数字与这一轮无关。
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "second".to_string(),
+    })));
+    assert!(
+        app.budget_hint.is_none(),
+        "the previous turn's hint leaked into the new one: {:?}",
+        app.budget_hint
+    );
+}

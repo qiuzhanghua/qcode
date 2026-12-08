@@ -3,7 +3,12 @@
 use std::process::Command;
 
 fn run(data: &std::path::Path, extra: &[&str]) -> String {
+    // 钉死配置：标题生成会再花一次模型调用（默认开启），在这条用例里只会多出
+    // 噪声；`QCODE_CONFIG` 不钉时读的是开发者自己的配置。
+    let config = data.join("config.toml");
+    std::fs::write(&config, "[session_title]\nenabled = false\n").expect("write config");
     let output = Command::new(env!("CARGO_BIN_EXE_qc"))
+        .env("QCODE_CONFIG", &config)
         .args(["run", "hi", "--provider", "mock", "--json"])
         .args(extra)
         .args(["--data-dir", data.to_str().expect("utf-8 path")])

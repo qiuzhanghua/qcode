@@ -1,5 +1,120 @@
 # Changelog
 
+## 0.23.1 — 2026-12-08
+
+四处「明明配置对了，行为却不对」的修复：中文会话的上下文压缩从不触发、provider
+拒了上下文就整轮失败、界面挂着一个几天前的旧预算提示、以及从预设添加的 provider
+被悄悄冻成「不支持图片」。**没有破坏性变更**：`CONFIG_VERSION` 仍是 2，事件 schema
+仍是 13，`compaction` 事件只多了一个新的 `trigger` 取值（旧值照旧写、照旧读）。
+
+### 为什么是 patch 而不是 minor
+
+全是 `fix`：没有新能力、没有新配置项、没有改工具契约。新读的字段本来就是加性的
+（`trigger` 的取值是字符串，读者从没穷举过它）。
+
+### 中文会话的压缩从不触发（ADR-0060 估算口径）
+
+`estimate_tokens` 一律按「字符数 / 4」算。拉丁文本差不多是这个比例，汉字不是：一个
+汉字约一个 token。40 万字的会话估出来 10 万，在 128k 窗口下永远够不到 78% 的阈值，
+于是压缩一次都不跑，一直发到 provider 直接回 `context_overflow`。
+
+现场（2026-12-08 07:14，会话 `01M8AKRC189KZPQ8EAQA8ZTX8Y`）：
+
+```
+23:14:13  error compaction_empty  "summarizer returned no text"
+23:14:16  WARN  turn failed error=上下文窗口已经超出
+```
+
+现在按字符类分别算：CJK 一字符一 token，其余四字符一 token（宽字符区间取东亚宽度
+表那一组：汉字 / 假名 / 谚文 / 全角标点及其扩展区）。
+
+### `context_overflow` 不再终结整轮
+
+`ProviderError::ContextOverflow` 在 provider 层分得好好的，引擎却从没读过——直接让
+整轮失败，连同用户的下一条消息一起没了。估算靠不住的时候，provider 的这一声拒绝是
+唯一可信的信号，它不该等于「这一轮失败了」，而该等于「该压缩了」。
+
+现在捕获它、强制压缩一次（跳过阈值判断、`trigger = "context_overflow"`）再重发；被
+拒的请求不产生 token，所以那一圈不计入 `max_turns`。只给一次机会：压缩完还被拒说明
+这会话确实放不下了，如实报错。
+
+摘要本身拿不到时也分两种：主动（阈值）压缩失败就本轮放弃压缩，免得每圈白花一次
+调用；被拒之后的强制压缩没有退路，退化成确定性省略
+（`compact::ELIDED_SUMMARY`）——丢的是旧上下文，不是这一轮。
+
+### 摘要预算 1024 → 4096
+
+推理型模型先花预算推理，正文没写就以 `MaxTokens` 收尾，`blocks_text` 取到空串，看
+起来像压缩器坏了。过去 12 天这条路径命中 78 次（成功压缩 236 次），约四分之一概率。
+
+同一个毛病 12-07 刚在会话标题那边修过（`c4519d9`：64 → 256 并接受 `MaxTokens` 截
+断），但那次只改了 `title.rs`，压缩这条没跟上。
+
+### 预算提示不再跨轮残留
+
+界面上一直挂着「预算接近上限 已用 48/64 轮」，而 `[agent] max_turns` 早已改成 1024、
+当天那一轮一次工具都没调过。
+
+`budget_hint` 被存成了会话级常驻字段，写进去之后再没任何地方清它：`turn_started` 只
+建 Turn，`turn_ended` 只关 Turn，GUI 的渲染条件也只判断「没有 paused_turn」和「没被
+叉掉」。于是回放一个几天前跨过 75% 的会话，最后一条 `budget_hint` 就永久挂在状态上，
+指向一个当天根本没生效过的上限。
+
+实测（回放会话 `01M85VREFFEYZ9S5V2SEV24MVN.jsonl`，3396 条事件）：修复前
+`Some(BudgetHint { turns: 48, max_turns: 64, … })`，修复后 `None`。
+
+改动：`TurnStarted` 分支清 `budget_hint`（清除点选在这里而不是 `turn_ended`，因为
+TUI 的暂停状态行要在回合结束后仍读它显示「已用 N/M 轮」），GUI 渲染加
+`status.running` 条件。
+
+### 从预设添加的 provider 丢掉图片能力
+
+`add_provider_preset` 建行时只给了 `stream_usage` 这一列，而保存路径把**缺失的
+`images` 格读成 `false`**（`unwrap_or(false)`），于是「从预设加一个 DeepSeek」这一次
+保存就往 `config.toml` 里冻进 `images = false`，覆盖掉 catalog 的 `true`。之后每张图
+都被引擎换成「[image omitted: this model accepts text only]」，而配置文件里那一行看
+起来像是用户自己关的。
+
+DeepSeek 确实收图（2026-12-08 实测：一张 1×1 PNG 走 `/v1/chat/completions` 得到
+`HTTP 200`，218 prompt tokens）。
+
+- 新增 `images_from_row(name, Option<bool>)`：行里没有这一列 = 继承 catalog，不是关
+- 预设行补上 `images` 列，开关显示的就是 catalog 的答案
+- 输入框贴图/选图时，若当前路由收不了图，当场提示一句（`gui.session.image_not_seen`），
+  而不是等模型开始念占位串才发现；切路由时按新路由重算（`Backend::images`）
+- 修法针对的是**以后**的保存；已经被冻成 `images = false` 的配置要手工删掉那一行
+
+### 依赖与安全
+
+- **`serde_json` 1.0.154 → 1.0.157**：RUSTSEC-2026-0649，从 `Map<String, Value>`
+  反序列化 `RawValue` 会跳过 JSON 校验，能让 `role:"user"` 反序列化出来变成
+  `role:"admin"`。
+- `deny.toml` 里 8 条豁免已失效（`paste` / `instant` / `rustls-pemfile` /
+  `rustybuzz` / `ttf-parser` / `zvariant` / `zbus_names` / `zvariant_derive`）：crate
+  还在依赖树里，但公告的修复区间已覆盖锁定版本，逐条都报 `no crate matched advisory
+  criteria`。清掉，保留 chrono 那一条（全版本失去维护、无可升级版本）。
+
+### 测试本身的修复
+
+- **11 条 `qc` CLI 用例被标题调用打乱**：`c4519d9` 把 `[session_title] enabled` 的
+  默认值改成 `true`，标题生成因此多花一次模型调用，而 mock provider 的脚本是按调用
+  顺序发的。这些用例还没钉 `QCODE_CONFIG`，读的是开发者自己的配置——于是「本机绿、
+  全量门禁红」。现在各自钉死临时配置。
+- **locale 竞态**：`providers::loopback` 的两条用例在进程里 `pin_for_tests()` 钉中文，
+  而同一进程的 `config::tests` 断言英文文案，谁先跑谁赢，随机变红。改成按当前语言取
+  `tr()` 文案，不再钉。
+
+### 验证
+
+`fmt --all --check`、`clippy --workspace --all-targets -D warnings`、workspace 全量
+测试、双语 golden（92 项）、`cargo deny check`（四项全过）、Windows 交叉 type-check
+全绿。
+
+其中两条测试先红后绿：把 `ContextOverflow` 捕获分支摘掉，压缩测试以
+`run turn: Provider(ContextOverflow)` 失败（正是现场那条报错）；只回退
+`apply.rs`，预算提示测试报
+`the previous turn's hint leaked into the new one: Some(BudgetHint { turns: 48, … })`。
+
 ## 0.23.0 — 2026-12-04
 
 模板化版：Provider / MCP / Skill 三类对象统一由模板管理，模板可导入可导出，外部模板

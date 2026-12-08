@@ -12,6 +12,15 @@ use std::process::{Command, Stdio};
 /// Run the approval demo headlessly and return stdout.
 fn run_headless(extra: &[&str]) -> String {
     let dir = tempfile::tempdir().expect("temp dir");
+    // 钉死配置：`[session_title]` 默认开启，标题生成会**再花一次模型调用**，而
+    // mock provider 的脚本是按调用顺序发的 —— 标题那一口会把夹具吃掉一条，这些
+    // 断言就全错位了。不钉 `QCODE_CONFIG` 更糟：读的是开发者自己的
+    // `~/.config/qcode/config.toml`，本机绿、别人机器上红。
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[session_title]\nenabled = false\n",
+    )
+    .expect("write config");
     let mut args = vec![
         "run",
         "demo",
@@ -27,6 +36,7 @@ fn run_headless(extra: &[&str]) -> String {
         // 断言比对的是 mock provider 的夹具文本，而夹具跟着 UI 语言走
         // （I18N.md 不变量 5：测试进程钉 `zh-CN`）。
         .env("QCODE_LANG", "zh-CN")
+        .env("QCODE_CONFIG", dir.path().join("config.toml"))
         .args(&args)
         .stdin(Stdio::null())
         .output()

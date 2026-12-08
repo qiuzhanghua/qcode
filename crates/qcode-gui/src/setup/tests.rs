@@ -1,9 +1,9 @@
 use super::save::{CloseOutcome, decide_close, split_target};
 use super::save::{GrantCells, McpRowCells};
 use super::{
-    AutoSaveKind, credential_presets, extra_body_from_lines, images_override, is_lines_cell,
-    lines_from, overridden_default_model, parse_sandbox_mode, search_missing_message,
-    search_usable, stale_model_default, sync_default_model,
+    AutoSaveKind, credential_presets, extra_body_from_lines, images_from_row, images_override,
+    is_lines_cell, lines_from, overridden_default_model, parse_sandbox_mode,
+    search_missing_message, search_usable, stale_model_default, sync_default_model,
 };
 use crate::forms::{self, FieldKind};
 use gpui_kit::component::text::markdown_ast;
@@ -353,6 +353,25 @@ fn the_images_switch_only_becomes_an_override_when_it_disagrees() {
     assert_eq!(images_override("my-gateway", false), None);
     // … while turning it on is what the user came to say.
     assert_eq!(images_override("my-gateway", true), Some(true));
+}
+
+/// 行里**根本没有**这一列时，不能读成「关」。
+///
+/// `add_provider_preset` 建行时只给了 `stream_usage`，所以从预设里添加的
+/// provider 没有 `images` 这一格。老代码把它读成 `false`（`unwrap_or(false)`），
+/// 于是「从预设加一个 DeepSeek」这一次保存就往 `config.toml` 里冻进
+/// `images = false` —— 覆盖掉 catalog 里的 `true`。之后每张图都被引擎换成
+/// 「[image omitted: this model accepts text only]」，而配置文件里那一行看起来
+/// 像是用户自己关的（2026-12-08 现场）。
+#[test]
+fn a_missing_images_cell_inherits_the_catalog() {
+    // 预设添加的 deepseek 行：没有这一格 → 不写覆盖，继续用 catalog 的 true。
+    assert_eq!(images_from_row("deepseek", None), None);
+    // 真的被关掉了才写。
+    assert_eq!(images_from_row("deepseek", Some(false)), Some(false));
+    // catalog 里没有的路由：缺失一格同样不该写（它本来就继承「不支持」）。
+    assert_eq!(images_from_row("my-gateway", None), None);
+    assert_eq!(images_from_row("my-gateway", Some(true)), Some(true));
 }
 
 /// 设置页写表格时会重写整份配置，`[default-model]` 也在里面；但它另有写者

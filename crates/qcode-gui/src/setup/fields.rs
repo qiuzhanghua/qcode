@@ -387,6 +387,23 @@ pub(crate) fn images_override(name: &str, shown: bool) -> Option<bool> {
     (shown != inherited).then_some(shown)
 }
 
+/// What to write for a row's `images`, when the row may not even carry the
+/// column.
+///
+/// `None` means "the switch was never rendered on this row", which must be read
+/// as "inherit the catalog", **not** as "off". The preset path
+/// (`add_provider_preset`) builds its row with only `stream_usage`, so reading
+/// a missing cell as `false` used to freeze `images = false` into `config.toml`
+/// for every provider added from a preset — including DeepSeek, whose catalog
+/// entry says `true`. The route then lost vision for good, with nothing in the
+/// config looking wrong (`images = false` reads like a deliberate choice), and
+/// the engine quietly replaced every picture with
+/// "[image omitted: this model accepts text only]" (2026-12-08).
+pub(crate) fn images_from_row(name: &str, shown: Option<bool>) -> Option<bool> {
+    let inherited = qcode_kernel::config::catalog_entry(name.trim()).is_some_and(|e| e.images);
+    images_override(name, shown.unwrap_or(inherited))
+}
+
 pub(crate) fn optional(
     row: &RowState,
     key: &'static str,
