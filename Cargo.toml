@@ -27,16 +27,22 @@ members = [
   "crates/qcode-terminal",
   # Shell detection + cwd probing shared by the terminal and `run_shell`; ADR-0064.
   "crates/qcode-shell",
-  # Fork of xim-ctext 0.3.0; see [patch.crates-io] below and ADR-0051.
+  # Patched xim-ctext (upstream 0.5.1, re-badged 0.3.0); see [patch.crates-io]
+  # below and ADR-0051.
   "vendor/xim-ctext",
 ]
 
 [patch.crates-io]
 # The GPUI X11 backend decodes XIM preedit/commit text with
-# `xim_ctext::compound_text_to_utf8(..).expect("Encoding Error")`. Upstream
-# only understands UTF-8 and ISO-2022-JP, so a Chinese XIM preedit (GB 2312)
-# panicked the GUI on the main thread. The fork decodes the charsets XIM
-# servers actually send and never fails. See ADR-0051.
+# `xim_ctext::compound_text_to_utf8(..).expect("Encoding Error")` — on the event
+# loop, so one `Err` is one dead window. Upstream 0.5.1 fixed the 0.3.0 crash
+# (it now decodes GB 2312, JIS X 0208/0212, KS C 5601 and the ISO 8859 sets),
+# but it documents two `Err` cases as contract and those still panic zed-xim.
+# The copy under vendor/ is 0.5.1 with exactly those two sites made lossy.
+#
+# It says `version = "0.3.0"` because zed-xim requires `^0.3.0` and cargo
+# silently ignores a patch outside the requirement — the build would succeed and
+# the Chinese-IME crash would come back. See ADR-0051's 2026-12-08 note.
 xim-ctext = { path = "vendor/xim-ctext" }
 # gpui-pre-windows 不再 vendored：0.3.16 起渲染管线抽到 gpui-pre-d3d11（build.rs
 # 已用 CARGO_CFG_TARGET_OS 修正 HLSL 交叉编译门控），且 WindowsWindow::drop 改为

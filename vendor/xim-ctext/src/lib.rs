@@ -1,26 +1,24 @@
-//! COMPOUND_TEXT decoder used by the XIM client.
+//! A parser for the compound text encoding used by the X Input Method protocol.
 //!
-//! qcode fork of `xim-ctext` 0.3.0 (MIT, <https://github.com/Riey/xim-rs>).
-//! Upstream only understood UTF-8 (behind the `ESC % G` escape) and
-//! ISO-2022-JP; every other charset designator returned
-//! [`DecodeError::UnsupportedEncoding`], which is fatal for callers such as
-//! `zed-xim`, that decode preedit text with
-//! `.expect("Encoding Error")`.
+//! This is intended to be used as a building block for higher level libraries. See the [`xim`] crate for an example.
 //!
-//! XIM servers do send the other designators: with `LANG=zh_CN.UTF-8`, Xlib
-//! turns a UTF-8 string into COMPOUND_TEXT as `ESC $ ( A` + 7-bit GB 2312
-//! (`你好` → `1B 24 28 41 44 63 3A 43`), keeps ASCII runs inside `ESC ( B`,
-//! wraps emoji in `ESC % G` … `ESC % @` and emits characters that the locale
-//! cannot map as raw ISO-8859-1 bytes (`caf\xe9`).
+//! [xim]: https://crates.io/crates/xim
 //!
-//! This decoder follows those designators, decodes every run with the matching
-//! `encoding_rs` codec and falls back to a lossy single byte decode for
-//! anything it does not know. Decoding is **total**: `compound_text_to_utf8`
-//! keeps its `Result` signature for API compatibility but always returns `Ok`,
-//! so a preedit the decoder cannot fully understand shows up with replacement
-//! characters instead of aborting the process.
+//! # qcode patch (ADR-0051)
+//!
+//! Two `return Err` sites are lossy here, because the only caller — `zed-xim`
+//! 0.4.0 — writes `xim_ctext::compound_text_to_utf8(..).expect("Encoding Error")`
+//! and that `.expect()` runs on the event loop, so one `Err` is one dead window:
+//!
+//! 1. a UTF-8 segment (`ESC % G` … ) whose bytes are not valid UTF-8
+//! 2. an unknown multibyte set designated to GL (`ESC $ ( X`)
+//!
+//! Everything else is upstream 0.5.1 verbatim. The exhaustive test
+//! `qcode_never_fails` is the contract: no input may return `Err`.
 
 #![no_std]
+#![allow(clippy::uninlined_format_args)]
+#![forbid(unsafe_code, future_incompatible)]
 
 extern crate alloc;
 
@@ -30,13 +28,24 @@ extern crate std;
 use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt;
-use encoding_rs::{
-    Encoding, EUC_JP, EUC_KR, GBK, ISO_8859_2, ISO_8859_3, ISO_8859_4, ISO_8859_5, ISO_8859_6,
-    WINDOWS_1252,
-};
+
+#[cfg(feature = "std")]
+use std::io::{self, Write};
 
 const UTF8_START: &[u8] = &[0x1B, 0x25, 0x47];
 const UTF8_END: &[u8] = &[0x1B, 0x25, 0x40];
+
+fn decode_jis_roman(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len());
+    for byte in bytes {
+        output.push(match *byte {
+            b'\\' => '¥',
+            b'~' => '‾',
+            other => char::from(other),
+        });
+    }
+    output
+}
 
 /// Wrapper for reduce allocation
 #[derive(Clone, Copy)]
@@ -62,14 +71,16 @@ impl<'s> CText<'s> {
         Self { utf8 }
     }
 
-    // Upstream API kept as is (CLI gate runs clippy with `-D warnings`).
-    #[allow(clippy::len_without_is_empty)]
     pub const fn len(self) -> usize {
         self.utf8.len() + UTF8_START.len() + UTF8_END.len()
     }
 
+    pub const fn is_empty(self) -> bool {
+        self.utf8.is_empty()
+    }
+
     #[cfg(feature = "std")]
-    pub fn write(self, mut out: impl std::io::Write) -> std::io::Result<usize> {
+    pub fn write(self, mut out: impl Write) -> io::Result<usize> {
         let mut writed = 0;
         writed += out.write(UTF8_START)?;
         writed += out.write(self.utf8.as_bytes())?;
@@ -87,11 +98,6 @@ pub fn utf8_to_compound_text(text: &str) -> Vec<u8> {
     ret
 }
 
-/// Kept for API compatibility with upstream.
-///
-/// The fork never constructs these values: decoding is best effort and
-/// reports unreadable bytes with U+FFFD instead of failing, because the one
-/// caller (`zed-xim`) treats an error as a `panic!`.
 #[derive(Debug, Clone)]
 pub enum DecodeError {
     InvalidEncoding,
@@ -115,214 +121,362 @@ impl fmt::Display for DecodeError {
     }
 }
 
-/// Decode COMPOUND_TEXT into UTF-8.
-///
-/// Always succeeds; see the module documentation.
-pub fn compound_text_to_utf8(bytes: &[u8]) -> Result<String, DecodeError> {
-    Ok(decode_lossy(bytes))
+macro_rules! decode {
+    ($decoder:expr, $out:expr, $bytes:expr, $last:expr) => {
+        let mut _current_bytes: &[u8] = $bytes;
+        loop {
+            let (ret, nread, _) = $decoder.decode_to_string(_current_bytes, $out, $last);
+
+            match ret {
+                encoding_rs::CoderResult::InputEmpty => break,
+                encoding_rs::CoderResult::OutputFull => {
+                    $out.reserve(
+                        $decoder
+                            .max_utf8_buffer_length($bytes.len())
+                            .unwrap_or_default(),
+                    );
+                    _current_bytes = &_current_bytes[nread..];
+                }
+            }
+        }
+    };
 }
 
-/// Charset selected by an ISO-2022 style designator, i.e. what the run of bytes
-/// after the designator means.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Charset {
-    /// Default, `ESC % G` and the 94-character set `ESC ( B`: UTF-8, which
-    /// also covers plain ASCII.
-    Utf8,
-    /// `ESC $ ( A` / `ESC $ ) A`: GB 2312-80, decoded as its GBK superset.
-    Gb2312,
-    /// `ESC $ ( B`: JIS X 0208, decoded through its EUC-JP form.
+#[derive(Clone, Copy)]
+enum GlDesignation {
+    Ascii,
+    Roman,
     JisX0208,
-    /// `ESC $ ( C`: KS C 5601, decoded through its EUC-KR form.
+    Gb2312,
     KsC5601,
-    /// 96-character set (`ESC - X` / `ESC . X`): single byte charset.
-    SingleByte(&'static Encoding),
-    /// A designator whose charset is not implemented (ISO 10646, JIS X 0212,
-    /// …). The run is kept as lossy UTF-8 so the surrounding text survives.
-    Unknown,
 }
 
-fn decode_lossy(bytes: &[u8]) -> String {
-    let mut out = String::with_capacity(bytes.len());
-    let mut run: Vec<u8> = Vec::new();
-    let mut charset = Charset::Utf8;
-    let mut rest = bytes;
+#[derive(Clone, Copy)]
+enum GrDesignation {
+    Latin1,
+    Encoded(&'static encoding_rs::Encoding),
+}
 
-    while let Some(&byte) = rest.first() {
-        if byte != 0x1B {
-            run.push(byte);
-            rest = &rest[1..];
+#[derive(Clone, Copy)]
+struct DesignationPair {
+    gl: GlDesignation,
+    gr: GrDesignation,
+}
+
+impl DesignationPair {
+    const fn initial() -> Self {
+        Self {
+            gl: GlDesignation::Ascii,
+            gr: GrDesignation::Latin1,
+        }
+    }
+}
+
+fn decode_gl_run(bytes: &[u8], designation: GlDesignation, output: &mut String) {
+    match designation {
+        GlDesignation::Ascii => {
+            for &byte in bytes {
+                output.push(char::from(byte));
+            }
+        }
+        GlDesignation::Roman => output.push_str(&decode_jis_roman(bytes)),
+        GlDesignation::JisX0208 => {
+            let mut decoder = encoding_rs::ISO_2022_JP.new_decoder_without_bom_handling();
+            decode!(decoder, output, &[0x1B, 0x24, 0x42], false);
+            decode!(decoder, output, bytes, true);
+        }
+        GlDesignation::Gb2312 => {
+            let high_bytes: Vec<u8> = bytes.iter().map(|&byte| byte + 0x80).collect();
+            let (decoded, _) = encoding_rs::GBK.decode_without_bom_handling(&high_bytes);
+            output.push_str(&decoded);
+        }
+        GlDesignation::KsC5601 => {
+            let high_bytes: Vec<u8> = bytes.iter().map(|&byte| byte + 0x80).collect();
+            let (decoded, _) = encoding_rs::EUC_KR.decode_with_bom_removal(&high_bytes);
+            output.push_str(&decoded);
+        }
+    }
+}
+
+fn decode_gr_run(bytes: &[u8], designation: GrDesignation, output: &mut String) {
+    match designation {
+        GrDesignation::Latin1 => output.push_str(&encoding_rs::mem::decode_latin1(bytes)),
+        GrDesignation::Encoded(encoding) => {
+            let decoded = encoding.decode_without_bom_handling(bytes).0;
+            output.push_str(&decoded);
+        }
+    }
+}
+
+fn decode_designated_tail(bytes: &[u8], designations: DesignationPair, output: &mut String) {
+    let mut start = 0;
+    while start < bytes.len() {
+        let byte = bytes[start];
+        if byte <= 0x20 || byte == 0x7f {
+            output.push(char::from(byte));
+            start += 1;
             continue;
         }
 
-        push_run(charset, &run, &mut out);
-        run.clear();
-
-        let (next, consumed) = parse_escape(&rest[1..]);
-        if let Some(next) = next {
-            charset = next;
-        }
-        rest = &rest[1 + consumed.min(rest.len() - 1)..];
-    }
-
-    push_run(charset, &run, &mut out);
-    out
-}
-
-/// Parse the escape sequence that follows `ESC`.
-///
-/// Returns the charset the designator selects (if it changed one) and how many
-/// bytes the sequence occupies.
-fn parse_escape(rest: &[u8]) -> (Option<Charset>, usize) {
-    let first = match rest.first() {
-        Some(&byte) => byte,
-        None => return (None, 0),
-    };
-
-    match first {
-        // `ESC % G` starts UTF-8, `ESC % @` ends it. Both mean "UTF-8 from
-        // here on"; servers may omit the closing sequence entirely.
-        b'%' => match rest.get(1) {
-            Some(b'G') | Some(b'@') => (Some(Charset::Utf8), 2),
-            // `ESC % / F`: another coding system (ISO 10646, …).
-            Some(b'/') => (Some(Charset::Unknown), 3),
-            _ => (None, 1),
-        },
-        // `ESC $`: multi byte charsets, either `ESC $ ( F` or `ESC $ F`.
-        b'$' => {
-            let (final_index, consumed) = match rest.get(1) {
-                Some(b'(') | Some(b')') | Some(b'*') | Some(b'+') => (2, 3),
-                _ => (1, 2),
-            };
-            let charset = match rest.get(final_index) {
-                Some(b'A') => Charset::Gb2312,
-                Some(b'B') => Charset::JisX0208,
-                Some(b'C') => Charset::KsC5601,
-                _ => Charset::Unknown,
-            };
-            (Some(charset), consumed)
-        }
-        // `ESC - X` (G1) and `ESC . X` (G2): 96-character sets.
-        b'-' | b'.' => {
-            let charset = match rest.get(1) {
-                Some(designator) if (b'A'..=b'F').contains(designator) => {
-                    Charset::SingleByte(single_byte_charset(*designator))
-                }
-                _ => Charset::Unknown,
-            };
-            (Some(charset), 2)
-        }
-        // `ESC ( X` … `ESC + X`: 94-character sets for G0…G3. Only ASCII and
-        // JIS X 0201 Roman can be shown; the rest is not implemented.
-        b'(' | b')' | b'*' | b'+' => {
-            let charset = match rest.get(1) {
-                Some(b'B') | Some(b'J') => Charset::Utf8,
-                _ => Charset::Unknown,
-            };
-            (Some(charset), 2)
-        }
-        // Control sequences carry no text.
-        b'[' => (None, csi_len(rest)),
-        b']' => (None, osc_len(rest)),
-        // Remaining escapes (shifts, `ESC # 8`, `ESC \`, …) are ignored; the
-        // run that follows keeps the current charset.
-        _ => (None, 1),
-    }
-}
-
-fn single_byte_charset(designator: u8) -> &'static Encoding {
-    match designator {
-        // ISO-8859-1: windows-1252 decodes every byte of the range and is the
-        // superset browsers and terminals use for it.
-        b'A' => WINDOWS_1252,
-        b'B' => ISO_8859_2,
-        b'C' => ISO_8859_3,
-        b'D' => ISO_8859_4,
-        b'E' => ISO_8859_5,
-        // `b'F'`, the only remaining case of the `A..=F` match above.
-        _ => ISO_8859_6,
-    }
-}
-
-/// Length of a CSI sequence (`ESC [` … final byte in `0x40..=0x7e`).
-fn csi_len(rest: &[u8]) -> usize {
-    let mut index = 1;
-    while index < rest.len() {
-        if (0x40..=0x7e).contains(&rest[index]) {
-            return index + 1;
-        }
-        index += 1;
-    }
-    rest.len()
-}
-
-/// Length of an OSC sequence (`ESC ]` … `BEL` or `ESC \`).
-fn osc_len(rest: &[u8]) -> usize {
-    let mut index = 1;
-    while index < rest.len() {
-        match rest[index] {
-            0x07 => return index + 1,
-            0x1B if rest.get(index + 1) == Some(&b'\\') => return index + 2,
-            _ => index += 1,
-        }
-    }
-    rest.len()
-}
-
-fn push_run(charset: Charset, bytes: &[u8], out: &mut String) {
-    if bytes.is_empty() {
-        return;
-    }
-
-    match charset {
-        Charset::Utf8 | Charset::Unknown => push_utf8_or_latin1(bytes, out),
-        Charset::Gb2312 => push_multibyte(GBK, bytes, out),
-        Charset::JisX0208 => push_multibyte(EUC_JP, bytes, out),
-        Charset::KsC5601 => push_multibyte(EUC_KR, bytes, out),
-        Charset::SingleByte(encoding) => {
-            let (decoded, _) = encoding.decode_without_bom_handling(bytes);
-            out.push_str(&decoded);
-        }
-    }
-}
-
-fn push_utf8_or_latin1(bytes: &[u8], out: &mut String) {
-    match core::str::from_utf8(bytes) {
-        Ok(text) => out.push_str(text),
-        // Xlib emits unescaped ISO-8859-1 bytes for text the X locale cannot
-        // map (`café` in a UTF-8 locale arrives as `caf\xe9`).
-        Err(_) => {
-            let (decoded, _) = WINDOWS_1252.decode_without_bom_handling(bytes);
-            out.push_str(&decoded);
-        }
-    }
-}
-
-fn push_multibyte(encoding: &'static Encoding, bytes: &[u8], out: &mut String) {
-    // COMPOUND_TEXT 94x94 sets are 7-bit: ESC $ ( A carries GB 2312 as
-    // 0x21..0x7e pairs and 0xA1..0xFE is the 8-bit form. Shift the GL bytes
-    // into the 8-bit form encoding_rs decodes and keep bytes that already are
-    // 8-bit. Control characters and space stay untouched.
-    let widened: Vec<u8> = bytes
-        .iter()
-        .map(|&byte| {
-            if (0x21..0x7f).contains(&byte) {
-                byte | 0x80
-            } else {
-                byte
+        let is_gl = byte <= 0x7e;
+        let mut end = start + 1;
+        while end < bytes.len() {
+            let next = bytes[end];
+            if next <= 0x20 || next == 0x7f || (next <= 0x7e) != is_gl {
+                break;
             }
-        })
-        .collect();
-    let (decoded, _) = encoding.decode_without_bom_handling(&widened);
-    out.push_str(&decoded);
+            end += 1;
+        }
+
+        if is_gl {
+            decode_gl_run(&bytes[start..end], designations.gl, output);
+        } else {
+            decode_gr_run(&bytes[start..end], designations.gr, output);
+        }
+        start = end;
+    }
+}
+
+pub fn compound_text_to_utf8(bytes: &[u8]) -> Result<String, DecodeError> {
+    let split = bytes.split(|&b| b == 0x1b);
+
+    let mut result = String::new();
+    let mut designations = DesignationPair::initial();
+    let mut before_utf8 = None;
+
+    for (chunk_index, chunk) in split.enumerate() {
+        if chunk_index == 0 {
+            result.push_str(&encoding_rs::mem::decode_latin1(chunk));
+            continue;
+        }
+
+        let mut iter = chunk.iter();
+        match (iter.next(), iter.next()) {
+            // UTF-8
+            (Some(0x25), Some(0x47)) => {
+                before_utf8 = Some(designations);
+                let left = iter.as_slice().to_vec();
+                match String::from_utf8(left) {
+                    Ok(out) => result.push_str(&out),
+                    // qcode patch: lossy, never Err. Upstream returns
+                    // `DecodeError::Utf8Error` here, and zed-xim's `.expect()`
+                    // then takes the GUI down; a garbled preedit is survivable,
+                    // a panic is not.
+                    Err(e) => result.push_str(&String::from_utf8_lossy(e.as_bytes())),
+                };
+            }
+            // UTF-8 End
+            (Some(0x25), Some(0x40)) => {
+                if let Some(saved) = before_utf8.take() {
+                    designations = saved;
+                    decode_designated_tail(iter.as_slice(), saved, &mut result);
+                }
+            }
+            // ISO-2022 return to ASCII (ESC ( B) or JIS X 0201 Roman (ESC ( J).
+            // Mixed CJK+ASCII commits (e.g. Sogou date phrases) insert these between
+            // charset segments; without handling them, "(B" / "(J" leaks into UTF-8.
+            (Some(0x28), Some(0x42)) if chunk_index > 0 => {
+                designations.gl = GlDesignation::Ascii;
+                let left = iter.as_slice();
+                let out = encoding_rs::mem::decode_latin1(left);
+                result.push_str(&out);
+            }
+            (Some(0x28), Some(0x4a)) if chunk_index > 0 => {
+                designations.gl = GlDesignation::Roman;
+                result.push_str(&decode_jis_roman(iter.as_slice()));
+            }
+            // 94N
+            (Some(0x24), Some(0x28)) => match iter.next() {
+                // JP
+                Some(0x42) => {
+                    designations.gl = GlDesignation::JisX0208;
+                    let left = iter.as_slice();
+                    let mut decoder = encoding_rs::ISO_2022_JP.new_decoder_without_bom_handling();
+                    let mut out = String::new();
+                    decode!(decoder, &mut out, &[0x1B, 0x24, 0x42], false);
+                    decode!(decoder, &mut out, &left, true);
+
+                    result.push_str(&out);
+                }
+
+                // CN (GB2312)
+                Some(0x41) => {
+                    designations.gl = GlDesignation::Gb2312;
+                    let left: Vec<u8> = iter.map(|&b| b + 0x80).collect();
+                    let (out, _) = encoding_rs::GBK.decode_without_bom_handling(&left);
+                    result.push_str(&out);
+                }
+
+                // KR (KS C 5601)
+                Some(0x43) => {
+                    designations.gl = GlDesignation::KsC5601;
+                    let left: Vec<u8> = iter.map(|&b| b + 0x80).collect();
+                    let (out, _) = encoding_rs::EUC_KR.decode_with_bom_removal(&left);
+                    result.push_str(&out);
+                }
+                // qcode patch: lossy, never Err. Upstream returns
+                // `DecodeError::InvalidEncoding`, which is again a panic in
+                // zed-xim. `ESC $ ( <unknown>` keeps its bytes as ISO-8859-1 —
+                // the same treatment the catch-all arm gives an unknown
+                // two-byte sequence.
+                _ => {
+                    let out = encoding_rs::mem::decode_latin1(iter.as_slice());
+                    result.push_str(&out);
+                }
+            },
+            // ISO-8859-1
+            (Some(0x2d), Some(0x41)) => {
+                designations.gr = GrDesignation::Latin1;
+                let left = iter.as_slice();
+                let out = encoding_rs::mem::decode_latin1(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-2
+            (Some(0x2d), Some(0x42)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_2);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_2.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-3
+            (Some(0x2d), Some(0x43)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_3);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_3.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-4
+            (Some(0x2d), Some(0x44)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_4);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_4.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-7
+            (Some(0x2d), Some(0x46)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_7);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_7.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-6
+            (Some(0x2d), Some(0x47)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_6);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_6.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-8
+            (Some(0x2d), Some(0x48)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_8);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_8.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-5
+            (Some(0x2d), Some(0x4c)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_5);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_5.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-9
+            (Some(0x2d), Some(0x4d)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::WINDOWS_1254);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::WINDOWS_1254.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-10
+            (Some(0x2d), Some(0x56)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_10);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_10.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-13
+            (Some(0x2d), Some(0x59)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_13);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_13.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-14
+            (Some(0x2d), Some(0x5f)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_14);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_14.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-15
+            (Some(0x2d), Some(0x62)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_15);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_15.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // ISO-8859-16
+            (Some(0x2d), Some(0x66)) => {
+                designations.gr = GrDesignation::Encoded(encoding_rs::ISO_8859_16);
+                let left = iter.as_slice();
+                let (out, _) = encoding_rs::ISO_8859_16.decode_without_bom_handling(left);
+                result.push_str(&out);
+            }
+            // defaults to ISO-8859-1
+            _ => {
+                let out = encoding_rs::mem::decode_latin1(chunk);
+                result.push_str(&out);
+            }
+        };
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    #[test]
+    fn preserves_initial_latin1_and_only_decodes_escaped_utf8() -> Result<(), crate::DecodeError> {
+        for (input, expected) in [
+            (&[0xe9][..], "é"),
+            (&[0xc3, 0xa9][..], "Ã©"),
+            (b"prefix\xe9".as_slice(), "prefixé"),
+            (b"prefix\xc3\xa9".as_slice(), "prefixÃ©"),
+            (b"%Gtext".as_slice(), "%Gtext"),
+            (b"%@tail".as_slice(), "%@tail"),
+            (b"$(B literal".as_slice(), "$(B literal"),
+            (b"-Atext".as_slice(), "-Atext"),
+        ] {
+            assert_eq!(crate::compound_text_to_utf8(input)?, expected);
+        }
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b%G\xe6\x97\xa5\xe6\x9c\xac\x1b%@")?,
+            "日本"
+        );
+        Ok(())
+    }
 
-    fn decode(bytes: &[u8]) -> String {
-        compound_text_to_utf8(bytes).expect("decoding is total")
+    #[test]
+    fn jis_roman_maps_yen_and_overline() -> Result<(), crate::DecodeError> {
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b$(B\x46\x7c\x1b(J\\~")?,
+            "日¥‾"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn preserves_unescaped_ascii_charset_prefixes() -> Result<(), crate::DecodeError> {
+        for input in ["(B)", "(J)", "(B", "(J"] {
+            assert_eq!(crate::compound_text_to_utf8(input.as_bytes())?, input);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn decodes_escaped_ascii_charset_designators() -> Result<(), crate::DecodeError> {
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b(B07")?, "07");
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b(JABC")?, "ABC");
+        Ok(())
     }
 
     #[test]
@@ -331,105 +485,242 @@ mod tests {
         const COMP: &[u8] = &[
             27, 37, 71, 234, 176, 128, 235, 130, 152, 235, 139, 164, 27, 37, 64,
         ];
-        assert_eq!(utf8_to_compound_text(UTF8), COMP);
-        assert_eq!(decode(COMP), UTF8);
+        assert_eq!(crate::utf8_to_compound_text(UTF8), COMP);
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
     }
 
     #[test]
-    fn iso_2011_jp() {
+    fn iso_2022_jp() {
         const UTF8: &str = "東京";
         const COMP: &[u8] = &[27, 36, 40, 66, 69, 108, 53, 126];
-        assert_eq!(decode(COMP), UTF8);
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
     }
 
-    /// `Xutf8TextListToTextProperty("你好", XCompoundTextStyle)` with
-    /// `LANG=zh_CN.UTF-8` — the string an IBus/fcitx XIM preedit carries.
     #[test]
-    fn gb2312_chinese() {
-        assert_eq!(decode(b"\x1b$(ADc:C"), "你好");
+    fn iso_2022_jp_long() {
+        const UTF8: &str = "知ってるつもり";
+        const COMP: &[u8] = &[
+            27, 36, 40, 66, 67, 78, 36, 67, 36, 70, 36, 107, 36, 68, 36, 98, 36, 106, 27, 40, 66,
+        ];
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
     }
 
-    /// The same converter switching back to ASCII and into GB 2312 again.
     #[test]
-    fn gb2312_mixed_with_ascii() {
+    fn gb2312_cn_mixed_ascii_digits() {
+        // "2026年07月16日" as COMPOUND_TEXT with ESC ( B between GB2312 and ASCII.
+        const UTF8: &str = "2026年07月16日";
+        #[rustfmt::skip]
+        const COMP: &[u8] = &[
+            b'2', b'0', b'2', b'6',
+            0x1b, 0x24, 0x28, 0x41, 0x44, 0x6a, // 年
+            0x1b, 0x28, 0x42, b'0', b'7',
+            0x1b, 0x24, 0x28, 0x41, 0x54, 0x42, // 月
+            0x1b, 0x28, 0x42, b'1', b'6',
+            0x1b, 0x24, 0x28, 0x41, 0x48, 0x55, // 日
+        ];
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
+    }
+
+    #[test]
+    fn gb2312_cn() {
+        const UTF8: &str = "很高兴认识你";
+        const COMP: &[u8] = &[
+            0x1b, 0x24, 0x28, 0x41, 0x3a, 0x5c, 0x38, 0x5f, 0x50, 0x4b, 0x48, 0x4f, 0x4a, 0x36,
+            0x44, 0x63,
+        ];
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
+    }
+
+    #[test]
+    fn gb2312_cn_mixed() {
+        const UTF8: &str = "炸哦你";
+        const COMP: &[u8] = &[
+            0x1b, 0x24, 0x28, 0x42, 0x5f, 0x5a, 0x53, 0x28, 0x1b, 0x24, 0x28, 0x41, 0x44, 0x63,
+        ];
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
+    }
+
+    #[test]
+    fn ks_c_5601() {
+        const UTF8: &str = "넌최고야";
+        const COMP: &[u8] = &[
+            0x1b, 0x24, 0x28, 0x43, 0x33, 0x4d, 0x43, 0x56, 0x30, 0x6d, 0x3e, 0x5f,
+        ];
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
+    }
+
+    #[test]
+    fn iso_8859_1() {
+        const UTF8: &str = "¡¸ÀÑâó";
+        const COMP: &[u8] = &[0x1b, 0x2d, 0x41, 0xa1, 0xb8, 0xc0, 0xd1, 0xe2, 0xf3];
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
+    }
+
+    #[test]
+    fn iso_8859_2() {
+        const UTF8: &str = "ĄŁĽŚŠŤ";
+        const COMP: &[u8] = &[0x1b, 0x2d, 0x42, 0xa1, 0xa3, 0xa5, 0xa6, 0xa9, 0xab];
+        assert_eq!(crate::compound_text_to_utf8(COMP).unwrap(), UTF8);
+    }
+
+    #[test]
+    fn utf8_return_restores_existing_gl_designations() -> Result<(), crate::DecodeError> {
+        let cases: &[(&str, &[u8], &str)] = &[
+            (
+                "JIS X 0208",
+                &b"\x1b$(B\x46\x7c\x1b%G\xf0\x9f\x99\x82\x1b%@\x4b\x5c"[..],
+                "日🙂本",
+            ),
+            (
+                "GB2312",
+                &b"\x1b$(A\x56\x50\x1b%G\xf0\x9f\x99\x82\x1b%@\x4e\x44"[..],
+                "中🙂文",
+            ),
+            (
+                "KS C 5601",
+                &b"\x1b$(C\x30\x21\x1b%G\xf0\x9f\x99\x82\x1b%@\x33\x2a"[..],
+                "가🙂나",
+            ),
+            (
+                "ASCII",
+                &b"\x1b(BA\x1b%G\xf0\x9f\x99\x82\x1b%@Z"[..],
+                "A🙂Z",
+            ),
+            (
+                "JIS X 0201 Roman",
+                &b"\x1b(JA\x1b%G\xf0\x9f\x99\x82\x1b%@\x5c\x7e"[..],
+                "A🙂¥‾",
+            ),
+        ];
+
+        for (name, input, expected) in cases {
+            let actual = crate::compound_text_to_utf8(input)?;
+            assert_eq!(actual.as_str(), *expected, "designation: {name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_return_preserves_default_latin1_and_controls() -> Result<(), crate::DecodeError> {
         assert_eq!(
-            decode(b"\x1b$(ADc:C\x1b(B, \x1b$(AJ@=g\x1b(B!"),
+            crate::compound_text_to_utf8(b"\x1b%G\xf0\x9f\x99\x82\x1b%@\xc3\xa9")?,
+            "🙂Ã©"
+        );
+        assert_eq!(
+            crate::compound_text_to_utf8(
+                b"\x1b$(B\x46\x7c\x1b%G\xf0\x9f\x99\x82\x1b%@ \t\x4b\x5c\n"
+            )?,
+            "日🙂 \t本\n"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_return_restores_every_existing_iso8859_gr_mapping() -> Result<(), crate::DecodeError> {
+        const CASES: &[(u8, u8, &str)] = &[
+            (0x41, 0xa1, "¡"),
+            (0x42, 0xa1, "Ą"),
+            (0x43, 0xa1, "Ħ"),
+            (0x44, 0xa1, "Ą"),
+            (0x46, 0xa1, "‘"),
+            (0x47, 0xc7, "ا"),
+            (0x48, 0xe0, "א"),
+            (0x4c, 0xa1, "Ё"),
+            (0x4d, 0xd0, "Ğ"),
+            (0x56, 0xa1, "Ą"),
+            (0x59, 0xa1, "”"),
+            (0x5f, 0xa1, "Ḃ"),
+            (0x62, 0xa4, "€"),
+            (0x66, 0xa1, "Ą"),
+        ];
+
+        for &(final_byte, gr_byte, expected_gr) in CASES {
+            let mut input = alloc::vec::Vec::new();
+            input.extend_from_slice(b"\x1b(BA\x1b-");
+            input.push(final_byte);
+            input.extend_from_slice(b"\x1b%G\xf0\x9f\x99\x82\x1b%@A");
+            input.push(gr_byte);
+
+            let mut expected = alloc::string::String::from("A🙂A");
+            expected.push_str(expected_gr);
+            let actual = crate::compound_text_to_utf8(&input)?;
+            assert_eq!(actual, expected, "ISO-8859 final: {}", final_byte as char);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_return_restores_changed_gr_and_independent_gl_gr_pair() -> Result<(), crate::DecodeError>
+    {
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b-B\xa1\x1b-A\x1b%G\xf0\x9f\x99\x82\x1b%@\xa1")?,
+            "Ą🙂¡"
+        );
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b$(B\x1b-B\x1b%G\xf0\x9f\x99\x82\x1b%@\x46\x7c\xa1")?,
+            "🙂日Ą"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn utf8_return_handles_multiple_segments_empty_tail_and_orphan_end()
+    -> Result<(), crate::DecodeError> {
+        assert_eq!(
+            crate::compound_text_to_utf8(
+                b"\x1b$(B\x46\x7c\x1b%G\xf0\x9f\x99\x82\x1b%@\x4b\x5c\x1b%G\xf0\x9f\x99\x82\x1b%@\x46\x7c"
+            )?,
+            "日🙂本🙂日"
+        );
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b$(B\x46\x7c\x1b%G\xf0\x9f\x99\x82\x1b%@")?,
+            "日🙂"
+        );
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b%@tail")?, "");
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b%Xtail")?, "%Xtail");
+        // qcode patch: upstream asserts `Err(Utf8Error)` here. That Err is a
+        // panic in zed-xim, so a malformed UTF-8 segment is decoded lossily.
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b%G\xff")?, "\u{fffd}");
+        Ok(())
+    }
+
+    // ---- qcode additions (ADR-0051) ----
+
+    /// The byte strings libX11 emits for the strings in ADR-0051, pinned as a
+    /// regression: these are the ones that used to reach zed-xim's `.expect()`
+    /// and kill the GUI with `Encoding Error: UnsupportedEncoding`.
+    ///
+    /// Upstream 0.5.0/0.5.1 decodes all of them, so the fork's original reason
+    /// for existing is gone; what still needs the patch is the *total*
+    /// function property, which the test below covers.
+    #[test]
+    fn qcode_adr_0051_xlib_bytes() -> Result<(), crate::DecodeError> {
+        // "你好" — ESC $ ( A + 7-bit GB 2312.
+        assert_eq!(crate::compound_text_to_utf8(b"\x1b$(ADc:C")?, "你好");
+        // "你好, 世界!" — the same converter switching back to ASCII and again.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b$(ADc:C\x1b(B, \x1b$(AJ@=g\x1b(B!")?,
             "你好, 世界!"
         );
-        assert_eq!(decode(b"\x1b$(ADc:C\x1b(Babc\x1b$(A:C"), "你好abc好");
-        assert_eq!(decode(b"abc\x1b$(ADc:C"), "abc你好");
+        // "你好😀" — emoji wrapped in ESC % G … ESC % @ next to a GB 2312 run.
+        assert_eq!(
+            crate::compound_text_to_utf8(b"\x1b$(ADc:C\x1b%G\xf0\x9f\x98\x80\x1b%@")?,
+            "你好😀"
+        );
+        // "café" — unescaped ISO-8859-1 bytes, no designator at all.
+        assert_eq!(crate::compound_text_to_utf8(b"caf\xe9")?, "café");
+        Ok(())
     }
 
-    /// Emoji are wrapped in `ESC % G` … `ESC % @` next to GB 2312 runs.
+    /// The contract the fork exists for: **no input may return `Err`**.
+    ///
+    /// XIM preedit text is untrusted input that arrives on the event loop, and
+    /// the only caller panics on `Err`. Every 1–4 byte sequence containing an
+    /// `ESC` is enumerated here, plus the truncated designators that used to
+    /// underflow (`len - 3`) in 0.3.0.
     #[test]
-    fn gb2312_next_to_utf8_escape() {
-        assert_eq!(decode(b"\x1b$(ADc:C\x1b%G\xf0\x9f\x98\x80\x1b%@"), "你好😀");
-        assert_eq!(decode(b"\x1b%G\xf0\x9f\x98\x80\x1b%@\x1b$(ADc:C"), "😀你好");
-    }
-
-    /// `ESC % G` without its closing `ESC % @`: the old decoder dropped the
-    /// last three bytes of such a string.
-    #[test]
-    fn unterminated_utf8_escape_keeps_all_bytes() {
-        assert_eq!(decode(b"\x1b%G\xe4\xbd\xa0"), "你");
-        // A truncated sequence falls back to the single byte charset: lossy,
-        // but never fatal.
-        assert_eq!(decode(b"\x1b%G\xe4\xbd"), "ä½");
-    }
-
-    /// Xlib mixes unescaped ISO-8859-1 bytes into COMPOUND_TEXT; that used to
-    /// be `DecodeError::Utf8Error`, i.e. another panic.
-    #[test]
-    fn raw_latin1_bytes() {
-        assert_eq!(decode(b"caf\xe9"), "café");
-        assert_eq!(decode(b"\x1b$(ADc:C\x1b(Bcaf\xe9"), "你好café");
-    }
-
-    /// 96-character set designator (`ESC - A` = ISO-8859-1 on G1).
-    #[test]
-    fn iso_8859_1_designator() {
-        assert_eq!(decode(b"\x1b-Acaf\xe9"), "café");
-    }
-
-    /// KS C 5601 arrives as 7-bit pairs, like GB 2312.
-    #[test]
-    fn ks_c_5601_pairs() {
-        // "가" = EUC-KR B0 A1 → 7-bit 30 21.
-        assert_eq!(decode(b"\x1b$(C0!"), "가");
-    }
-
-    /// Everything the decoder does not understand is replaced, never fatal.
-    #[test]
-    fn unknown_designators_are_lossy() {
-        assert_eq!(decode(b"\x1b%/Idoes not matter"), "does not matter");
-        assert_eq!(decode(b"\x1b$(D\xa4\xa2"), "¤¢");
-        assert_eq!(decode(&[0xff, 0xfe, 0x00]), "ÿþ\u{0}");
-    }
-
-    /// A lone `ESC` and truncated designators used to underflow (`len - 3`).
-    #[test]
-    fn truncated_escapes() {
-        for input in [
-            &b"\x1b"[..],
-            b"\x1b%",
-            b"\x1b%G",
-            b"\x1b$",
-            b"\x1b$(",
-            b"\x1b$(\x1b",
-            b"\x1b-",
-            b"\x1b]",
-            b"\x1b[",
-            b"\x1b#",
-        ] {
-            assert!(compound_text_to_utf8(input).is_ok(), "{:?}", input);
-        }
-    }
-
-    /// No byte sequence may panic or fail: XIM preedit text is untrusted input
-    /// that reaches the event loop.
-    #[test]
-    fn never_fails() {
-        let mut cases: Vec<Vec<u8>> = Vec::new();
+    fn qcode_never_fails() {
+        let mut cases: alloc::vec::Vec<alloc::vec::Vec<u8>> = alloc::vec::Vec::new();
         for byte in 0..=u8::MAX {
             cases.push(alloc::vec![byte]);
             cases.push(alloc::vec![0x1b, byte]);
@@ -441,10 +732,11 @@ mod tests {
                 cases.push(alloc::vec![0x1b, 0x24, byte, tail]);
             }
         }
-
         for input in cases {
-            let decoded = compound_text_to_utf8(&input);
-            assert!(decoded.is_ok(), "{:?}", input);
+            assert!(
+                crate::compound_text_to_utf8(&input).is_ok(),
+                "returned Err on {input:02x?}"
+            );
         }
     }
 }

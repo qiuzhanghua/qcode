@@ -3116,11 +3116,13 @@ Encoding Error: UnsupportedEncoding
 - fork 只覆盖解码；编码方向（`utf8_to_compound_text`）仍是上游的 UTF-8 转义，未改。
 - 字符集是按 designator 与本机 Xlib 实测结果接的，不是完整的 X11 COMPOUND_TEXT 表：
   ISO 10646（`ESC % / I`）、JIS X 0212 等仍未实现，落到有损分支（能显示的部分保留）。
+  **（换基座后 JIS X 0212 已由上游实现；ISO 10646 仍未实现，见下方修订注记。）**
 - cluster 之外的 preedit 样式（下划线、选中区）`zed-xim` 本来就丢，未在此 ADR 处理。
 - Windows/macOS 不经过 `zed-xim`，patch 对它们无影响（`gpui-pre-linux` 是 Linux-only 依赖）。
 
 **验证**：`cargo build -p qcode --features gui` 通过（补丁生效后 `zed-xim` 重编）；
-`cargo test -p xim-ctext` 12 条全过（含上表 GB2312/日文/韩文/latin1/emoji 混合与穷举）；
+~~`cargo test -p xim-ctext` 12 条全过~~（2026-12-08 换基座后 20 条，见下方修订注记，
+原 12 条见上表 GB2312/日文/韩文/latin1/emoji 混合与穷举）；
 `cargo clippy -p xim-ctext -p qcode-gui -p qcode --features gui -- -D warnings` 干净。
 
 真机复现与回归（Ubuntu + GNOME X11 `:1`，`XMODIFIERS=@im=ibus`，`ibus engine libpinyin`，
@@ -3132,6 +3134,56 @@ xdotool 同级用 XTest 真敲 `nihao` + 空格选词 + `shijie`）：
 - **打了补丁**：同一串按键，进程存活；截屏 diff 显示输入框文字区变化；再按 `Cmd+Enter`
   发出去，会话日志里 `turn_started` 的 `input` 是 `"你好世界"`，`user_message` 同值。
   即中文 preedit → 提交 → 进 prompt 全链路通，不是「不崩但乱码」。
+
+**修订注记：换基座到上游 0.5.1（2026-12-08）**
+
+上游在 2026-10-27 把 `xim-ctext` 出到 0.5.0、2026-12-02 出到 0.5.1，**本文最初那个
+崩溃（只在 UTF-8 / ISO-2022-JP 之外一律 `UnsupportedEncoding`）已经由上游修掉**。
+0.5.0 起 GL 与 GR 分开跟踪，GB 2312 / JIS X 0208/0212 / KS C 5601 / JIS X 0201
+片假名 / ISO 8859-1…16 全都支持；本文 §表里那几串 Xlib 真实输出，不补丁也能解对。
+fork 里那套在 0.3.0 上重写的解码器因此作废。
+
+那还需要 fork 吗？**需要，但理由换了。** 0.5.1 在文档里把两个 `Err` 写成了契约：
+
+```
+/// # Errors
+/// - `DecodeError::Utf8Error` if a UTF-8 segment is not valid UTF-8.
+/// - `DecodeError::InvalidEncoding` if an unknown multibyte set is designated to GL.
+```
+
+拿本文 §4 那条穷举语料（1–4 字节含 `0x1B`，4864 组）跑 0.5.1：**6 组返回 `Err`**，
+且任何 `ESC % G` + 坏 UTF-8 也返回 `Err`。`zed-xim` 那三处 `.expect()` 照旧在事件
+循环上，所以 `Err` 一次就崩一次窗口。「上游不肯改」是明确表态，不是待办。
+
+所以：**基座换成 0.5.1 源码，只把这两处 `return Err` 改成有损**，其余上游原样。
+
+**`version` 仍写 `0.3.0`，这是个必须维持的谎。** `zed-xim`（crates.io 上只有
+`0.4.0-zed` 一个版本）声明 `xim-ctext = "0.3.0"`，即 `>=0.3.0, <0.4.0`；patch 的版本
+落在区间外时 cargo **只是 warn「patch was not used in the crate graph」**，构建照样成功，
+中文输入法崩溃静默回归。§5 那条 CI 检查就是为这个失败模式准备的，它一旦红，先看版本号
+有没有被「顺手改对」。
+
+| 站点 | 上游 0.5.1 | 这里 |
+| --- | --- | --- |
+| `ESC % G` … 段里不是合法 UTF-8 | `Err(Utf8Error)` | 有损解码（U+FFFD） |
+| `ESC $ ( X` 未知多字节字符集 | `Err(InvalidEncoding)` | 字节按 ISO-8859-1 保留 |
+
+**验证（2026-12-08，macOS 宿主）**
+
+- `cargo test -p xim-ctext`：**20 条全过**（上游 18 + `qcode_adr_0051_xlib_bytes`
+  固化本文 §表那四串 + `qcode_never_fails` 穷举 4864 组，**0 组 `Err`**；补丁前 6 组）。
+- `cargo tree -e normal -p qcode-gui -i xim-ctext --target x86_64-unknown-linux-gnu`
+  → `xim-ctext v0.3.0 (/…/vendor/xim-ctext) └── zed-xim v0.4.0-zed`，patch 生效。
+- 另建最小工程直接依赖 `zed-xim = "0.4.0-zed"` 并 patch 到本仓库的 vendor 目录：
+  `Checking zed-xim v0.4.0-zed` 通过——`expect()` 那三处的 API 面没有变。
+- `cargo fmt --all --check`、`cargo clippy -p xim-ctext --all-targets -D warnings` 干净。
+
+**两处与旧 fork 的差异**（都非致命）：`ESC % G` + 截断 UTF-8 旧 fork 给 `ä½`、
+0.5.1 给 `\u{fffd}`；`ESC % / I` 旧 fork 丢掉转义字节、0.5.1 落到 catch-all 分支把
+`%/I` 当文本留下（与 libX11 的行为一致）。
+
+**留给真机**：本文上面那段 Ubuntu + IBus 的复现步骤需要在 Linux 上重跑一遍——
+本地只能证明「解出的字符串对」，证明不了「IBus 送的字节走这条路」。
 
 ## ADR-0052：系统托盘——Linux 用 `ksni`，关闭最小化而不是退出（2026-10-28）
 
