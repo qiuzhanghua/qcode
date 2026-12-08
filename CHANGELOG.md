@@ -96,8 +96,24 @@ CI」说的正是这个。补推之后三条一起红：
   `release` 的 windows build 都跑到 40m04s（上限 40）——release 那次 x86_64 单独
   编了 20m50s，aarch64 还没编完就被掐，publish 因此 skipped，**一个产物都没发
   出来**。而「取消」不发失败通知，从外面看只是「还没发出来」，正是 `release.yml`
-  里 v0.8.7 那段注释预警过的情形。上限改为 ci test 50m / ci windows 70m /
-  release build 90m，都是按新实际耗时取 1.4–2 倍。
+  里 v0.8.7 那段注释预警过的情形。
+- **撞一次不够，第二次才看清真正的分布。** 先按「取 1.4–2 倍」把 `ci` 的 test
+  job 整体抬到 50m；重发之后 `release` 全绿（Windows 38m44s，publish 产出 24 个
+  资产），但 `ci` 的 `test (ubuntu-latest)` 又在 50m17s 被掐——这次掐在第 15 步
+  `cross-target type-check`，而不是测试本身。对比两次实测：
+
+  | 步骤 | 12-04（gpui 0.10） | 12-08（gpui 0.13） |
+  | --- | --- | --- |
+  | clippy | 3.0m | 8.4m |
+  | test | 9.4m | 17.0m |
+  | cross-target type-check | 12.6m | >17.7m（未跑完） |
+  | job 总计 | 30m | >50m |
+
+  上一次它只跑 22m 就红，是因为在第 10 步 `test` 就失败了、根本没走到交叉检查——
+  「短」成了故障的副产品。三行的耗时差一个步骤而非噪声：只有 `ubuntu-latest` 跑
+  那 7 个非宿主 target 的类型检查。所以不再用一个数字盖整个矩阵，改成按行取
+  `matrix.timeout`：macos 40m / ubuntu-latest 90m / ubuntu-24.04-arm 30m，
+  `ci` 的 windows-build 70m、`release` 的 build 90m。
 
 ### 验证
 

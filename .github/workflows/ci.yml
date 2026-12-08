@@ -12,15 +12,19 @@ jobs:
     # no timeout here until a macOS test blocked on a GUI approval prompt nobody
     # could answer: the job ran for four hours, was cancelled by hand, and CI
     # stayed red for two days because the run never *failed* — it never finished.
-    # Budgets are ~3-4x the slowest observed run (ubuntu 6m, windows 12m,
-    # msrv 1.2m, deny 0.9m).
     #
-    # macOS is the exception and no longer 3-4x: gpui 0.13 (2026-12-08) pushed it
-    # from 28m to over 30m, so the old ceiling turned a slow-but-fine run into a
-    # "cancelled" job — which, per the note above, is the one state that reads
-    # like "still running" from outside. 50m is ~1.4x the new actual; the other
-    # OSes stay far under it, so one number still covers the matrix.
-    timeout-minutes: 50
+    # Budgets are ~3-4x the slowest observed run (ubuntu 6m, windows 12m,
+    # msrv 1.2m, deny 0.9m), and they are **per row** now (`matrix.timeout`).
+    # One number for the whole matrix stopped working when gpui 0.13 (2026-12-08)
+    # roughly doubled every compile: ubuntu-latest went 30m → over 50m and macOS
+    # 28m → 30m+, so a single ceiling either starved ubuntu or left macOS with no
+    # real guard. The rows differ by a step, not by noise — only ubuntu-latest
+    # runs `cross-target type-check` for the 7 non-host targets — so they get
+    # different numbers instead of the max of both.
+    #
+    # A too-tight ceiling is worse than a loose one here: a cancelled job sends
+    # no failure notification, so from outside it reads as "still running".
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
@@ -57,10 +61,18 @@ jobs:
           # is a compile error, not a runtime one. Linking is what it skips.
           - os: macos-latest
             full-tests: true
+            # 21m actual (2026-12-08, gpui 0.13) → ~1.9x.
+            timeout: 40
           - os: ubuntu-latest
             full-tests: true
+            # 它比另外两行多跑 `cross-target type-check`（7 个非宿主 target）：
+            # 12-04 那次 clippy 3m + test 9.4m + cross-check 12.6m = 30m；gpui 0.13
+            # 之后变成 8.4m + 17m + 25m 上下 ≈ 55m。90 给到 ~1.6x。
+            timeout: 90
           - os: ubuntu-24.04-arm
             full-tests: false
+            # 13m actual → ~2x. 不跑测试套件也不跑 cross-check，天然最短。
+            timeout: 30
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
