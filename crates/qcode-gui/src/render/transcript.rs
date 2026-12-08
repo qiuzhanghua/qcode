@@ -479,29 +479,6 @@ pub(crate) fn short_preview(text: &str, limit: usize) -> String {
     }
     value
 }
-/// Heuristic: the output reads as a markdown list when every non-empty line
-/// starts with a bullet (`- `, `* `, `+ `) or a number (`1. `).
-pub(crate) fn looks_like_list(text: &str) -> bool {
-    let lines: Vec<&str> = text
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    !lines.is_empty()
-        && lines.iter().all(|line| {
-            let trimmed = line.trim_start();
-            if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
-                return true;
-            }
-            let bytes = trimmed.as_bytes();
-            let digits = bytes
-                .iter()
-                .take_while(|byte| byte.is_ascii_digit())
-                .count();
-            digits > 0
-                && bytes.get(digits) == Some(&b'.')
-                && bytes.get(digits + 1).is_none_or(|byte| *byte == b' ')
-        })
-}
 pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
     let turn = &shell.ui.app.turns[index];
     let mut card = div().flex().flex_col().gap_1().w_full();
@@ -1344,44 +1321,19 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     if foldable {
                         content = content.rounded_b(px(0.0));
                     }
-                    // Lists render as markdown lists; anything else stays
-                    // plain light text — one box, no nested code block.
-                    if looks_like_list(&output_visible) {
-                        content = content.child(
-                            div()
-                                .text_size(sp(RESULT_SIZE))
-                                .line_height(sp(RESULT_LINE))
-                                .child(
-                                    TextView::markdown(
-                                        format!("tool-output-{index}"),
-                                        output_visible,
-                                    )
-                                    .text_size(sp(RESULT_SIZE))
-                                    .line_height(sp(RESULT_LINE)),
-                                ),
-                        );
-                    } else {
-                        // Plain multi-line output: markdown hard breaks (two
-                        // trailing spaces) keep every line break, so the text
-                        // renders exactly like the original one box — no
-                        // nested code-block frame, same size and colour —
-                        // while staying selectable.
-                        let selectable = output_visible.replace('\n', "  \n");
-                        content = content.child(
-                            div()
-                                .text_size(sp(RESULT_SIZE))
-                                .line_height(sp(RESULT_LINE))
-                                .child(
-                                    TextView::markdown(
-                                        format!("tool-output-plain-{index}"),
-                                        selectable,
-                                    )
-                                    .text_size(sp(RESULT_SIZE))
-                                    .line_height(sp(RESULT_LINE))
-                                    .text_color(rgb(0x888888)),
-                                ),
-                        );
-                    }
+                    // 命令输出按原样纯文本渲染（mono 字体 + 固定字号），不走
+                    // Markdown：shell / git diff 的输出里常含 `#`、`-`、`+`、
+                    // `**` 等字符，交给 Markdown 会出现标题变大、列表圆点、
+                    // 加粗、灰色框等错乱。这里是简单的展示，忠实于终端即可。
+                    content = content.child(
+                        div()
+                            .w_full()
+                            .font_family(shell.mono_font.clone())
+                            .text_size(sp(RESULT_SIZE))
+                            .line_height(sp(RESULT_LINE))
+                            .text_color(rgb(0x888888))
+                            .child(output_visible),
+                    );
                     if foldable {
                         details = details.child(
                             div()

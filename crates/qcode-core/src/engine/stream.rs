@@ -19,8 +19,11 @@ pub(crate) async fn collect_stream(
     cancel: &CancellationToken,
     on_delta: Option<&DeltaSink>,
 ) -> Result<Collected, EngineError> {
-    // SPEC §10: retry only before the first token, at most three attempts.
-    const MAX_ATTEMPTS: u32 = 3;
+    // SPEC §10: retry only before the first token. Five attempts with a 1 s
+    // start and 8 s cap (≈23 s window) so transient network blips are absorbed
+    // before the failure reaches the desktop; the final error still surfaces
+    // only when every attempt has failed.
+    const MAX_ATTEMPTS: u32 = 5;
     let mut attempt = 0;
 
     loop {
@@ -71,8 +74,11 @@ pub(crate) fn is_retryable(error: &ProviderError) -> bool {
     )
 }
 
-/// Exponential backoff with jitter. `Retry-After` wins when the server sent it
-/// (tests use zero to stay fast).
+/// Exponential backoff with jitter, starting at 1 s and doubling up to an 8 s
+/// cap: a first retry waits a full second (transient blips usually clear within
+/// it), and the ~23 s total window across five attempts absorbs longer hiccups
+/// before the failure reaches the desktop. `Retry-After` wins when the server
+/// sent it (tests use zero to stay fast).
 pub(crate) fn retry_delay(attempt: u32, error: &ProviderError) -> Duration {
     if let ProviderError::RateLimit {
         retry_after_secs: Some(seconds),
@@ -82,7 +88,7 @@ pub(crate) fn retry_delay(attempt: u32, error: &ProviderError) -> Duration {
         return Duration::from_secs(*seconds);
     }
 
-    let base = 250u64.saturating_mul(1 << attempt.saturating_sub(1).min(4));
+    let base = 1000u64.saturating_mul(1 << attempt.saturating_sub(1).min(3));
     let jitter = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| u64::from(duration.subsec_millis()))
