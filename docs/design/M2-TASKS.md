@@ -59,13 +59,18 @@
 
 ### M2-5 上下文压缩 ✅
 
-- 预算来自 `[context] window_tokens`（默认 128000）；token 估算 = 消息字符数 / 4，
-  达到 78% 触发。
+- 预算来自 `[context] window_tokens`（默认 128000）；token 估算按字符类：拉丁四字符一
+  token、CJK 一字符一 token，达到 78% 触发。（0.23.x 之前一律按「字符数 / 4」估，
+  中文会话因此被低估到永远够不到阈值，压缩不触发，provider 直接回 `context_overflow`
+  ——见下面那一行。）
 - 压缩发生在每次 provider 调用前、工具执行之外：保留最近 2 个 turn 原文，更早的事件交给
   **同一个模型**做结构化摘要（独立 system prompt），写 `compaction` 事件（trigger、summary、
   `replaced_from/to`、tokens_before/after）。
 - `history::messages_from_events` 应用 compaction 的 seq 区间：replay / resume / fork 都得到
   同一条摘要 + 最近 2 轮，老事件不再进入上下文。
+- provider 自己回 `context_overflow`（估算低估时它是唯一可信的信号）不再终结整轮：强制
+  压缩一次、`trigger = "context_overflow"`，然后重发；摘要仍拿不到就退化成一行为确定性
+  省略（`compact::ELIDED_SUMMARY`），因为丢掉的是旧上下文，不是这一轮。
 - 摘要调用计入 usage 与成本；摘要为空或失败只写 `error(compaction_empty|compaction_failed)`
   并退回全量上下文，不会让 turn 失败；取消则按取消收尾。
 - 未做：把大工具输出驱逐到文件（等全文落盘能力补齐后接上）。

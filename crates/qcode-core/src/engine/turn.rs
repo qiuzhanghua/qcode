@@ -14,6 +14,12 @@ impl Drop for TurnTemp {
 /// deliberate retries.
 pub(crate) const MAX_IDENTICAL_ROUNDS: u32 = 10;
 
+/// Output budget the summarizer gets. Reasoning models spend this budget on
+/// reasoning *first* and then stop with `MaxTokens`, so a small number here
+/// produces an empty summary that looks like a broken compactor. 1024 was not
+/// enough in practice (deepseek); the summary itself is a few hundred tokens.
+pub(crate) const SUMMARY_MAX_OUTPUT_TOKENS: u64 = 4096;
+
 /// What the user's client sends when it continues a paused turn. The marker
 /// stays first so a log reader (and the model) can tell it from a real message;
 /// the rest is the instruction, because the transcript above it carries the task
@@ -207,6 +213,11 @@ where
         None
     };
     let mut compaction_disabled = false;
+    // provider 已经拒过上下文之后的一次强制压缩：跳过阈值判断（估算低估时它就
+    // 是唯一的信号），也跳过上面的「本轮已放弃」。
+    let mut compact_on_overflow = false;
+    // 强制压缩只给一次机会：压缩完还被拒，说明这条会话确实放不下了。
+    let mut overflow_recovered = false;
     let mut tool_context =
         ToolContext::for_roots(task.roots.clone()).with_cancel(options.cancel.clone());
     tool_context = tool_context.with_session_id(options.session_id);
@@ -295,10 +306,15 @@ where
             hint_sent = true;
         }
 
-        if let Some(window) = options.context_window
-            && !compaction_disabled
-            && compact::estimate_tokens(&messages) >= compact::threshold(window)
+        // 两条进入路径：估算跨过阈值，或者 provider 直接拒了这段上下文
+        // （`compact_on_overflow`，见下面请求处的 `ContextOverflow` 分支）。
+        let over_threshold = options.context_window.is_some_and(|window| {
+            compact::estimate_tokens(&messages) >= compact::threshold(window)
+        });
+        if options.context_window.is_some()
+            && (compact_on_overflow || (over_threshold && !compaction_disabled))
         {
+            let forced = std::mem::take(&mut compact_on_overflow);
             events = ctx.store.load(options.session_id)?;
             if let Some(boundary) = compact::keep_from(&events, compact::KEEP_TURNS) {
                 let transcript = compact::summary_input(&events, boundary);
@@ -311,10 +327,17 @@ where
                         tool_call_id: None,
                     }],
                     tools: Vec::new(),
-                    max_output_tokens: Some(1024),
+                    max_output_tokens: Some(SUMMARY_MAX_OUTPUT_TOKENS),
                 };
 
-                match collect_stream(ctx.provider, summary_request, &options.cancel, None).await {
+                let summary = match collect_stream(
+                    ctx.provider,
+                    summary_request,
+                    &options.cancel,
+                    None,
+                )
+                .await
+                {
                     Ok(summarized) => {
                         total_usage.merge(&summarized.usage);
                         if let Some(pricing) = &options.pricing {
@@ -336,9 +359,11 @@ where
                             );
                         }
 
+                        // `blocks_text` 只取正文块：推理型模型把预算烧在 reasoning
+                        // 上、正文为空时，这里就是空串（`stop_reason` 是 MaxTokens，
+                        // 不是失败）。摘要预算已放宽，剩下的是真没写。
                         let summary = blocks_text(&summarized.blocks).trim().to_string();
                         if summary.is_empty() {
-                            compaction_disabled = true;
                             writer.append(
                                 EventKind::Error(ErrorEvent {
                                     kind: "compaction_empty".to_string(),
@@ -348,41 +373,12 @@ where
                                 }),
                                 &mut on_event,
                             )?;
+                            None
                         } else {
-                            let kept: Vec<Event> = events
-                                .iter()
-                                .filter(|event| event.seq >= boundary)
-                                .cloned()
-                                .collect();
-                            let mut kept_messages = vec![Message {
-                                role: Role::User,
-                                blocks: vec![ContentBlock::Text {
-                                    text: history::summary_text(&summary),
-                                }],
-                                tool_call_id: None,
-                            }];
-                            kept_messages.extend(history::messages_from_events(&kept));
-                            let tokens_after = compact::estimate_tokens(&kept_messages);
-                            let replaced_from =
-                                compact::first_message_seq_before(&events, boundary).unwrap_or(1);
-
-                            writer.append(
-                                EventKind::Compaction(Compaction {
-                                    trigger: compact::TRIGGER.to_string(),
-                                    summary,
-                                    replaced_from: replaced_from as u32,
-                                    replaced_to: (boundary - 1) as u32,
-                                    tokens_before: compact::estimate_tokens(&messages),
-                                    tokens_after,
-                                }),
-                                &mut on_event,
-                            )?;
-
-                            messages = kept_messages;
+                            Some(summary)
                         }
                     }
                     Err(err) => {
-                        compaction_disabled = true;
                         writer.append(
                             EventKind::Error(ErrorEvent {
                                 kind: "compaction_failed".to_string(),
@@ -391,7 +387,58 @@ where
                             }),
                             &mut on_event,
                         )?;
+                        None
                     }
+                };
+
+                // 摘要取不到时分两种处理：主动（阈值）压缩失败就本轮放弃压缩，
+                // 免得每一圈都白花一次模型调用；被 provider 拒过之后的强制压缩
+                // 没有退路——退化成确定性省略。内容确实会丢，但比整轮失败强，而且
+                // 省略说明本身会告诉模型「别假设早期上下文还在」。
+                let summary = match (summary, forced) {
+                    (Some(summary), _) => Some(summary),
+                    (None, true) => Some(compact::ELIDED_SUMMARY.to_string()),
+                    (None, false) => None,
+                };
+                if summary.is_none() {
+                    compaction_disabled = true;
+                }
+
+                if let Some(summary) = summary {
+                    let kept: Vec<Event> = events
+                        .iter()
+                        .filter(|event| event.seq >= boundary)
+                        .cloned()
+                        .collect();
+                    let mut kept_messages = vec![Message {
+                        role: Role::User,
+                        blocks: vec![ContentBlock::Text {
+                            text: history::summary_text(&summary),
+                        }],
+                        tool_call_id: None,
+                    }];
+                    kept_messages.extend(history::messages_from_events(&kept));
+                    let tokens_after = compact::estimate_tokens(&kept_messages);
+                    let replaced_from =
+                        compact::first_message_seq_before(&events, boundary).unwrap_or(1);
+
+                    writer.append(
+                        EventKind::Compaction(Compaction {
+                            trigger: if forced {
+                                compact::TRIGGER_OVERFLOW.to_string()
+                            } else {
+                                compact::TRIGGER.to_string()
+                            },
+                            summary,
+                            replaced_from: replaced_from as u32,
+                            replaced_to: (boundary - 1) as u32,
+                            tokens_before: compact::estimate_tokens(&messages),
+                            tokens_after,
+                        }),
+                        &mut on_event,
+                    )?;
+
+                    messages = kept_messages;
                 }
             }
         }
@@ -477,13 +524,38 @@ where
             });
         }
 
-        let collected = collect_stream(
+        let collected = match collect_stream(
             ctx.provider,
             request,
             &options.cancel,
             options.on_delta.as_ref(),
         )
-        .await?;
+        .await
+        {
+            Ok(collected) => collected,
+            // provider 说这段上下文放不下，而我们的估算还没到阈值——中文按
+            // 「四字符一 token」估会低估到离谱（见 `compact::estimate_tokens`），
+            // 估算靠不住时它的拒绝就是唯一可信的信号。这不是「这一轮失败」，是
+            // 「该压缩了」：强制压缩一次再发，只给一次机会。
+            Err(EngineError::Provider(ProviderError::ContextOverflow)) if !overflow_recovered => {
+                overflow_recovered = true;
+                compact_on_overflow = true;
+                // 被拒的请求不产生 token，这次不算一次模型调用。
+                turns -= 1;
+                writer.append(
+                    EventKind::Error(ErrorEvent {
+                        kind: "context_overflow".to_string(),
+                        message: "provider rejected the context as too large; compacting and \
+                                  retrying once"
+                            .to_string(),
+                        retryable: true,
+                    }),
+                    &mut on_event,
+                )?;
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
         total_usage.merge(&collected.usage);
         if let Some(pricing) = &options.pricing {
             total_cost += pricing.cost_usd(&collected.usage);

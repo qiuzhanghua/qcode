@@ -5,15 +5,27 @@
 //! those ranges when rebuilding the provider context, which is what makes
 //! replay, resume and forks see the same compacted history.
 //!
-//! Tokens are estimated from characters (roughly four characters per token).
-//! That is deliberately simple and reproducible: no tokenizer dependency, and
-//! tests get the same numbers on every machine.
+//! Tokens are estimated from character classes, not from a tokenizer: roughly
+//! four Latin characters per token, one token per CJK character. That is
+//! deliberately simple and reproducible — no tokenizer dependency, and tests
+//! get the same numbers on every machine.
 
 use crate::event::{ContentBlock, Event, EventKind};
 use crate::provider::{Message, Role};
 
 /// Stable trigger name written into `compaction` events.
 pub const TRIGGER: &str = "context_78_percent";
+/// The same, for the compaction a provider's `context_overflow` forced.
+pub const TRIGGER_OVERFLOW: &str = "context_overflow";
+/// Summary written when a *forced* compaction could not get one from the model.
+///
+/// Losing the old turns is bad; losing the whole turn (and with it the user's
+/// next message) is worse. The text says what happened and what the model must
+/// not assume, because a summary-shaped event is all replay will see.
+pub const ELIDED_SUMMARY: &str = "Earlier turns were dropped without a summary: the provider \
+     rejected this conversation as too large for its context window and the summariser came back \
+     empty. Nothing above this line is available any more; do not assume what earlier work \
+     concluded, re-read the files you need.";
 /// Fraction of the context window that triggers compaction.
 pub const THRESHOLD_PERCENT: u64 = 78;
 /// Recent turns kept verbatim (the spec asks for two).
@@ -34,34 +46,73 @@ pub fn threshold(window_tokens: u64) -> u64 {
 
 /// Rough token estimate for a provider message list.
 pub fn estimate_tokens(messages: &[Message]) -> u64 {
-    let chars: usize = messages.iter().map(message_chars).sum();
-    (chars / 4) as u64
+    messages.iter().map(message_tokens).sum()
 }
 
-/// The same 4-chars-per-token estimate for a bare string.
+/// The same estimate for a bare string.
 ///
 /// The system prompt is part of the request but not part of `messages`, so
 /// counting only the messages would under-report exactly the sections that grow
 /// on their own — AGENTS.md, the skills index and MCP `instructions`
 /// (ADR-0068 后果).
 pub fn estimate_text_tokens(text: &str) -> u64 {
-    (text.len() / 4) as u64
+    tokens_in(text)
 }
 
-fn message_chars(message: &Message) -> usize {
+/// Tokens in one string, from character classes.
+///
+/// Latin text runs about four characters per token, but CJK does not: one Han
+/// character is about one token. Charging Chinese a quarter token per character
+/// is what let a 400k-character transcript look like 100k tokens — under a 128k
+/// window it never crossed the 78% threshold, so compaction never ran and the
+/// provider answered `context_overflow` on a fully grown session instead.
+fn tokens_in(text: &str) -> u64 {
+    let mut wide = 0u64;
+    let mut narrow = 0u64;
+    for ch in text.chars() {
+        if is_wide(ch) {
+            wide += 1;
+        } else {
+            narrow += 1;
+        }
+    }
+    wide + narrow.div_ceil(4)
+}
+
+/// Characters a tokenizer spends about one token on.
+///
+/// Covers Han, kana, Hangul and the fullwidth forms; the ranges are the usual
+/// "wide" set from East-Asian width tables, not a per-tokenizer model.
+fn is_wide(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x11FF       // Hangul Jamo
+        | 0x2E80..=0x303F     // CJK radicals, punctuation, kana
+        | 0x3040..=0x30FF     // Hiragana, Katakana
+        | 0x3400..=0x4DBF     // CJK extension A
+        | 0x4E00..=0x9FFF     // CJK unified ideographs
+        | 0xA000..=0xA4CF     // Yi
+        | 0xAC00..=0xD7AF     // Hangul syllables
+        | 0xF900..=0xFAFF     // CJK compatibility ideographs
+        | 0xFE30..=0xFE4F     // CJK compatibility forms
+        | 0xFF00..=0xFF60     // Fullwidth forms
+        | 0xFFE0..=0xFFE6     // Fullwidth signs
+        | 0x20000..=0x2FA1F   // CJK extension B and beyond
+    )
+}
+
+fn message_tokens(message: &Message) -> u64 {
     message
         .blocks
         .iter()
         .map(|block| match block {
-            ContentBlock::Text { text } | ContentBlock::Reasoning { text, .. } => {
-                text.chars().count()
-            }
+            ContentBlock::Text { text } | ContentBlock::Reasoning { text, .. } => tokens_in(text),
             ContentBlock::ToolCall {
                 name, arguments, ..
-            } => name.chars().count() + arguments.to_string().chars().count(),
+            } => tokens_in(name) + tokens_in(&arguments.to_string()),
             // The payload is not sent back to the model, but it is part of the
             // context the provider has to carry.
-            ContentBlock::Image { data_base64, .. } => data_base64.len() / 4,
+            ContentBlock::Image { data_base64, .. } => data_base64.len() as u64 / 4,
         })
         .sum()
 }
@@ -216,6 +267,28 @@ mod tests {
             tool_call_id: None,
         };
         assert_eq!(estimate_tokens(&[message]), 100);
+    }
+
+    /// 中文不能按「四字符一 token」算：一个汉字约一个 token，差四倍。
+    ///
+    /// 差这四倍的后果不是「估得不准」，是压缩永不触发 —— 40 万字的会话在
+    /// 128k 窗口下估出来 10 万，永远够不到 78% 的阈值，于是一直发到 provider
+    /// 直接回 `context_overflow`，整轮失败（2026-12-08 现场）。
+    #[test]
+    fn estimates_one_token_per_cjk_character() {
+        let han = |text: &str| estimate_text_tokens(text);
+        // 400 个汉字 = 400 tokens，不是 100。
+        assert_eq!(han(&"中".repeat(400)), 400);
+        // 混排按字符类分别算：400 汉字 + 400 拉丁 = 400 + 100。
+        let mixed = format!("{}{}", "汉".repeat(400), "x".repeat(400));
+        assert_eq!(han(&mixed), 500);
+        // 全角标点、假名、谚文同样算宽字符。
+        assert_eq!(han("，。！"), 3);
+        assert_eq!(han("ひらがな"), 4);
+        assert_eq!(han("한글"), 2);
+        // 拉丁文本的旧口径不变（四字符一 token），只是向上取整。
+        assert_eq!(han("abc"), 1);
+        assert_eq!(han(""), 0);
     }
 
     #[test]
