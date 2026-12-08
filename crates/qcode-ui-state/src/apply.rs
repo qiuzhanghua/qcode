@@ -19,6 +19,16 @@ impl App {
                 self.streaming.clear();
                 self.reasoning_streaming.clear();
                 self.streaming_reasoning_block = None;
+                // 一条 `budget_hint` 只属于发出它的那一轮：新回合开始时清掉上一
+                // 轮留下的（ADR-0060 §2.3 的提示条是「这一轮快用完了」，不是会
+                // 话级状态）。清在这里而不是 `turn_ended`，是因为 TUI 的暂停状态
+                // 行要在回合结束后仍读它显示 `已用 N/M 轮`。
+                //
+                // 不清的后果是回放出来的陈旧数字：`budget_hint` 每次往日志里写，
+                // 回放时最后一条留下的就是它。11-24 的一轮留下的 `已用 48/64 轮`
+                // 会在 `max_turns` 改成 1024 之后继续挂在界面上，指向一个当天根本
+                // 没有生效过的上限。
+                self.budget_hint = None;
                 self.start_turn(event);
             }
             EventKind::UserMessage(message) => {

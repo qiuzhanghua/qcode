@@ -241,6 +241,12 @@ Continuation {
 2. **提示卡的位置**。GUI 的提示条在**对话流里**（随 turn 滚动），不是 §2.3 设想的 turn 头
    chip；50 轮以上的黄色「Turns 超限」卡已被它取代（同一张卡同时承担「临近」和
    「已停」，语义不再重复），阈值改由 `budget_hint` 驱动。
+   **一条 `budget_hint` 只属于发出它的那一轮**：新回合的 `turn_started` 会清掉
+   `app.budget_hint`，GUI 也只在回合跑着时渲染这张卡。两边都少不得 —— 否则回放一个几天
+   前跨过 75% 的会话，会把当时的 `已用 N/M 轮` 一直挂在界面上，而 `[agent] max_turns`
+   早就改过了（2026-12-08 现场：`已用 48/64 轮` 挂着，实际上限是 1024）。
+   TUI 的暂停状态行仍然在回合结束后读它，所以清除点放在 `turn_started` 而不是
+   `turn_ended`。
 3. **`ProgressReport` 的字段**比 §2.4 少：`started_at / ended_at` 没做（turn 的
    `started_at` 已在事件流里，另存一份只会漂移），`commands` 只保留命令文本 + 成败。
 4. **`window` 的口径**：`budget_window` 统计的是「会话里已有多少次 pause」，+1 即本次
