@@ -86,7 +86,7 @@ impl RulePickerState {
     pub(crate) fn rule_text(&self, cx: &gpui_kit::App) -> Option<String> {
         match self.kind {
             ScheduleRuleKind::Daily | ScheduleRuleKind::Weekly | ScheduleRuleKind::Monthly => {
-                let clock = self.time.read(cx).time().format("%H:%M");
+                let clock = self.time.read(cx).time().strftime("%H:%M");
                 match self.kind {
                     ScheduleRuleKind::Daily => Some(format!("daily {clock}")),
                     ScheduleRuleKind::Weekly => {
@@ -123,7 +123,7 @@ impl RulePickerState {
             }
             ScheduleRuleKind::Once => {
                 let naive = self.once_picker.read(cx).date_time().start()?;
-                Some(format!("once {}", naive.format("%Y-%m-%d %H:%M")))
+                Some(format!("once {}", naive.strftime("%Y-%m-%d %H:%M")))
             }
             ScheduleRuleKind::Cron => {
                 let expr = self.cron_expr.read(cx).value().trim().to_string();

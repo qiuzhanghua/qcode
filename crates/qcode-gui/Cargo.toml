@@ -24,7 +24,9 @@ qcode-tools = { version = "0.23.1", path = "../qcode-tools" }
 qcode-mcp = { version = "0.23.1", path = "../qcode-mcp" }
 qcode-terminal = { version = "0.23.1", path = "../qcode-terminal" }
 # Spike candidate A (ADR-0037): components, virtual lists, code editor, a11y.
-gpui-kit = "0.10.0"
+# 0.11 起 DatePicker/TimeField 值类型从 chrono 改为 jiff（值类型依赖 jiff 而非 chrono），
+# 0.13 起 open_window 异步化（返回 Task，见 run.rs / shell/view.rs 用法）。
+gpui-kit = "0.13.0"
 qcode-image = { version = "0.23.1", path = "../qcode-image" }
 base64.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "net"] }
@@ -34,8 +36,8 @@ tokio-util.workspace = true
 # gets a diagnostic, since a `.desktop` launch shows them no terminal.
 tracing.workspace = true
 time.workspace = true
-# DatePicker / TimeField 组件的值类型（chrono::NaiveDate / NaiveTime）。
-chrono.workspace = true
+# DatePicker / TimeField 组件的值类型（jiff::civil::Date / Time）。
+jiff.workspace = true
 serde_json.workspace = true
 serde.workspace = true
 # Close-to-tray: grab the native window handle to hide/restore the window.
@@ -73,7 +75,7 @@ tempfile.workspace = true
 # 只为证明「一次 set_locale 同时翻转框架文案」（ADR-0105 §2 的核心主张，也是
 # §1 那个剪贴板 bug 的验收）。已在依赖树里（gpui-kit 的 `component` 特性），
 # 这里只是把边显式化，不新增 crate。
-gpui-component = "0.10.0"
+gpui-component = "0.13.0"
 # Not a duplicate of the [dependencies] entry above: an integration test only
 # sees its own declared deps, and `tests/backend.rs` spawns a real flooding
 # terminal to prove it cannot starve the scheduler's beat (ADR-0062).

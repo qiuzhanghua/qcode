@@ -38,12 +38,10 @@ members = [
 # panicked the GUI on the main thread. The fork decodes the charsets XIM
 # servers actually send and never fails. See ADR-0051.
 xim-ctext = { path = "vendor/xim-ctext" }
-# The Windows VSync thread RedrawWindow-s every tracked HWND on each vsync; a
-# closing window's HWND can be destroyed a tick or two before its raw handle is
-# pruned, logging a spurious ERROR_INVALID_WINDOW_HANDLE to the console. The
-# fork skips destroyed windows with an IsWindow guard. See
-# vendor/gpui-pre-windows/README.qcode.md.
-gpui-pre-windows = { path = "vendor/gpui-pre-windows" }
+# gpui-pre-windows 不再 vendored：0.3.16 起渲染管线抽到 gpui-pre-d3d11（build.rs
+# 已用 CARGO_CFG_TARGET_OS 修正 HLSL 交叉编译门控），且 WindowsWindow::drop 改为
+# 先 unregister 再异步 DestroyWindow，VSync 线程不再对已销毁句柄调用 RedrawWindow，
+# 此前 fork 的两个补丁（IsWindow 守卫 / HLSL 门控）已由上游修复。参见 README 历史。
 
 [workspace.package]
 version = "0.23.1"
@@ -82,6 +80,8 @@ rust-embed = "8.13"
 ulid = "1"
 time = { version = "0.3", features = ["serde", "formatting", "parsing", "macros"] }
 chrono = "0.4"
+# gpui-kit 0.11 起 DatePicker/TimeField 值类型用 jiff（替代 chrono，见 ADR 注记）。
+jiff = "1"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "sync", "time", "net", "io-util", "process", "signal"] }
 tokio-stream = { version = "0.1", features = ["sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }

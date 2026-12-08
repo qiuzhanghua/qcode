@@ -560,16 +560,24 @@ impl Shell {
             crate::setup::wire_close_handler(window, &view, cx);
             view
         });
-        match result {
+        // gpui-kit 0.13: open_window 异步化，结果通过 await 拿回；窗口句柄在
+        // spawn 内写回 `self.settings_window`（原同步 match 不再成立）。
+        #[cfg(target_os = "windows")]
+        let hwnd = settings_hwnd;
+        cx.spawn(async move |shell, cx| match result.await {
             Ok((handle, _view)) => {
-                self.settings_window = Some(handle);
-                #[cfg(target_os = "windows")]
-                {
-                    self.settings_hwnd = settings_hwnd.get();
-                }
+                let _ = shell.update(cx, |shell, cx| {
+                    shell.settings_window = Some(handle);
+                    #[cfg(target_os = "windows")]
+                    {
+                        shell.settings_hwnd = hwnd.get();
+                    }
+                    cx.notify();
+                });
             }
             Err(error) => tracing::warn!(%error, "cannot open settings"),
-        }
+        })
+        .detach();
     }
 
     /// Expand ↔ icon rail (ADR-0063 §1). The one writer for `sidebar_expanded`,

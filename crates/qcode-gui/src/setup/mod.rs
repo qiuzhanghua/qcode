@@ -387,14 +387,16 @@ pub fn run_setup(path: PathBuf, data_dir: PathBuf) {
         // 我们用的是**同一份** rust-i18n，所以这一次 `init` 两边一起生效。
         qcode_i18n::init(language.as_deref());
         let options = window_icon::attach(WindowOptions::default());
-        gpui_kit::open_window(options, cx, |window, cx| {
+        // gpui-kit 0.13: open_window 异步化，builder 必须是 'static 的 move 闭包，
+        // 结果不再同步返回；失败只会记日志（原 expect panic 不再成立）。
+        gpui_kit::open_window(options, cx, move |window, cx| {
             window_icon::identify(window);
             window.activate_window();
             let view = cx.new(|cx| SetupView::new(path, data_dir, true, None, window, cx));
             wire_close_handler(window, &view, cx);
             view
         })
-        .expect("failed to open the setup window");
+        .detach_and_log_err(cx);
     });
 }
 
@@ -413,14 +415,14 @@ pub fn run_settings(path: PathBuf, data_dir: PathBuf) {
         // 我们用的是**同一份** rust-i18n，所以这一次 `init` 两边一起生效。
         qcode_i18n::init(language.as_deref());
         let options = window_icon::attach(WindowOptions::default());
-        gpui_kit::open_window(options, cx, |window, cx| {
+        gpui_kit::open_window(options, cx, move |window, cx| {
             window_icon::identify(window);
             window.activate_window();
             let view = cx.new(|cx| SetupView::new(path, data_dir, false, None, window, cx));
             wire_close_handler(window, &view, cx);
             view
         })
-        .expect("failed to open the settings window");
+        .detach_and_log_err(cx);
     });
 }
 

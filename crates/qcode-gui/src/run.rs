@@ -189,7 +189,12 @@ pub fn run(
                         None => size(px(DEFAULT_WINDOW_WIDTH), px(DEFAULT_WINDOW_HEIGHT)),
                     };
                     WindowOptions {
-                        window_bounds: Some(WindowBounds::centered(size, cx)),
+                        // gpui-kit 0.11: centered 增加 display_id 参数。
+                        window_bounds: Some(WindowBounds::centered(
+                            cx.primary_display().map(|display| display.id()),
+                            size,
+                            cx,
+                        )),
                         ..Default::default()
                     }
                 }
@@ -307,91 +312,103 @@ pub fn run(
             cx.on_action(move |_: &ZoomResetShortcut, cx| {
                 crate::zoom_font_reset_global(&zoom_data_dir, cx);
             });
-            let (window_handle, shell) =
-                gpui_kit::open_window(window_options, cx, move |window, cx| {
-                    window_icon::identify(window);
-                    window.activate_window();
-                    if minimize_on_close {
-                        // 关闭按钮 = 隐藏到托盘（ADR-0052）；真正退出走托盘/菜单。
-                        // 这里持有 `&mut App`，必须用延迟版本，否则 AppKit 在
-                        // `orderOut:` 里同步派发的帧请求会二次借用 App。
-                        window.on_window_should_close(cx, |window, cx| {
-                            tray::hide_window_later(window, cx);
-                            false
-                        });
-                    }
-                    cx.new(|cx| {
-                        Shell::new(
-                            app,
-                            backend,
-                            config_path,
-                            data_dir,
-                            window,
-                            cx,
-                            minimize_on_close,
-                        )
+            // gpui-kit 0.13: open_window 异步化，返回 Task。窗口创建结果在
+            // spawn 里 await 之后再启动轮询与托盘循环（原来同步拿到返回值）。
+            // `open_window` 需要 `&mut App`，而 spawn 的回调拿到 `&mut AsyncApp`，
+            // 所以先 `cx.update` 取回 App 再调用。
+            cx.spawn(async move |cx| {
+                let (window_handle, shell) = cx
+                    .update(|cx| {
+                        gpui_kit::open_window(window_options, cx, move |window, cx| {
+                            window_icon::identify(window);
+                            window.activate_window();
+                            if minimize_on_close {
+                                // 关闭按钮 = 隐藏到托盘（ADR-0052）；真正退出走托盘/菜单。
+                                // 这里持有 `&mut App`，必须用延迟版本，否则 AppKit 在
+                                // `orderOut:` 里同步派发的帧请求会二次借用 App。
+                                window.on_window_should_close(cx, |window, cx| {
+                                    tray::hide_window_later(window, cx);
+                                    false
+                                });
+                            }
+                            cx.new(|cx| {
+                                Shell::new(
+                                    app,
+                                    backend,
+                                    config_path,
+                                    data_dir,
+                                    window,
+                                    cx,
+                                    minimize_on_close,
+                                )
+                            })
+                        })
                     })
-                })
-                .expect("failed to open the window");
+                    .await
+                    .expect("failed to open the window");
 
-            // ADR-0058 §5: the engine's events are drained by a resident loop,
-            // not by `render`. Started here because the entity exists now, and
-            // because a minimized window never reaches a render.
-            shell.update(cx, |shell, cx| shell.start_poll_ticker(cx));
+                // ADR-0058 §5: the engine's events are drained by a resident loop,
+                // not by `render`. Started here because the entity exists now, and
+                // because a minimized window never reaches a render.
+                shell.update(cx, |shell, cx| shell.start_poll_ticker(cx));
 
-            // 没有托盘时这条循环本来不必存在（关窗即退出，`minimize_on_close`
-            // 为假）。但单实例激活（ADR-0084）要有人把请求变成「把窗口拿到
-            // 前台」，而那是同一条队列——所以只要有 `single` 就得跑。没有托盘
-            // 的那一支只是跳过 `update`，行为与从前一致。
-            if tray.is_some() || activated {
-                let tray_rx = tray_rx;
-                cx.spawn(async move |cx| {
-                    let mut last: Option<tray::TraySnapshot> = None;
-                    loop {
-                        while let Ok(command) = tray_rx.try_recv() {
-                            match command {
-                                tray::TrayCommand::ShowWindow => {
-                                    let _ = window_handle.update(cx, |_view, window, cx| {
-                                        // 这里持有 `&mut App`，原生还原/置顶必须
-                                        // 推迟，否则激活事件同步请求帧会二次借用。
-                                        tray::show_window_later(window, cx);
-                                    });
-                                }
-                                tray::TrayCommand::StopCurrent => {
-                                    // 托盘不再有「新建任务」：关窗 = 真隐藏
-                                    // （`tray::hide_window_later`），隐藏时没有键盘
-                                    // 焦点，`cmd-n` / 段头 `+` 都按不到，所以那一路
-                                    // 只剩「显示主窗口」这一个前提。停止留着——它是
-                                    // 窗口不可见时唯一的刹车，删掉等于把托盘降级成
-                                    // 纯状态显示。
-                                    let _ = window_handle.update(cx, |_view, _window, cx| {
-                                        shell.update(cx, |shell, cx| {
-                                            shell.stop();
-                                            cx.notify();
-                                        })
-                                    });
-                                }
-                                tray::TrayCommand::Quit => {
-                                    let _ = window_handle.update(cx, |_view, window, cx| {
-                                        shell.update(cx, |shell, cx| shell.request_quit(window, cx))
-                                    });
+                // 没有托盘时这条循环本来不必存在（关窗即退出，`minimize_on_close`
+                // 为假）。但单实例激活（ADR-0084）要有人把请求变成「把窗口拿到
+                // 前台」，而那是同一条队列——所以只要有 `single` 就得跑。没有托盘
+                // 的那一支只是跳过 `update`，行为与从前一致。
+                if tray.is_some() || activated {
+                    let tray_rx = tray_rx;
+                    cx.spawn(async move |cx| {
+                        let mut last: Option<tray::TraySnapshot> = None;
+                        loop {
+                            while let Ok(command) = tray_rx.try_recv() {
+                                match command {
+                                    tray::TrayCommand::ShowWindow => {
+                                        let _ = window_handle.update(cx, |_view, window, cx| {
+                                            // 这里持有 `&mut App`，原生还原/置顶必须
+                                            // 推迟，否则激活事件同步请求帧会二次借用。
+                                            tray::show_window_later(window, cx);
+                                        });
+                                    }
+                                    tray::TrayCommand::StopCurrent => {
+                                        // 托盘不再有「新建任务」：关窗 = 真隐藏
+                                        // （`tray::hide_window_later`），隐藏时没有键盘
+                                        // 焦点，`cmd-n` / 段头 `+` 都按不到，所以那一路
+                                        // 只剩「显示主窗口」这一个前提。停止留着——它是
+                                        // 窗口不可见时唯一的刹车，删掉等于把托盘降级成
+                                        // 纯状态显示。
+                                        let _ = window_handle.update(cx, |_view, _window, cx| {
+                                            shell.update(cx, |shell, cx| {
+                                                shell.stop();
+                                                cx.notify();
+                                            })
+                                        });
+                                    }
+                                    tray::TrayCommand::Quit => {
+                                        let _ = window_handle.update(cx, |_view, window, cx| {
+                                            shell.update(cx, |shell, cx| {
+                                                shell.request_quit(window, cx)
+                                            })
+                                        });
+                                    }
                                 }
                             }
-                        }
-                        if let Some(tray) = &tray {
-                            let snapshot = cx.update(|cx| shell.read(cx).tray_snapshot());
-                            if last.as_ref() != Some(&snapshot) {
-                                tray.update(snapshot.clone());
-                                last = Some(snapshot);
+                            if let Some(tray) = &tray {
+                                let snapshot = cx.update(|cx| shell.read(cx).tray_snapshot());
+                                if last.as_ref() != Some(&snapshot) {
+                                    tray.update(snapshot.clone());
+                                    last = Some(snapshot);
+                                }
                             }
+                            cx.background_executor()
+                                .timer(std::time::Duration::from_millis(200))
+                                .await;
                         }
-                        cx.background_executor()
-                            .timer(std::time::Duration::from_millis(200))
-                            .await;
-                    }
-                })
-                .detach();
-            }
+                    })
+                    .detach();
+                }
+            })
+            .detach();
         });
 }
 

@@ -205,11 +205,7 @@ impl Shell {
             let mut state = TimeFieldState::new(window, cx)
                 .precision(TimePrecision::Minute)
                 .hour_cycle(HourCycle::H23);
-            state.set_time(
-                chrono::NaiveTime::from_hms_opt(9, 0, 0).expect("09:00"),
-                window,
-                cx,
-            );
+            state.set_time(jiff::civil::time(9, 0, 0, 0), window, cx);
             state
         });
         let interval_secs = cx.new(|cx| {
@@ -232,15 +228,15 @@ impl Shell {
                 .date_format("%Y-%m-%d %H:%M")
                 .time_precision(TimePrecision::Minute)
                 .hour_cycle(HourCycle::H23)
-                .default_time(chrono::NaiveTime::from_hms_opt(9, 0, 0).expect("09:00"));
+                .default_time(jiff::civil::time(9, 0, 0, 0));
             let tomorrow = now_local().date().saturating_add(time::Duration::days(1));
-            let naive = chrono::NaiveDate::from_ymd_opt(
-                tomorrow.year(),
-                tomorrow.month() as u32,
-                tomorrow.day() as u32,
+            let naive = jiff::civil::date(
+                tomorrow.year() as i16,
+                tomorrow.month() as i8,
+                tomorrow.day() as i8,
             )
-            .expect("tomorrow is a real date");
-            state.set_date_time(naive.and_hms_opt(9, 0, 0).expect("09:00"), window, cx);
+            .to_datetime(jiff::civil::time(9, 0, 0, 0));
+            state.set_date_time(naive, window, cx);
             state
         });
         let cron_expr = cx.new(|cx| {
@@ -302,13 +298,14 @@ impl Shell {
                 }
                 Rule::Once { at } => {
                     rule_kind = ScheduleRuleKind::Once;
-                    let naive = chrono::NaiveDate::from_ymd_opt(
-                        at.year(),
-                        at.month() as u32,
-                        at.day() as u32,
-                    )
-                    .and_then(|date| date.and_hms_opt(at.hour() as u32, at.minute() as u32, 0))
-                    .expect("once occurrence is a real date");
+                    let naive =
+                        jiff::civil::date(at.year() as i16, at.month() as i8, at.day() as i8)
+                            .to_datetime(jiff::civil::time(
+                                at.hour() as i8,
+                                at.minute() as i8,
+                                0,
+                                0,
+                            ));
                     once_picker.update(cx, |picker, cx| {
                         picker.set_date_time(naive, window, cx);
                     });
@@ -378,11 +375,7 @@ impl Shell {
             let mut state = TimeFieldState::new(window, cx)
                 .precision(TimePrecision::Minute)
                 .hour_cycle(HourCycle::H23);
-            state.set_time(
-                chrono::NaiveTime::from_hms_opt(9, 0, 0).expect("09:00"),
-                window,
-                cx,
-            );
+            state.set_time(jiff::civil::time(9, 0, 0, 0), window, cx);
             state
         });
         let interval_secs = cx.new(|cx| {
@@ -404,15 +397,15 @@ impl Shell {
                 .date_format("%Y-%m-%d %H:%M")
                 .time_precision(TimePrecision::Minute)
                 .hour_cycle(HourCycle::H23)
-                .default_time(chrono::NaiveTime::from_hms_opt(9, 0, 0).expect("09:00"));
+                .default_time(jiff::civil::time(9, 0, 0, 0));
             let tomorrow = now_local().date().saturating_add(time::Duration::days(1));
-            let naive = chrono::NaiveDate::from_ymd_opt(
-                tomorrow.year(),
-                tomorrow.month() as u32,
-                tomorrow.day() as u32,
+            let naive = jiff::civil::date(
+                tomorrow.year() as i16,
+                tomorrow.month() as i8,
+                tomorrow.day() as i8,
             )
-            .expect("tomorrow is a real date");
-            state.set_date_time(naive.and_hms_opt(9, 0, 0).expect("09:00"), window, cx);
+            .to_datetime(jiff::civil::time(9, 0, 0, 0));
+            state.set_date_time(naive, window, cx);
             state
         });
         let cron_expr = cx.new(|cx| {
@@ -474,7 +467,7 @@ impl Shell {
             ScheduleRuleKind::Daily | ScheduleRuleKind::Weekly | ScheduleRuleKind::Monthly => {
                 // 时间字段读出即格式化，避免在 match 里借用 form（reject_form
                 // 之后要接管它）。
-                let clock = form.time.read(cx).time().format("%H:%M");
+                let clock = form.time.read(cx).time().strftime("%H:%M").to_string();
                 match form.rule_kind {
                     ScheduleRuleKind::Daily => format!("daily {clock}"),
                     ScheduleRuleKind::Weekly => {
@@ -526,7 +519,7 @@ impl Shell {
                         &qcode_i18n::tr("gui.schedule.form.error.once_date_required"),
                     );
                 };
-                format!("once {}", naive.format("%Y-%m-%d %H:%M"))
+                format!("once {}", naive.strftime("%Y-%m-%d %H:%M"))
             }
             ScheduleRuleKind::Cron => format!("cron {}", form.cron_expr.read(cx).value().trim()),
         };
@@ -721,7 +714,7 @@ fn set_time(
 ) {
     field.update(cx, |state, cx| {
         state.set_time(
-            chrono::NaiveTime::from_hms_opt(hour as u32, minute as u32, 0).expect("HH:MM"),
+            jiff::civil::time(hour as i8, minute as i8, 0, 0),
             window,
             cx,
         );
