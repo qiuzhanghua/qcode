@@ -8,7 +8,13 @@ fn write_project(dir: &std::path::Path, rules: &str) {
 }
 
 fn run(workspace: &std::path::Path, data: &std::path::Path) -> String {
+    // 钉死用户配置：标题生成会再花一次模型调用（默认开启），把 mock 按顺序发出的
+    // 脚本吃掉一条。`QCODE_CONFIG` 不钉时读的是开发者自己的配置。
+    let config = data.join("config.toml");
+    std::fs::create_dir_all(data).expect("data dir");
+    std::fs::write(&config, "[session_title]\nenabled = false\n").expect("write config");
     let output = Command::new(env!("CARGO_BIN_EXE_qc"))
+        .env("QCODE_CONFIG", &config)
         .args([
             "run",
             "demo",

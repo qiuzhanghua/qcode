@@ -48,7 +48,9 @@ fn spawn_qc(addr: SocketAddr, dir: &Path, extra: &[&str]) -> Child {
     // would abort `qc` before it ever dials this fake server.
     std::fs::write(
         &config,
-        "[sandbox]\nmode = \"none\"\n\n[providers.openai]\napi_key_env = \"\"\n",
+        "[sandbox]\nmode = \"none\"\n\n[providers.openai]\napi_key_env = \"\"\n\n\
+         # 标题生成会再花一次模型调用，把假服务器的应答顺序打乱。\n\
+         [session_title]\nenabled = false\n",
     )
     .expect("write config");
 

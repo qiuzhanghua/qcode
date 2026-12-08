@@ -11,7 +11,7 @@ fn write(path: &std::path::Path, text: &str) {
 /// These tests are about the approval layer, so they must not depend on
 /// whether the host can apply a kernel sandbox: a nested container cannot, and
 /// the default Landlock backend would then abort `qc` before any approval runs.
-const NO_SANDBOX: &str = "[sandbox]\nmode = \"none\"\n";
+const NO_SANDBOX: &str = "[sandbox]\nmode = \"none\"\n\n[session_title]\nenabled = false\n";
 
 #[test]
 fn policy_file_allows_shell_without_a_tty() {
@@ -90,6 +90,10 @@ fn policy_file_replaces_config_rules() {
         r#"
         [sandbox]
         mode = "none"
+
+        # 标题生成会再花一次模型调用，把这套 mock 脚本吃掉一条。
+        [session_title]
+        enabled = false
 
         [[approval.rules]]
         id = "deny-shell"

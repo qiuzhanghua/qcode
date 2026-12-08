@@ -21,6 +21,14 @@ use std::process::{Command, Stdio};
 /// could change without the behaviour changing.
 fn run_headless(extra: &[&str]) -> String {
     let dir = tempfile::tempdir().expect("temp dir");
+    // 钉死配置：`[session_title]` 默认开启，标题生成会再花一次模型调用，把 mock
+    // provider 按顺序发出的脚本吃掉一条（这些用例断言的是回合行为，不是标题）。
+    // 顺便不再读开发者自己的 `~/.config/qcode/config.toml`。
+    std::fs::write(
+        dir.path().join("config.toml"),
+        "[session_title]\nenabled = false\n",
+    )
+    .expect("write config");
     let mut args = vec![
         "run",
         "demo",
@@ -36,6 +44,7 @@ fn run_headless(extra: &[&str]) -> String {
         // 断言比对的是 mock provider 的夹具文本，而夹具跟着 UI 语言走
         // （I18N.md 不变量 5：测试进程钉 `zh-CN`）。
         .env("QCODE_LANG", "zh-CN")
+        .env("QCODE_CONFIG", dir.path().join("config.toml"))
         .args(&args)
         // The whole point: not a terminal.
         .stdin(Stdio::null())
