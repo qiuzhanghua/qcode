@@ -339,13 +339,33 @@ impl Shell {
             .update(cx, |state, cx| state.scroll_to_end(cx));
     }
 
+    /// 收下一张待发图片；当前模型看不见图片时当场说一句。
+    ///
+    /// 不说的话，用户要到模型开始描述那张占位串（"this model accepts text
+    /// only"）才发现：图确实贴上了、缩略图也在、发送也成功，只有对方没收到。
+    /// 引擎那一侧的行为是对的（ADR-0061 §8：换成占位、图留在日志里，之后换成
+    /// 视觉模型回放还能读），缺的只是把这件事告诉人。
+    fn push_image(&mut self, pending: crate::attachments::PendingAttachment) {
+        if self.backend.images() == Some(false) {
+            let who = self
+                .backend
+                .model()
+                .filter(|model| !model.is_empty())
+                .unwrap_or_else(|| self.ui.app.status.model.clone());
+            self.ui
+                .app
+                .push_notice(qcode_i18n::trp("gui.session.image_not_seen", &[&who]));
+        }
+        self.ui.attachments.push(pending);
+    }
+
     pub(crate) fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
         match qcode_image::clipboard::read_image() {
             // Stored on the spot, so the composer can show the thumbnail and a
             // failed paste fails here instead of at send time (ADR-0061 §4).
             Ok(image) => {
                 match crate::attachments::attach_image(&self.data_dir, &image.png, "pasted image") {
-                    Ok(pending) => self.ui.attachments.push(pending),
+                    Ok(pending) => self.push_image(pending),
                     Err(error) => self.ui.app.push_notice(error),
                 }
             }
@@ -369,7 +389,7 @@ impl Shell {
     /// reference in the message text, which is what the model can read today.
     pub(crate) fn add_path(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         match crate::attachments::attach_image_path(&self.data_dir, &path) {
-            Ok(Some(pending)) => self.ui.attachments.push(pending),
+            Ok(Some(pending)) => self.push_image(pending),
             Ok(None) => match crate::attachments::attach_file(&self.data_dir, &path) {
                 Ok(pending) => self.ui.files.push(pending),
                 Err(error) => self.ui.app.push_notice(error),

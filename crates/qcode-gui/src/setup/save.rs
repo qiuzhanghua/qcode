@@ -343,14 +343,13 @@ impl SetupView {
                             },
                             // Bool column: the switch has only two states, so
                             // "inherit from the catalog" is not representable
-                            // here — `images_override` writes an explicit value
+                            // here — `images_from_row` writes an explicit value
                             // only when it disagrees with the catalog, so a save
                             // that never touched this switch cannot freeze
-                            // today's catalog answer into the file.
-                            images: images_override(
-                                &name,
-                                row.bools.get("images").copied().unwrap_or(false),
-                            ),
+                            // today's catalog answer into the file. A row that
+                            // never rendered the switch (`add_provider_preset`
+                            // does that) inherits instead of reading as "off".
+                            images: images_from_row(&name, row.bools.get("images").copied()),
                             stream_usage: row.bools.get("stream_usage").copied().unwrap_or(true),
                             // One `key = value` per line; the value is JSON
                             // when it parses, otherwise kept as a plain string

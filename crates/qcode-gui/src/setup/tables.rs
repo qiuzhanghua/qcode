@@ -453,7 +453,17 @@ impl SetupView {
                 ("extra_body", String::new()),
                 ("__key", String::new()),
             ],
-            [("stream_usage", true)],
+            [
+                ("stream_usage", true),
+                // 这一列必须一起给：行里没有它时，旧的保存路径会读成 `false`，
+                // 把 catalog 说「支持图片」的路由（deepseek）冻成
+                // `images = false`。见 `images_from_row`。
+                (
+                    "images",
+                    qcode_kernel::config::catalog_entry(&route_id)
+                        .is_some_and(|entry| entry.images),
+                ),
+            ],
             [("protocol", protocol.as_str().to_string())],
             window,
             cx,

@@ -231,6 +231,16 @@ pub trait Backend {
     fn sandbox(&self) -> Option<String> {
         None
     }
+    /// Whether the route in use can take pictures at all.
+    ///
+    /// `None` = unknown (no kernel assembled). The composer asks before it lets
+    /// a picture sit there silently: when this is `false` the engine replaces
+    /// every image with "[image omitted: this model accepts text only]" before
+    /// the request, so the user would otherwise find out only from a model that
+    /// describes the placeholder instead of the screenshot.
+    fn images(&self) -> Option<bool> {
+        None
+    }
     fn try_recv(&mut self) -> Option<SessionEvent>;
     /// The live skill index, when a kernel is assembled (ADR-0110 §2).
     ///
@@ -402,6 +412,10 @@ pub struct LocalBackend {
     model: String,
     provider: String,
     sandbox: String,
+    /// 这个路由能不能收图片（`Resolved::images`，切模型时跟着换）。
+    images: bool,
+    /// 用来在切路由时重算上面那个值（与 `build_provider_for` 读同一份配置）。
+    config_path: PathBuf,
     store: SessionStore,
     /// Entries that could not be resolved, so a typo is visible rather than
     /// looking like "no schedules configured".
@@ -415,12 +429,34 @@ pub struct LocalBackend {
     skill_index: std::sync::Arc<qcode_tools::skills::SkillIndex>,
 }
 
+/// Whether `route` can take pictures, resolved the same way `build_provider_for`
+/// does: `providers.<route>.images` first, the catalog second, "text only" for a
+/// route nobody knows.
+///
+/// `None` means the config could not be read or resolved at all — the caller
+/// keeps the previous answer instead of claiming a capability it cannot check.
+fn route_images(config_path: &Path, route: &str, model: &str) -> Option<bool> {
+    let config = qcode_kernel::config::load(config_path).ok()?;
+    let overrides = qcode_kernel::config::Overrides {
+        provider: Some(route.to_string()),
+        // 带上要切过去的模型：`resolve` 需要一个模型才能出结果，而调用方
+        // 手上正好有它。
+        model: (!model.is_empty()).then(|| model.to_string()),
+        ..Default::default()
+    };
+    let resolved =
+        qcode_kernel::config::resolve(&config, &overrides, &|key| std::env::var(key).ok()).ok()?;
+    Some(resolved.images)
+}
+
 impl LocalBackend {
     pub fn new(engine: Engine) -> Self {
         let cwd = engine.workspace.clone();
         let model = engine.model.clone();
         let provider = engine.provider_name.clone();
         let sandbox = engine.sandbox.clone();
+        let images = engine.provider.capabilities().images;
+        let config_path = engine.config_path.clone();
         let store = engine.store.clone();
         let schedule_errors = engine.schedule_errors.clone();
         let skill_index = engine.skill_index.clone();
@@ -432,6 +468,8 @@ impl LocalBackend {
             model,
             provider,
             sandbox,
+            images,
+            config_path,
             store,
             schedule_errors,
             commands: ui.commands,
@@ -645,6 +683,11 @@ impl Backend for LocalBackend {
     }
 
     fn set_model(&mut self, provider: String, model: String) {
+        // 换路由就换了能力：从 deepseek 切到文本模型之后，输入框得当场知道
+        // 「图不会送出去」，而不是等下一张图被换成占位串才让人发现。
+        if provider != self.provider {
+            self.images = route_images(&self.config_path, &provider, &model).unwrap_or(self.images);
+        }
         self.provider = provider.clone();
         self.model = model.clone();
         self.send(UiCommand::SetModel { provider, model });
@@ -662,11 +705,64 @@ impl Backend for LocalBackend {
         Some(self.sandbox.clone())
     }
 
+    fn images(&self) -> Option<bool> {
+        Some(self.images)
+    }
+
     fn try_recv(&mut self) -> Option<SessionEvent> {
         self.events.try_recv().ok()
     }
 
     fn skill_index(&self) -> Option<std::sync::Arc<qcode_tools::skills::SkillIndex>> {
         Some(self.skill_index.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::route_images;
+
+    fn write_config(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
+        let path = dir.join("config.toml");
+        std::fs::write(&path, body).expect("write config");
+        path
+    }
+
+    /// 切路由要立刻知道新路由收不收图片，否则用户得等模型开始念占位串才发现。
+    ///
+    /// 这条走的是与 `build_provider_for` 同一条解析路径：`providers.<route>.images`
+    /// 覆盖 catalog，catalog 覆盖「文本模型」兜底。2026-12-08 的现场正是这条路
+    /// 的相反方向——配置文件里一个 `images = false` 让 deepseek 丢掉了视觉能力。
+    #[test]
+    fn a_route_reports_whether_it_takes_pictures() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        // 1) 显式覆盖关掉：即便 catalog 说 deepseek 支持图片，也以配置为准。
+        let path = write_config(
+            dir.path(),
+            "[providers.deepseek]\nbase_url = \"https://api.deepseek.com/v1\"\n\
+             api_key_env = \"DEEPSEEK_API_KEY\"\nimages = false\n",
+        );
+        assert_eq!(
+            route_images(&path, "deepseek", "deepseek-flash"),
+            Some(false)
+        );
+
+        // 2) 不写这一键：继承 catalog（deepseek → true）。
+        let path = write_config(
+            dir.path(),
+            "[providers.deepseek]\nbase_url = \"https://api.deepseek.com/v1\"\n\
+             api_key_env = \"DEEPSEEK_API_KEY\"\n",
+        );
+        assert_eq!(
+            route_images(&path, "deepseek", "deepseek-flash"),
+            Some(true)
+        );
+
+        // 3) catalog 里没有的路由：默认文本模型，显式打开才收图。
+        let path = write_config(
+            dir.path(),
+            "[providers.gw]\nbase_url = \"http://127.0.0.1:6573/v1\"\n",
+        );
+        assert_eq!(route_images(&path, "gw", "some-model"), Some(false));
     }
 }

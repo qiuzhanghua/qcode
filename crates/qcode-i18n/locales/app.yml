@@ -957,6 +957,9 @@ gui:
     empty_task:
       en: This task has no content yet; just ask
       zh-CN: 当前任务还没有内容，直接提问即可
+    image_not_seen:
+      en: "%{0} cannot take pictures: this one will be replaced by a placeholder before the request. Switch to a model that accepts images, or turn on the route's “Images” switch in Settings."
+      zh-CN: "%{0} 收不了图片：这张会在发出前被换成占位说明。要么换成支持图片的模型，要么在 Settings 里把该路由的「接受图片」打开。"
     resumed_unsent:
       en: Continuing the unsent new task
       zh-CN: 继续未发送的新任务
