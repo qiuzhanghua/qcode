@@ -296,25 +296,30 @@ mod tests {
 
     #[test]
     fn success_page_is_a_valid_http_response() {
-        qcode_i18n::pin_for_tests();
+        // 别钉语言，也别把中文文案写死在这里：`qcode-i18n` 的语言是**进程级**
+        // 的，`pin_for_tests()` 一旦被本模块调用，同一进程里 `config::tests` 那
+        // 批断言英文文案的用例就随机变红（谁先跑谁赢）。
+        // 这条只要「页面里带的是这个 key 的文案」，用什么语言由当前进程决定。
+        let headline = qcode_i18n::tr("provider.tj.callback_success").to_string();
         let (mut browser, mut server) = socket_pair();
         write_success_page(&mut server, "provider.tj.callback_success").unwrap();
         drop(server);
         let mut response = String::new();
         browser.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 200 OK"));
-        assert!(response.contains("登录成功"));
+        assert!(response.contains(&headline), "{response}");
     }
 
     #[test]
     fn rejection_page_is_a_400_with_its_own_headline() {
-        qcode_i18n::pin_for_tests();
+        // 同上：不钉语言，按当前语言取文案。
+        let headline = qcode_i18n::tr("provider.tj.callback_rejected").to_string();
         let (mut browser, mut server) = socket_pair();
         write_error_page(&mut server, "provider.tj.callback_rejected").unwrap();
         drop(server);
         let mut response = String::new();
         browser.read_to_string(&mut response).unwrap();
         assert!(response.starts_with("HTTP/1.1 400 Bad Request"));
-        assert!(response.contains("回调校验失败"));
+        assert!(response.contains(&headline), "{response}");
     }
 }
