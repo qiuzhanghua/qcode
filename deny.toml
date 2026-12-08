@@ -11,21 +11,16 @@ version = 2
 # A yanked release can disappear from the registry at any time; do not ship it.
 yanked = "deny"
 ignore = [
-    # ratatui 0.29 (still pinned) pulls the unmaintained `paste` proc macro.
-    # Compile-time only, no known vulnerability; revisit when ratatui moves to
-    # 0.30. The pin no longer exists to match tui-textarea (that dependency was
-    # removed 2026-11-14) — it is just "one ratatui per process" now.
-    "RUSTSEC-2024-0436",
-    # GUI/accesskit transitive graph (2026-10): no fixed release exists yet.
-    # None are used on a request path outside the desktop dependency tree.
-    "RUSTSEC-2024-0384", # instant
-    "RUSTSEC-2025-0134", # rustls-pemfile
-    "RUSTSEC-2026-0206", # rustybuzz
-    "RUSTSEC-2026-0192", # ttf-parser
-    # RUSTSEC-2026-0370..0372 — zbus 的那一组，同上。
-    "RUSTSEC-2026-0370", # zvariant
-    "RUSTSEC-2026-0371", # zbus_names
-    "RUSTSEC-2026-0372", # zvariant_derive
+    # 曾经的 GUI/accesskit 传递依赖豁免（instant / rustls-pemfile / rustybuzz /
+    # ttf-parser）与 `paste`（RUSTSEC-2024-0436）于 2026-12-08 清掉：这几个 crate
+    # 仍在依赖树里，但公告的已修复区间或撤回已经覆盖了锁定版本，cargo-deny 因此对
+    # 每条都报「no crate matched advisory criteria」——留着只会让门禁红。
+    # 若哪天重新变红，说明锁定的版本落回了受影响区间，按新公告重新评估。
+    #
+    # zbus / zvariant 那一组（RUSTSEC-2026-0370..0372）也全部清掉了：锁定版本
+    # `zvariant 5.15.1` / `zbus_names 4.3.5` / `zvariant_derive 5.15.1` 已不在
+    # 受影响区间。若哪天重新变红，按新公告重新评估（这一组都是 Linux 桌面后端的
+    # 传递依赖）。
     # chrono 全版本失去维护（2026-09-14，`informational`，`patched = []`——没有
     # 任何版本可升级到，也没有漏洞本身，官方建议换 `jiff` 或 `time`）。
     #
