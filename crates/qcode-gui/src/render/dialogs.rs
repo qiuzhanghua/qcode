@@ -992,6 +992,33 @@ impl Shell {
             .child(Input::new(input).w_full())
     }
 
+    /// 与 [`Self::form_field`] 同构，但输入框只有下边框：提问面板里的手动
+    /// 输入统一成这个样式（输入框自身的边框去掉，外框只保留下边框）。
+    fn form_field_underline(
+        &self,
+        cx: &Context<Self>,
+        label: &str,
+        input: &Entity<InputState>,
+    ) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .text_size(sp(CAPTION_SIZE))
+                    .text_color(cx.theme().muted_foreground)
+                    .child(label.to_string()),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    .child(Input::new(input).bordered(false)),
+            )
+    }
+
     /// 提问面板里「周期」题的结构化选择器：类型下拉 + 各自参数，与定时任务
     /// 编辑表单的周期区同构。选择结果在提交时由 `RulePickerState::rule_text`
     /// 拼成规范表达式回填给 `schedule_create` 工具。
@@ -1035,7 +1062,7 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(self.form_field(
+                    .child(self.form_field_underline(
                         cx,
                         &qcode_i18n::tr("gui.schedule.form.field.monthly_day"),
                         &day,
@@ -1056,7 +1083,7 @@ impl Shell {
                     .into_any_element()
             }
             ScheduleRuleKind::Interval => self
-                .form_field(
+                .form_field_underline(
                     cx,
                     &qcode_i18n::tr("gui.schedule.form.field.interval_secs"),
                     &rule.interval_secs,
@@ -1078,7 +1105,7 @@ impl Shell {
                     .into_any_element()
             }
             ScheduleRuleKind::Cron => self
-                .form_field(
+                .form_field_underline(
                     cx,
                     &qcode_i18n::tr("gui.schedule.form.field.cron"),
                     &rule.cron_expr,

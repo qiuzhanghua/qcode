@@ -346,6 +346,13 @@ gui:
       progress:
         en: "Question %{0} of %{1}"
         zh-CN: 第 %{0} 题，共 %{1} 题
+      # 题目类型标注：单选 / 多选，显示在题目文字前面。
+      single:
+        en: (single select)
+        zh-CN: （单选）
+      multi:
+        en: (multi select)
+        zh-CN: （多选）
       pick_dir:
         en: Choose directory
         zh-CN: 选择目录

@@ -656,6 +656,91 @@ impl Shell {
         strip
     }
 
+    /// 提问面板的手动输入区：只有下边框的输入框（默认一行，超长自动换行；
+    /// 换行后仍只保留下边框）。自由文本题与「其他」题共用。工作目录类提问
+    /// 在输入框上方放「选择目录」按钮。`state` 为空（输入框未创建）时不渲染。
+    fn render_question_input(
+        &self,
+        cx: &mut Context<Self>,
+        state: Option<&QuestionInputState>,
+        pick_directory: bool,
+    ) -> AnyElement {
+        let Some(state) = state else {
+            return div().into_any_element();
+        };
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap_1()
+            // 工作目录类提问：输入框上方放「选择目录」按钮，弹系统对话框。
+            .when(pick_directory, |this| {
+                this.child(
+                    div().flex().flex_row().justify_start().child(
+                        Button::new("question-pick-dir")
+                            .label(qcode_i18n::tr("gui.main.question.pick_dir"))
+                            .on_click(cx.listener(|this, _event, window, cx| {
+                                this.question_pick_directory(window, cx);
+                            })),
+                    ),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .border_b_1()
+                    .border_color(cx.theme().border)
+                    // appearance(false)：去掉输入框自己的白底，否则悬浮时
+                    // 外层「其他」单元的灰色会被它盖住。
+                    .child(
+                        Textarea::new(&state.input)
+                            .bordered(false)
+                            .appearance(false),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    /// 选项行前的标记：单选画圆点（●/○），多选画一个小方框（选中打勾，不
+    /// 填色——对钩本身就够标识）。用固定尺寸的图形而不是字体字符——`☑`/`☐`
+    /// 这类字符在字体回退时字形度量会把行高撑高（多选选中后行变高的根因），
+    /// 画出来的方框既小又稳。
+    fn render_question_marker(&self, multi_select: bool, selected: bool) -> impl IntoElement {
+        let mark_color = rgb(0x9ca3af);
+        if multi_select {
+            div()
+                .w(px(10.0))
+                .h(px(10.0))
+                .rounded(px(3.0))
+                .border_1()
+                .border_color(if selected { rgb(0x000000) } else { mark_color })
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(sp(10.0))
+                        .line_height(sp(12.0))
+                        .text_color(rgb(0x000000))
+                        .child(if selected { "✓" } else { "" }),
+                )
+        } else {
+            div()
+                .w(px(18.0))
+                .h(px(18.0))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    div()
+                        .text_size(sp(14.0))
+                        .line_height(sp(18.0))
+                        .text_color(if selected { rgb(0x000000) } else { mark_color })
+                        .child(if selected { "●" } else { "○" }),
+                )
+        }
+    }
+
     pub(crate) fn render_main(
         &mut self,
         window: &mut Window,
@@ -705,16 +790,16 @@ impl Shell {
             self.ui.question_ticker = true;
             self.tick_question(cx);
         }
-        // 自由文本提问需要输入框：无选项的题，或点了「其他」要自己输入的题；
-        // 周期题（`schedule_rule`）走结构化选择器，不需要输入框。实体按
+        // 提问面板需要输入框：自由文本题与带选项题都要（带选项题的输入框
+        // 常驻在「其他」行下面，不点「其他」也直接可用）；周期题
+        // （`schedule_rule`）走结构化选择器，不需要输入框。实体按
         // 「面板 call_id + 题目序号」懒创建，面板换题或关闭时丢弃重建（输入框
         // 跟着题目走，不串题）。
         let input_need = self.ui.question.as_ref().map(|panel| {
-            let question = panel.current();
             (
                 panel.view.call_id.clone(),
                 panel.index,
-                (question.options.is_empty() || panel.is_other()) && !question.schedule_rule,
+                !panel.current().schedule_rule,
             )
         });
         if let Some((call_id, index, true)) = &input_need
@@ -727,7 +812,8 @@ impl Shell {
         {
             let input = cx.new(|cx| {
                 TextareaState::new(window, cx)
-                    .auto_grow(2, 4)
+                    // 默认一行，输入超长后自动换行（1..6 行），换行后仍只有下边框。
+                    .auto_grow(1, 6)
                     .placeholder(qcode_i18n::tr("gui.main.answer_placeholder").to_string())
             });
             let subscription = cx.subscribe(&input, |shell, input, event: &InputEvent, cx| {
@@ -747,10 +833,12 @@ impl Shell {
                 index: *index,
                 _subscription: subscription,
             });
-        } else if self.ui.question.as_ref().is_none_or(|panel| {
-            let question = panel.current();
-            !((question.options.is_empty() || panel.is_other()) && !question.schedule_rule)
-        }) {
+        } else if self
+            .ui
+            .question
+            .as_ref()
+            .is_none_or(|panel| panel.current().schedule_rule)
+        {
             self.ui.question_input = None;
         }
         // 周期题的选择器状态：按「call_id + 题目序号」懒创建。翻到别的题目时
@@ -1025,8 +1113,10 @@ impl Shell {
                         round_hint_visible.then(|| {
                                 // 和权限问询同款卡片：黄色 title「预算接近上限」，
                                 // 内容区为当前用量，两个按钮：新建任务 / 忽略。
+                                // 与提问 / 报错框统一宽度（比满宽窄 1/10）。
                                 div()
-                                    .w_full()
+                                    .w(relative(0.9))
+                                    .mx_auto()
                                     .rounded_t(px(10.0))
                                     .border_1()
                                     .border_color(border)
@@ -1092,6 +1182,7 @@ impl Shell {
                                                     .pt_1()
                                                     .flex()
                                                     .flex_row()
+                                                    .justify_end()
                                                     .gap_2()
                                                     .child(
                                                         Button::new("round-hint-new-task")
@@ -1192,7 +1283,7 @@ impl Shell {
                                 ],
                             );
                             div()
-                                // 与提问面板同宽：左右各收窄 5%，居中。
+                                // 与报错 / 提示框统一宽度：比满宽窄 1/10。
                                 .w(relative(0.9))
                                 .mx_auto()
                                 .rounded_t(px(10.0))
@@ -1269,6 +1360,7 @@ impl Shell {
                                             div()
                                                 .flex()
                                                 .flex_row()
+                                                .justify_end()
                                                 .gap_2()
                                                 .child(
                                                     Button::new("allow").label(qcode_i18n::tr("gui.main.approval.allow"))
@@ -1301,14 +1393,16 @@ impl Shell {
                     )
                     .children(
                         // 提问面板：模型在 ask_user 工具里向用户提问。一次一
-                        // 题、分页器切换；选项即按钮（单选=radio，多选=checkbox
-                        // 语义）；超时后翻为 continued，回答改走消息通道。
+                        // 题、分页器切换；选项是左对齐的无边框行（单选=radio，
+                        // 多选=checkbox 语义）；超时后翻为 continued，回答改走
+                        // 消息通道。
                         self.ui.question.as_ref().map(|panel| {
                             let question = panel.current();
                             let count = panel.view.questions.len();
                             let index = panel.index;
                             let is_last = index + 1 == count;
                             let continued = panel.continued;
+                            let state_input = self.ui.question_input.as_ref();
                             let header_color = if continued {
                                 rgb(0x94a3b8)
                             } else {
@@ -1348,161 +1442,221 @@ impl Shell {
                                     div()
                                         .px_3()
                                         .pb_2()
+                                        .pt_2()
                                         .flex()
                                         .flex_col()
                                         .gap_2()
+                                        // 模型填的 header / detail 是「开场问题」、
+                                        // 「随便选一项…」这类客套话，不展示；题号/
+                                        // 进度挪到左下角。
+                                        // 题目前面标注类型：单选 / 多选。
                                         .child(
                                             div()
-                                                .text_size(sp(12.0))
-                                                .line_height(sp(20.0))
-                                                .text_color(rgb(0x888888))
-                                                .child(qcode_i18n::trp(
-                                                    "gui.main.question.progress",
-                                                    &[index.to_string(), count.to_string()],
-                                                )),
-                                        )
-                                        .children(question.header.clone().map(|header| {
-                                            div()
-                                                .text_size(sp(12.0))
-                                                .line_height(sp(20.0))
-                                                .text_color(rgb(0x888888))
-                                                .child(header)
-                                        }))
-                                        .child(
-                                            div()
+                                                .flex()
+                                                .flex_row()
+                                                .gap_1()
                                                 .text_size(sp(15.0))
                                                 .line_height(sp(24.0))
-                                                .text_color(rgb(0x000000))
-                                                .child(question.question.clone()),
+                                                .child(
+                                                    div()
+                                                        .text_color(rgb(0x888888))
+                                                        .child(qcode_i18n::tr(if question
+                                                            .multi_select
+                                                        {
+                                                            "gui.main.question.multi"
+                                                        } else {
+                                                            "gui.main.question.single"
+                                                        })),
+                                                )
+                                                .child(
+                                                    div()
+                                                        // flex_1 + min_w_0：题目超长时在
+                                                        // 剩余宽度内换行，而不是画出卡片。
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_color(rgb(0x000000))
+                                                        .child(question.question.clone()),
+                                                ),
                                         )
-                                        .children(question.detail.clone().map(|detail| {
-                                            div()
-                                                .text_size(sp(13.0))
-                                                .line_height(sp(22.0))
-                                                .text_color(rgb(0x666666))
-                                                .child(detail)
-                                        }))
                                         .children(question.options.iter().enumerate().map(
                                             |(i, option)| {
                                                 let selected = panel.is_selected(i);
-                                                let marker = if selected {
-                                                    if question.multi_select {
-                                                        "☑ "
-                                                    } else {
-                                                        "● "
-                                                    }
-                                                } else if question.multi_select {
-                                                    "☐ "
-                                                } else {
-                                                    "○ "
-                                                };
-                                                Button::new(format!("question-option-{i}"))
-                                                    .label(format!("{marker}{}", option.label))
-                                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                                        this.question_toggle(i, cx);
-                                                    }))
+                                                // 选项做成左对齐行：无边框、悬浮变
+                                                // 灰，选中靠前面的标记区分，字号比按钮
+                                                // 大一号。
+                                                div()
+                                                    .id(format!("question-option-row-{i}"))
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded(px(6.0))
+                                                    .cursor_pointer()
+                                                    .text_size(sp(14.0))
+                                                    .line_height(sp(22.0))
+                                                    .hover(|style| {
+                                                        style.bg(rgb(0x888888).opacity(0.2))
+                                                    })
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _window, cx| {
+                                                            this.question_toggle(i, cx);
+                                                        },
+                                                    ))
+                                                    .child(self.render_question_marker(
+                                                        question.multi_select,
+                                                        selected,
+                                                    ))
+                                                    // flex_1 + min_w_0：选项文字超长时在
+                                                    // 剩余宽度内换行，而不是画出卡片。
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .min_w_0()
+                                                            .child(option.label.clone()),
+                                                    )
                                             },
                                         ))
                                         // 每个带选项的题都多一个「其他」：用户可以不
                                         // 选 LLM 给的选项，自己输入回答（单选时输入
-                                        // 覆盖选项，多选时作为补充）。
+                                        // 覆盖选项，多选时作为补充）。只有下边框的
+                                        // 输入框和「其他」文字保持在同一行（常驻显示，
+                                        // 不是点「其他」才弹出来）。
                                         .children(
                                             (!question.options.is_empty()
                                                 && !question.schedule_rule)
                                             .then(|| {
                                                 let other = panel.is_other();
-                                                let marker = if other {
-                                                    if question.multi_select {
-                                                        "☑ "
-                                                    } else {
-                                                        "● "
-                                                    }
-                                                } else if question.multi_select {
-                                                    "☐ "
-                                                } else {
-                                                    "○ "
-                                                };
-                                                Button::new("question-option-other")
-                                                    .label(format!(
-                                                        "{marker}{}",
-                                                        qcode_i18n::tr(
-                                                            "gui.main.question.other"
-                                                        )
-                                                    ))
-                                                    .on_click(cx.listener(|this, _, _window, cx| {
-                                                        this.question_toggle_other(cx);
-                                                    }))
-                                            }),
-                                        )
-                                        .children(self.ui.question_input.as_ref().map(|state| {
-                                            div()
-                                                .w_full()
-                                                .flex()
-                                                .flex_col()
-                                                .gap_1()
-                                                // 工作目录类提问：输入框上方放
-                                                // 「选择目录」按钮，弹系统对话框。
-                                                .when(question.pick_directory, |this| {
-                                                    this.child(
+                                                // 「其他」+ 同一行的输入框合成一个悬浮
+                                                // 单元：鼠标停在任一处（含输入框），整个
+                                                // 单元一起变灰，不再只亮行不亮框。
+                                                div()
+                                                    .id("question-option-other")
+                                                    .w_full()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .px_2()
+                                                    .py_1()
+                                                    .rounded(px(6.0))
+                                                    .hover(|style| {
+                                                        style.bg(rgb(0x888888).opacity(0.2))
+                                                    })
+                                                    .child(
                                                         div()
+                                                            .id("question-option-other-toggle")
                                                             .flex()
                                                             .flex_row()
-                                                            .justify_start()
-                                                            .child(
-                                                                Button::new("question-pick-dir")
-                                                                    .label(qcode_i18n::tr("gui.main.question.pick_dir"))
-                                                                    .on_click(cx.listener(
-                                                                        |this,
-                                                                         _event,
-                                                                         window,
-                                                                         cx| {
-                                                                            this.question_pick_directory(
-                                                                                window, cx,
-                                                                            );
-                                                                        },
-                                                                    )),
-                                                            ),
+                                                            .items_center()
+                                                            .gap_1()
+                                                            .cursor_pointer()
+                                                            .text_size(sp(14.0))
+                                                            .line_height(sp(22.0))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _window, cx| {
+                                                                    this.question_toggle_other(cx);
+                                                                },
+                                                            ))
+                                                            .child(self.render_question_marker(
+                                                                question.multi_select,
+                                                                other,
+                                                            ))
+                                                            .child(div().child(qcode_i18n::tr(
+                                                                "gui.main.question.other",
+                                                            ))),
                                                     )
-                                                })
-                                                .child(Textarea::new(&state.input))
-                                        }))
+                                                    .child(
+                                                        div()
+                                                            .flex_1()
+                                                            .border_b_1()
+                                                            .border_color(border)
+                                                            .when_some(state_input, |this, state| {
+                                                                this.child(
+                                                                    Textarea::new(&state.input)
+                                                                        .bordered(false)
+                                                                        // appearance(false)：不画
+                                                                        // 白底，悬浮灰才能透过来。
+                                                                        .appearance(false),
+                                                                )
+                                                            }),
+                                                    )
+                                            }),
+                                        )
+                                        // 自由文本题：题目下方直接放输入框。
+                                        .children(
+                                            (question.options.is_empty()
+                                                && !question.schedule_rule)
+                                            .then(|| {
+                                                self.render_question_input(
+                                                    cx,
+                                                    state_input,
+                                                    question.pick_directory,
+                                                )
+                                            }),
+                                        )
                                         // 周期题：结构化选择器（类型下拉 + 参数），
                                         // 与定时任务编辑表单的周期区同构。
                                         .children(question.schedule_rule.then(|| {
                                             self.render_question_rule_picker(cx)
                                         }))
+                                        // 底行：题号/进度在左下角，动作按钮在右下角。
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_row()
+                                                .items_center()
                                                 .gap_2()
-                                                .children((index > 0).then(|| {
-                                                    Button::new("question-back")
-                                                        .label(qcode_i18n::tr("gui.main.question.back"))
-                                                        .on_click(cx.listener(|this, _, _window, cx| {
-                                                            this.question_back(cx);
-                                                        }))
-                                                }))
                                                 .child(
-                                                    Button::new("question-skip")
-                                                        .label(qcode_i18n::tr("gui.main.question.skip"))
-                                                        .on_click(cx.listener(|this, _, _window, cx| {
-                                                            this.question_skip(cx);
-                                                        })),
+                                                    div()
+                                                        .flex_1()
+                                                        .text_size(sp(12.0))
+                                                        .line_height(sp(20.0))
+                                                        .text_color(rgb(0x888888))
+                                                        .child(qcode_i18n::trp(
+                                                            "gui.main.question.progress",
+                                                            // 题号从 1 起算，不是 0。
+                                                            &[
+                                                                (index + 1).to_string(),
+                                                                count.to_string(),
+                                                            ],
+                                                        )),
                                                 )
-                                                .child(if is_last {
-                                                    Button::new("question-submit")
-                                                        .label(qcode_i18n::tr("gui.main.question.submit"))
-                                                        .on_click(cx.listener(|this, _, _window, cx| {
-                                                            this.question_submit(cx);
+                                                .child(
+                                                    div()
+                                                        .flex()
+                                                        .flex_row()
+                                                        .gap_2()
+                                                        .children((index > 0).then(|| {
+                                                            Button::new("question-back")
+                                                                .label(qcode_i18n::tr("gui.main.question.back"))
+                                                                .on_click(cx.listener(|this, _, _window, cx| {
+                                                                    this.question_back(cx);
+                                                                }))
                                                         }))
-                                                } else {
-                                                    Button::new("question-next")
-                                                        .label(qcode_i18n::tr("gui.main.question.next"))
-                                                        .on_click(cx.listener(|this, _, _window, cx| {
-                                                            this.question_next(cx);
-                                                        }))
-                                                }),
+                                                        .child(
+                                                            Button::new("question-skip")
+                                                                .label(qcode_i18n::tr("gui.main.question.skip"))
+                                                                .on_click(cx.listener(|this, _, _window, cx| {
+                                                                    this.question_skip(cx);
+                                                                })),
+                                                        )
+                                                        .child(if is_last {
+                                                            Button::new("question-submit")
+                                                                .label(qcode_i18n::tr("gui.main.question.submit"))
+                                                                .on_click(cx.listener(|this, _, _window, cx| {
+                                                                    this.question_submit(cx);
+                                                                }))
+                                                        } else {
+                                                            Button::new("question-next")
+                                                                .label(qcode_i18n::tr("gui.main.question.next"))
+                                                                .on_click(cx.listener(|this, _, _window, cx| {
+                                                                    this.question_next(cx);
+                                                                }))
+                                                        }),
+                                                ),
                                         ),
                                 )
                         }),
@@ -1532,7 +1686,7 @@ impl Shell {
                                     &self.ui.app.status.provider,
                                 ) && message == oauth2_not_signed_in;
                             div()
-                                // 与提问面板同宽：左右各收窄 5%，居中。
+                                // 与提问面板同宽：比满宽窄 1/10，居中。
                                 .w(relative(0.9))
                                 .mx_auto()
                                 .rounded_t(px(10.0))
@@ -1578,6 +1732,7 @@ impl Shell {
                                             div()
                                                 .flex()
                                                 .flex_row()
+                                                .justify_end()
                                                 .gap_2()
                                                 .children(show_tj_login.then(|| {
                                                     Button::new("tj-login")
