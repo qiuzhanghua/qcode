@@ -524,7 +524,7 @@ impl Shell {
                 div()
                     .flex_1()
                     .min_w(px(0.0))
-                    .text_size(sp(BODY_SIZE))
+                    .text_size(sp(SECONDARY_SIZE))
                     .child(value.to_string()),
             )
     }
@@ -701,6 +701,11 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    // 占满浮窗剩余高度（父面板是固定高度 + overflow_hidden，
+                    // flex_grow 能拿到确定高度，min_h_0 允许收缩），
+                    // 保证任务内容盒始终撑满、字数少时留白在盒内而不是盒外。
+                    .flex_grow(1.0)
+                    .min_h_0()
                     .child(
                         div()
                             .text_size(sp(CAPTION_SIZE))
@@ -708,18 +713,16 @@ impl Shell {
                             .child(qcode_i18n::tr("gui.schedule.detail.log.detail_prompt")),
                     )
                     .child(
-                        // 任务内容：灰色边框盒 + 小字号，占满浮窗剩余高度，
-                        // 内容超出时纵向滚动（`flex_1` 撑开、`overflow_y_scroll` 兜底）。
+                        // 任务内容：灰色边框盒 + 小字号，占满剩余高度，
+                        // 内容超出时纵向滚动（flex_grow 撑开、overflow_y_scroll 兜底）。
                         // `.id()` 让盒子成为 stateful 元素，`overflow_y_scroll` 才可用。
                         div()
                             .id("schedule-log-detail-prompt")
                             .w_full()
                             .flex()
                             .flex_col()
-                            // 高度显式取浮窗高度的 55%（由执行详情整体高度决定），
-                            // 下方留出空白避免盒底与浮窗底边重合：靠 flex 收缩给
-                            // 滚动容器定高在 gpui 里不可靠，确定高度才能滚动。
-                            .h(relative(0.60))
+                            .flex_grow(1.0)
+                            .min_h_0()
                             .p_2()
                             .rounded(px(6.0))
                             .border_1()
