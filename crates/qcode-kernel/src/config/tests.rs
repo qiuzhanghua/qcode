@@ -570,9 +570,9 @@ fn context_window_defaults_and_overrides() {
 }
 
 #[test]
-fn the_turn_budget_defaults_to_eight_and_can_be_raised() {
+fn the_turn_budget_defaults_to_a_hundred_and_can_be_raised() {
     let config = Config::default();
-    assert_eq!(config.agent.max_turns, 64);
+    assert_eq!(config.agent.max_turns, 100);
     assert_eq!(config.agent.max_cost_usd, None);
     assert!(
         config.agent.snapshot_shell,

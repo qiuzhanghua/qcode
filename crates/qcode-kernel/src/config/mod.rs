@@ -598,7 +598,7 @@ impl Default for AgentConfig {
 }
 
 fn default_max_turns() -> u32 {
-    64
+    100
 }
 
 /// 会话标题自动生成（会话标题自动生成设计 §6）。默认值与引擎侧
