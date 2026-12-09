@@ -7,17 +7,19 @@
 //! 一台中文 macOS 上把 `QCODE_LANG=en` 的人会得到一个「英文 caption + 中文按钮」
 //! 的半截对话框——比两边都用中文更糟。
 //!
-//! 所以判定用 [`native_ui_is_zh`]（读 `AppleLanguages` / `LANG`），Windows 那一支
-//! 在 PowerShell 里按 `InstalledUICulture` 自己选。这几条中文字面量因此会**永久留在
-//! 门禁 2 的基线里**：基线只能表达「还存在」，不能表达「故意留着」，理由就写在这里。
+//! 所以判定用 [`native_ui_is_zh`]（读 `AppleLanguages` / `LANG`）。Windows 不再
+//! 在这里弹对话框：它走 GPUI 自己的 `prompt_for_paths`（进程内 IFileOpenDialog，
+//! 后台线程 + `DialogOwner`，对话框从属 qcode 且不单独出现在 Alt+Tab/任务栏）。
+//! 这几条中文字面量因此会**永久留在门禁 2 的基线里**：基线只能表达「还存在」，
+//! 不能表达「故意留着」，理由就写在这里。
 
 use std::path::PathBuf;
 
+use crate::shell::Shell;
+
 /// Whether the machine's display language prefers Chinese captions for the
 /// native pickers. The dialogs themselves stay native; only the caption text
-/// switches between zh and en. On Windows the caption is decided inside the
-/// PowerShell script from `InstalledUICulture`, so this probe is not compiled
-/// there.
+/// switches between zh and en.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 fn native_ui_is_zh() -> bool {
     #[cfg(target_os = "macos")]
@@ -40,32 +42,10 @@ fn native_ui_is_zh() -> bool {
     }
 }
 
-/// The PowerShell host used to launch the native file/folder pickers.
-///
-/// On zh-CN systems, `pwsh` (PowerShell 7) initializes its thread UI language
-/// from the user's UI language, so the shell file dialog's built-in labels
-/// ("打开(O)"/"取消"/"文件名(N):", "此电脑") render in Chinese. `powershell.exe`
-/// (5.1) pins an en-US thread UI language regardless of the system language,
-/// which leaves those labels in English even after setting `CurrentUICulture`
-/// (its MUI language APIs are blocked and cannot change it). Prefer `pwsh`
-/// when present, and fall back to the preinstalled `powershell.exe` otherwise.
-#[cfg(target_os = "windows")]
-fn ps_host() -> &'static str {
-    static HOST: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
-    HOST.get_or_init(|| {
-        let pwsh_ok = std::process::Command::new("pwsh.exe")
-            .args(["-NoProfile", "-NonInteractive", "-Command", "exit 0"])
-            .output()
-            .map(|output| output.status.success())
-            .unwrap_or(false);
-        if pwsh_ok {
-            "pwsh.exe"
-        } else {
-            "powershell.exe"
-        }
-    })
-}
-
+/// macOS / Linux directory picker (osascript / zenity). On Windows the folder
+/// dialog goes through [`pick_path_into`] (GPUI `prompt_for_paths`), so this
+/// function is not compiled there.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn pick_directory() -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -109,78 +89,19 @@ pub(crate) fn pick_directory() -> Result<Option<PathBuf>, String> {
         let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok((!path.is_empty()).then(|| PathBuf::from(path)))
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        // Windows: the standard OpenFileDialog (the same dialog the file
-        // picker uses) configured to select a folder. The user navigates to
-        // the target directory and the chosen folder is derived from the
-        // dialog's file-name box. The host is `ps_host()` (pwsh preferred):
-        // on zh-CN systems powershell.exe shows the dialog's built-in labels
-        // in English, pwsh shows them in Chinese. `-STA` is required for the
-        // dialog's message pump and `-WindowStyle Hidden` keeps the console
-        // window from flashing while the dialog shows. Cancelling leaves no
-        // output, which reads as Ok(None). `[Console]::OutputEncoding` must be
-        // forced to UTF-8: without it the pipe carries the OEM codepage (GBK
-        // on zh-CN), so non-ASCII paths arrive garbled in the UTF-8 decode.
-        let script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-# Pin the .NET UI culture to the machine's actual display language so the
-# dialog's built-in labels ("此电脑", "This PC", …) never flip between zh-CN
-# and en-US depending on which resource pack PowerShell happens to load.
-$ui = [System.Globalization.CultureInfo]::InstalledUICulture
-[Threading.Thread]::CurrentThread.CurrentUICulture = $ui
-[Threading.Thread]::CurrentThread.CurrentCulture = $ui
-[Windows.Forms.Application]::CurrentCulture = $ui
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$dialog = New-Object System.Windows.Forms.OpenFileDialog
-if ($ui.Name -like 'zh*') {
-    $dialog.Title = '选择工作目录'
-    $dialog.FileName = '选择文件夹'
-    $dialog.Filter = '文件夹|*.folder'
-} else {
-    $dialog.Title = 'Open a folder'
-    $dialog.FileName = 'Open a folder'
-    $dialog.Filter = 'Folders|*.folder'
-}
-$dialog.FilterIndex = 1
-$dialog.InitialDirectory = [Environment]::GetFolderPath('UserProfile')
-$dialog.ValidateNames = $false
-$dialog.CheckFileExists = $false
-$dialog.CheckPathExists = $true
-if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-    $path = $dialog.FileName
-    if ([System.IO.Directory]::Exists($path)) {
-        Write-Output $path
-    } else {
-        $dir = [System.IO.Path]::GetDirectoryName($path)
-        if ($dir) { Write-Output $dir }
-    }
-}
-"#;
-        let output = std::process::Command::new(ps_host())
-            .args([
-                "-NoProfile",
-                "-STA",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .output()
-            .map_err(|error| qcode_i18n::trp("gui.err.folder_picker", &[error.to_string()]))?;
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok((!path.is_empty()).then(|| PathBuf::from(path)))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
+        let _ = PathBuf::new();
         Err(qcode_i18n::tr("gui.err.no_native_folder_picker")
             .as_ref()
             .to_string())
     }
 }
 
-/// Open a native file picker and return the chosen file, or `None` on cancel.
-/// Mirrors [`pick_directory`] per platform: osascript / zenity / PowerShell.
+/// macOS / Linux file picker (osascript / zenity). On Windows the file dialog
+/// goes through [`pick_path_into`] (GPUI `prompt_for_paths`), so this function
+/// is not compiled there.
+#[cfg(not(target_os = "windows"))]
 pub(crate) fn pick_file() -> Result<Option<PathBuf>, String> {
     #[cfg(target_os = "macos")]
     {
@@ -219,49 +140,67 @@ pub(crate) fn pick_file() -> Result<Option<PathBuf>, String> {
         let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
         Ok((!path.is_empty()).then(|| PathBuf::from(path)))
     }
-    #[cfg(target_os = "windows")]
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     {
-        // Windows: PowerShell's WinForms OpenFileDialog, hosted by `ps_host()`
-        // (pwsh preferred so the dialog's built-in labels follow the system
-        // language; see ps_host). Same encoding and STA requirements as the
-        // folder picker above.
-        let script = r#"
-Add-Type -AssemblyName System.Windows.Forms
-# Same culture pin as pick_directory above — keep WinForms built-in strings
-# ("此电脑", "This PC", …) consistent with the machine's display language.
-$ui = [System.Globalization.CultureInfo]::InstalledUICulture
-[Threading.Thread]::CurrentThread.CurrentUICulture = $ui
-[Threading.Thread]::CurrentThread.CurrentCulture = $ui
-[Windows.Forms.Application]::CurrentCulture = $ui
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$dialog = New-Object System.Windows.Forms.OpenFileDialog
-if ($ui.Name -like 'zh*') {
-    $dialog.Title = '选择文件'
-} else {
-    $dialog.Title = 'Choose a file'
-}
-if ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
-    Write-Output $dialog.FileName
-}
-"#;
-        let output = std::process::Command::new(ps_host())
-            .args([
-                "-NoProfile",
-                "-STA",
-                "-WindowStyle",
-                "Hidden",
-                "-Command",
-                script,
-            ])
-            .output()
-            .map_err(|error| qcode_i18n::trp("gui.err.file_picker", &[error.to_string()]))?;
-        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-        Ok((!path.is_empty()).then(|| PathBuf::from(path)))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
-    {
+        let _ = PathBuf::new();
         Err(qcode_i18n::tr("gui.err.no_native_file_picker")
             .as_ref()
             .to_string())
+    }
+}
+
+/// What kind of native path picker to open.
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub(crate) enum PickKind {
+    File,
+    Directory,
+}
+
+/// Open a path picker and feed the single chosen path (or `None` on cancel)
+/// into `on_picked` on the UI thread.
+///
+/// Windows uses GPUI's own `prompt_for_paths`: the IFileOpenDialog runs on a
+/// background thread under the active window's `DialogOwner`, so the dialog is
+/// owned by qcode (it stays above qcode across Alt+Tab and never shows up as a
+/// separate switching target), and the modal loop never touches GPUI state —
+/// no window message can re-enter an event callback and double-borrow `App`.
+/// The result is relayed asynchronously.
+///
+/// Other platforms keep the child-process dialogs (osascript / zenity); those
+/// cannot re-enter qcode with window messages, so they complete synchronously
+/// inside the spawned task for a uniform async shape.
+pub(crate) fn pick_path_into(
+    cx: &mut gpui_kit::Context<Shell>,
+    kind: PickKind,
+    on_picked: impl FnOnce(&mut Shell, &mut gpui_kit::Context<Shell>, Option<PathBuf>) + 'static,
+) {
+    #[cfg(target_os = "windows")]
+    {
+        let options = gpui_kit::PathPromptOptions {
+            files: kind == PickKind::File,
+            directories: kind == PickKind::Directory,
+            multiple: false,
+            prompt: None,
+        };
+        let picked_rx = cx.prompt_for_paths(options);
+        cx.spawn(async move |this, cx| {
+            let picked = match picked_rx.await {
+                Ok(Ok(Some(mut paths))) => paths.drain(..).next(),
+                _ => None,
+            };
+            let _ = this.update(cx, |shell, cx| on_picked(shell, cx, picked));
+        })
+        .detach();
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        cx.spawn(async move |this, cx| {
+            let picked = match kind {
+                PickKind::File => pick_file(),
+                PickKind::Directory => pick_directory(),
+            };
+            let _ = this.update(cx, |shell, cx| on_picked(shell, cx, picked.ok().flatten()));
+        })
+        .detach();
     }
 }

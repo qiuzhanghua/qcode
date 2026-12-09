@@ -1,5 +1,4 @@
 use super::*;
-use crate::platform::pick_directory;
 use crate::shell::UpdateCheckState;
 use crate::shell::schedule::{ScheduleRuleKind, ScheduleTargetKind};
 use gpui_kit::component::date_picker::DatePicker;
@@ -1267,26 +1266,61 @@ impl Shell {
                             .label(qcode_i18n::tr("gui.schedule.button.choose_directory"))
                             .on_click({
                                 let shell = shell.clone();
-                                move |_event, _window, cx| match pick_directory() {
-                                    Ok(Some(path)) => {
-                                        if let Some(shell) = shell.upgrade() {
-                                            shell.update(cx, |shell, cx| {
-                                                if let Some(form) = shell.schedule_form.as_mut() {
-                                                    form.cwd = Some(path.display().to_string());
-                                                }
-                                                cx.notify();
-                                            });
+                                move |_event, _window, cx| {
+                                    #[cfg(not(target_os = "windows"))]
+                                    match crate::platform::pick_directory() {
+                                        Ok(Some(path)) => {
+                                            if let Some(shell) = shell.upgrade() {
+                                                shell.update(cx, |shell, cx| {
+                                                    if let Some(form) = shell.schedule_form.as_mut()
+                                                    {
+                                                        form.cwd = Some(path.display().to_string());
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        }
+                                        // 用户在对话框里取消了：什么都不改。
+                                        Ok(None) => {}
+                                        Err(error) => {
+                                            if let Some(shell) = shell.upgrade() {
+                                                shell.update(cx, |shell, cx| {
+                                                    shell.ui.app.push_notice(error);
+                                                    cx.notify();
+                                                });
+                                            }
                                         }
                                     }
-                                    // 用户在对话框里取消了：什么都不改。
-                                    Ok(None) => {}
-                                    Err(error) => {
-                                        if let Some(shell) = shell.upgrade() {
-                                            shell.update(cx, |shell, cx| {
-                                                shell.ui.app.push_notice(error);
-                                                cx.notify();
-                                            });
-                                        }
+                                    // Windows：GPUI 后台线程对话框，异步回传。
+                                    #[cfg(target_os = "windows")]
+                                    {
+                                        let options = gpui_kit::PathPromptOptions {
+                                            files: false,
+                                            directories: true,
+                                            multiple: false,
+                                            prompt: None,
+                                        };
+                                        let picked_rx = cx.prompt_for_paths(options);
+                                        let shell_for_spawn = shell.clone();
+                                        cx.spawn(async move |cx| {
+                                            let picked = match picked_rx.await {
+                                                Ok(Ok(Some(mut paths))) => paths.drain(..).next(),
+                                                _ => None,
+                                            };
+                                            let Some(path) = picked else {
+                                                return;
+                                            };
+                                            if let Some(shell) = shell_for_spawn.upgrade() {
+                                                shell.update(cx, |shell, cx| {
+                                                    if let Some(form) = shell.schedule_form.as_mut()
+                                                    {
+                                                        form.cwd = Some(path.display().to_string());
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
                                     }
                                 }
                             }),

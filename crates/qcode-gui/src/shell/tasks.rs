@@ -205,60 +205,63 @@ impl Shell {
         if !self.tasks.iter().any(|row| row.task.id == task_id) {
             return;
         }
-        let mut roots = self.task_roots_for_edit(task_id);
-        let picked = pick_directory();
-        let path = match picked {
-            Ok(Some(path)) => path,
-            Ok(None) => return,
-            Err(error) => {
-                self.ui.app.push_notice(error);
-                cx.notify();
-                return;
-            }
-        };
-        if roots.iter().any(|root| root.path == path) {
-            self.ui.app.push_notice(qcode_i18n::trp(
-                "gui.task.root_exists",
-                &[path.display().to_string()],
-            ));
-            cx.notify();
-            return;
-        }
-        let base = path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("dir")
-            .to_ascii_lowercase()
-            .chars()
-            .map(|ch| {
-                if ch.is_ascii_alphanumeric() || ch == '-' {
-                    ch
-                } else {
-                    '-'
+        let task_id = task_id.to_string();
+        crate::platform::pick_path_into(
+            cx,
+            crate::platform::PickKind::Directory,
+            move |shell, cx, path| {
+                let Some(path) = path else {
+                    return; // 取消：不动
+                };
+                if !shell.tasks.iter().any(|row| row.task.id == task_id) {
+                    return;
                 }
-            })
-            .collect::<String>();
-        let base = base.trim_matches('-').chars().take(32).collect::<String>();
-        let base = if is_slug(&base) {
-            base
-        } else {
-            "dir".to_string()
-        };
-        let mut label = base.clone();
-        let mut index = 2;
-        while roots.iter().any(|root| root.label == label) {
-            label = format!("{}-{}", base.trim_end_matches('-'), index);
-            index += 1;
-        }
-        let root = Root {
-            id: format!("{task_id}-{label}"),
-            label,
-            path,
-            access: RootAccess::ReadWrite,
-            primary: roots.is_empty(),
-        };
-        roots.push(root);
-        self.update_task_roots(task_id, roots, cx);
+                let mut roots = shell.task_roots_for_edit(&task_id);
+                if roots.iter().any(|root| root.path == path) {
+                    shell.ui.app.push_notice(qcode_i18n::trp(
+                        "gui.task.root_exists",
+                        &[path.display().to_string()],
+                    ));
+                    cx.notify();
+                    return;
+                }
+                let base = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("dir")
+                    .to_ascii_lowercase()
+                    .chars()
+                    .map(|ch| {
+                        if ch.is_ascii_alphanumeric() || ch == '-' {
+                            ch
+                        } else {
+                            '-'
+                        }
+                    })
+                    .collect::<String>();
+                let base = base.trim_matches('-').chars().take(32).collect::<String>();
+                let base = if is_slug(&base) {
+                    base
+                } else {
+                    "dir".to_string()
+                };
+                let mut label = base.clone();
+                let mut index = 2;
+                while roots.iter().any(|root| root.label == label) {
+                    label = format!("{}-{}", base.trim_end_matches('-'), index);
+                    index += 1;
+                }
+                let root = Root {
+                    id: format!("{task_id}-{label}"),
+                    label,
+                    path,
+                    access: RootAccess::ReadWrite,
+                    primary: roots.is_empty(),
+                };
+                roots.push(root);
+                shell.update_task_roots(&task_id, roots, cx);
+            },
+        );
     }
 
     pub(crate) fn open_rename_task(
@@ -408,21 +411,23 @@ impl Shell {
     /// Point an existing root at a new directory, keeping its label, id,
     /// access and primary flag. This is the only way out of `Missing`.
     pub(crate) fn relink_task_root(&mut self, task_id: &str, label: &str, cx: &mut Context<Self>) {
-        let picked = match pick_directory() {
-            Ok(Some(path)) => path,
-            Ok(None) => return,
-            Err(error) => {
-                self.ui.app.push_notice(error);
-                cx.notify();
-                return;
-            }
-        };
-        let mut roots = self.task_roots_for_edit(task_id);
-        let Some(root) = roots.iter_mut().find(|root| root.label == label) else {
-            return;
-        };
-        root.path = picked;
-        self.update_task_roots(task_id, roots, cx);
+        let task_id = task_id.to_string();
+        let label = label.to_string();
+        crate::platform::pick_path_into(
+            cx,
+            crate::platform::PickKind::Directory,
+            move |shell, cx, path| {
+                let Some(path) = path else {
+                    return; // 取消：不动
+                };
+                let mut roots = shell.task_roots_for_edit(&task_id);
+                let Some(root) = roots.iter_mut().find(|root| root.label == label) else {
+                    return;
+                };
+                root.path = path;
+                shell.update_task_roots(&task_id, roots, cx);
+            },
+        );
     }
 
     pub(crate) fn request_remove_task_root(

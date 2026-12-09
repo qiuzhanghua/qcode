@@ -82,7 +82,6 @@ gpui_kit::actions!(
 );
 use crate::approvals::ApprovalQueue;
 use crate::gui_prefs::GuiPreferences;
-use platform::*;
 use qcode_core::event::{EventKind, ToolStatus};
 use qcode_core::inbox::QueuedMessage;
 use qcode_core::task::{Root, RootAccess, is_slug};

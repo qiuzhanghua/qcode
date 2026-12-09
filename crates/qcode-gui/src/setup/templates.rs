@@ -426,55 +426,129 @@ impl SetupView {
     /// file. LLM templates are merged into the in-memory config so the provider
     /// card list refreshes right away, mirroring the load-time merge.
     fn import_template_from_picker(&mut self, kind: Kind, cx: &mut Context<Self>) {
-        let message = match crate::platform::pick_file() {
-            Ok(Some(path)) if kind == Kind::Skill => {
-                let import = if path.is_dir() {
-                    qcode_kernel::template::import_skill_dir(&path, &self.data_dir)
-                } else {
-                    qcode_kernel::template::import_skill_archive(&path, &self.data_dir)
-                };
-                match import {
-                    Ok(name) => {
-                        let (index, live) = SetupView::build_skill_index(
-                            &self.config,
-                            self.skills_workspace.clone(),
-                            None,
-                        );
-                        self.skills = index;
-                        self.skills_live = live;
-                        self.skill_rows_revision = u64::MAX;
-                        qcode_i18n::trp("gui.setup.imported_skill", &[name.as_str()])
-                    }
-                    Err(error) => {
-                        qcode_i18n::trp("gui.setup.import_error", &[error.to_string().as_str()])
-                    }
-                }
-            }
-            Ok(Some(path)) => {
-                match qcode_kernel::template::import_template(&path, &self.data_dir) {
-                    Ok(template) => {
-                        if kind == Kind::Llm
-                            && let Ok(parsed) = template.config()
-                        {
-                            for (route, entry) in parsed.providers {
-                                self.config.providers.entry(route).or_insert(entry);
-                            }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let message = match crate::platform::pick_file() {
+                Ok(Some(path)) if kind == Kind::Skill => {
+                    let import = if path.is_dir() {
+                        qcode_kernel::template::import_skill_dir(&path, &self.data_dir)
+                    } else {
+                        qcode_kernel::template::import_skill_archive(&path, &self.data_dir)
+                    };
+                    match import {
+                        Ok(name) => {
+                            let (index, live) = SetupView::build_skill_index(
+                                &self.config,
+                                self.skills_workspace.clone(),
+                                None,
+                            );
+                            self.skills = index;
+                            self.skills_live = live;
+                            self.skill_rows_revision = u64::MAX;
+                            qcode_i18n::trp("gui.setup.imported_skill", &[name.as_str()])
                         }
-                        qcode_i18n::trp(
-                            "gui.setup.imported_template",
-                            &[template.kind.as_str(), template.id.as_str()],
-                        )
-                    }
-                    Err(error) => {
-                        qcode_i18n::trp("gui.setup.import_error", &[error.to_string().as_str()])
+                        Err(error) => {
+                            qcode_i18n::trp("gui.setup.import_error", &[error.to_string().as_str()])
+                        }
                     }
                 }
-            }
-            Ok(None) => return,
-            Err(error) => qcode_i18n::trp("gui.setup.import_error", &[error.as_str()]),
-        };
-        self.template_notice = Some(message);
-        self.template_delete = None;
-        cx.notify();
+                Ok(Some(path)) => {
+                    match qcode_kernel::template::import_template(&path, &self.data_dir) {
+                        Ok(template) => {
+                            if kind == Kind::Llm
+                                && let Ok(parsed) = template.config()
+                            {
+                                for (route, entry) in parsed.providers {
+                                    self.config.providers.entry(route).or_insert(entry);
+                                }
+                            }
+                            qcode_i18n::trp(
+                                "gui.setup.imported_template",
+                                &[template.kind.as_str(), template.id.as_str()],
+                            )
+                        }
+                        Err(error) => {
+                            qcode_i18n::trp("gui.setup.import_error", &[error.to_string().as_str()])
+                        }
+                    }
+                }
+                Ok(None) => return,
+                Err(error) => qcode_i18n::trp("gui.setup.import_error", &[error.as_str()]),
+            };
+            self.template_notice = Some(message);
+            self.template_delete = None;
+            cx.notify();
+        }
+        // Windows：GPUI 后台线程对话框，异步回传。
+        #[cfg(target_os = "windows")]
+        {
+            let _ = self;
+            let options = gpui_kit::PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: false,
+                prompt: None,
+            };
+            let picked_rx = cx.prompt_for_paths(options);
+            cx.spawn(async move |this, cx| {
+                let picked = match picked_rx.await {
+                    Ok(Ok(Some(mut paths))) => paths.drain(..).next(),
+                    _ => None,
+                };
+                let _ = this.update(cx, |setup, cx| {
+                    let Some(path) = picked else {
+                        return;
+                    };
+                    let message = if kind == Kind::Skill {
+                        let import = if path.is_dir() {
+                            qcode_kernel::template::import_skill_dir(&path, &setup.data_dir)
+                        } else {
+                            qcode_kernel::template::import_skill_archive(&path, &setup.data_dir)
+                        };
+                        match import {
+                            Ok(name) => {
+                                let (index, live) = SetupView::build_skill_index(
+                                    &setup.config,
+                                    setup.skills_workspace.clone(),
+                                    None,
+                                );
+                                setup.skills = index;
+                                setup.skills_live = live;
+                                setup.skill_rows_revision = u64::MAX;
+                                qcode_i18n::trp("gui.setup.imported_skill", &[name.as_str()])
+                            }
+                            Err(error) => qcode_i18n::trp(
+                                "gui.setup.import_error",
+                                &[error.to_string().as_str()],
+                            ),
+                        }
+                    } else {
+                        match qcode_kernel::template::import_template(&path, &setup.data_dir) {
+                            Ok(template) => {
+                                if kind == Kind::Llm
+                                    && let Ok(parsed) = template.config()
+                                {
+                                    for (route, entry) in parsed.providers {
+                                        setup.config.providers.entry(route).or_insert(entry);
+                                    }
+                                }
+                                qcode_i18n::trp(
+                                    "gui.setup.imported_template",
+                                    &[template.kind.as_str(), template.id.as_str()],
+                                )
+                            }
+                            Err(error) => qcode_i18n::trp(
+                                "gui.setup.import_error",
+                                &[error.to_string().as_str()],
+                            ),
+                        }
+                    };
+                    setup.template_notice = Some(message);
+                    setup.template_delete = None;
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
     }
 }

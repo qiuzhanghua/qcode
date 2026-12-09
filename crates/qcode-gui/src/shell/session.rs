@@ -1,5 +1,4 @@
 use super::*;
-use crate::platform::pick_directory;
 use qcode_core::schedule::parse_rule;
 
 impl Shell {
@@ -377,12 +376,12 @@ impl Shell {
     /// Open the native file picker and add the chosen file to the pending
     /// references. A cancelled dialog is a no-op.
     pub(crate) fn upload_file(&mut self, cx: &mut Context<Self>) {
-        match pick_file() {
-            Ok(Some(path)) => self.add_path(path, cx),
-            Ok(None) => {}
-            Err(error) => self.ui.app.push_notice(error),
-        }
-        cx.notify();
+        crate::platform::pick_path_into(cx, crate::platform::PickKind::File, |shell, cx, path| {
+            if let Some(path) = path {
+                shell.add_path(path, cx);
+            }
+            cx.notify();
+        });
     }
 
     /// Images become composer thumbnails; everything else stays a path
@@ -514,26 +513,73 @@ impl Shell {
     /// 把系统目录选择器挑中的路径填入当前自由文本提问（「工作目录」类问题，
     /// 面板上有「选择目录」按钮；挑中后路径进输入框，仍可手工修改）。
     pub(crate) fn question_pick_directory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match pick_directory() {
-            Ok(Some(path)) => {
-                let text = path.display().to_string();
-                if let Some(panel) = self.ui.question.as_mut() {
-                    panel.set_custom(text.clone());
+        #[cfg(not(target_os = "windows"))]
+        {
+            match crate::platform::pick_directory() {
+                Ok(Some(path)) => {
+                    let text = path.display().to_string();
+                    if let Some(panel) = self.ui.question.as_mut() {
+                        panel.set_custom(text.clone());
+                    }
+                    if let Some(state) = self.ui.question_input.as_ref() {
+                        state.input.update(cx, |input, cx| {
+                            input.set_value(text, window, cx);
+                            cx.notify();
+                        });
+                    }
+                    cx.notify();
                 }
-                if let Some(state) = self.ui.question_input.as_ref() {
-                    state.input.update(cx, |input, cx| {
-                        input.set_value(text, window, cx);
-                        cx.notify();
+                // 对话框里取消了：不动输入。
+                Ok(None) => {}
+                Err(error) => {
+                    self.ui.app.push_notice(error);
+                    cx.notify();
+                }
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            // Windows：对话框必须离开事件回调跑（GPUI 后台线程 + DialogOwner），
+            // 否则模态循环里派发的窗口消息会二次借用 App。结果异步回传后再更新
+            // 面板（view 上下文）与输入框（需要 Window，走 window_handle）。
+            let window_handle = window.window_handle();
+            let input_entity = self
+                .ui
+                .question_input
+                .as_ref()
+                .map(|state| state.input.clone());
+            let options = gpui_kit::PathPromptOptions {
+                files: false,
+                directories: true,
+                multiple: false,
+                prompt: None,
+            };
+            let picked_rx = cx.prompt_for_paths(options);
+            cx.spawn(async move |this, cx| {
+                let picked = match picked_rx.await {
+                    Ok(Ok(Some(mut paths))) => paths.drain(..).next(),
+                    _ => None,
+                };
+                let Some(path) = picked else {
+                    return; // 取消：不动输入
+                };
+                let text = path.display().to_string();
+                let _ = this.update(cx, |shell, cx| {
+                    if let Some(panel) = shell.ui.question.as_mut() {
+                        panel.set_custom(text.clone());
+                    }
+                    cx.notify();
+                });
+                if let Some(input) = input_entity.as_ref() {
+                    let _ = window_handle.update(cx, |_, window, cx| {
+                        input.update(cx, |input, cx| {
+                            input.set_value(text, window, cx);
+                            cx.notify();
+                        });
                     });
                 }
-                cx.notify();
-            }
-            // 对话框里取消了：不动输入。
-            Ok(None) => {}
-            Err(error) => {
-                self.ui.app.push_notice(error);
-                cx.notify();
-            }
+            })
+            .detach();
         }
     }
 

@@ -1219,29 +1219,71 @@ impl SetupView {
                     Button::new(format!("import-{key_import}"))
                         .label(qcode_i18n::tr("gui.setup.import_template"))
                         .on_click(cx.listener(move |this, _, _window, cx| {
-                            let message = match crate::platform::pick_file() {
-                                Ok(Some(path)) => {
-                                    match qcode_kernel::template::import_template(
-                                        &path,
-                                        &this.data_dir,
-                                    ) {
-                                        Ok(template) => qcode_i18n::trp(
-                                            "gui.setup.imported_template",
-                                            &[template.kind.as_str(), template.id.as_str()],
-                                        ),
-                                        Err(error) => qcode_i18n::trp(
-                                            "gui.setup.import_error",
-                                            &[error.to_string().as_str()],
-                                        ),
+                            #[cfg(not(target_os = "windows"))]
+                            {
+                                let message = match crate::platform::pick_file() {
+                                    Ok(Some(path)) => {
+                                        match qcode_kernel::template::import_template(
+                                            &path,
+                                            &this.data_dir,
+                                        ) {
+                                            Ok(template) => qcode_i18n::trp(
+                                                "gui.setup.imported_template",
+                                                &[template.kind.as_str(), template.id.as_str()],
+                                            ),
+                                            Err(error) => qcode_i18n::trp(
+                                                "gui.setup.import_error",
+                                                &[error.to_string().as_str()],
+                                            ),
+                                        }
                                     }
-                                }
-                                Ok(None) => return,
-                                Err(error) => {
-                                    qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
-                                }
-                            };
-                            this.saved_notice = Some(message);
-                            cx.notify();
+                                    Ok(None) => return,
+                                    Err(error) => {
+                                        qcode_i18n::trp("gui.setup.import_error", &[error.as_str()])
+                                    }
+                                };
+                                this.saved_notice = Some(message);
+                                cx.notify();
+                            }
+                            // Windows：GPUI 后台线程对话框，异步回传。
+                            #[cfg(target_os = "windows")]
+                            {
+                                let _ = this;
+                                let options = gpui_kit::PathPromptOptions {
+                                    files: true,
+                                    directories: false,
+                                    multiple: false,
+                                    prompt: None,
+                                };
+                                let picked_rx = cx.prompt_for_paths(options);
+                                cx.spawn(async move |this, cx| {
+                                    let picked = match picked_rx.await {
+                                        Ok(Ok(Some(mut paths))) => paths.drain(..).next(),
+                                        _ => None,
+                                    };
+                                    let _ = this.update(cx, |setup, cx| {
+                                        let Some(path) = picked else {
+                                            return;
+                                        };
+                                        let message = match qcode_kernel::template::import_template(
+                                            &path,
+                                            &setup.data_dir,
+                                        ) {
+                                            Ok(template) => qcode_i18n::trp(
+                                                "gui.setup.imported_template",
+                                                &[template.kind.as_str(), template.id.as_str()],
+                                            ),
+                                            Err(error) => qcode_i18n::trp(
+                                                "gui.setup.import_error",
+                                                &[error.to_string().as_str()],
+                                            ),
+                                        };
+                                        setup.saved_notice = Some(message);
+                                        cx.notify();
+                                    });
+                                })
+                                .detach();
+                            }
                         })),
                 );
             } else {
