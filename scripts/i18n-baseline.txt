@@ -2,10 +2,10 @@
 # 格式：crate<TAB>转义后的字面量。
 # 只允许减少。每批翻译完成后重跑一次：
 #   QCODE_I18N_UPDATE_BASELINE=1 cargo test -p qcode-i18n
-qcode-gui	\nAdd-Type -AssemblyName System.Windows.Forms\n# Pin the .NET UI culture to the machine\'s actual display language so the\n# dialog\'s built-in labels (\"此电脑\", \"This PC\", …) never flip between zh-CN\n# and en-US depending on which resource pack PowerShell happens to load.\n$ui = [System.Globalization.CultureInfo]::InstalledUICulture\n[Threading.Thread]::CurrentThread.CurrentUICulture = $ui\n[Threading.Thread]::CurrentThread.CurrentCulture = $ui\n[Windows.Forms.Application]::CurrentCulture = $ui\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$dialog = New-Object System.Windows.Forms.OpenFileDialog\nif ($ui.Name -like \'zh*\') {\n    $dialog.Title = \'选择工作目录\'\n    $dialog.FileName = \'选择文件夹\'\n    $dialog.Filter = \'文件夹|*.folder\'\n} else {\n    $dialog.Title = \'Open a folder\'\n    $dialog.FileName = \'Open a folder\'\n    $dialog.Filter = \'Folders|*.folder\'\n}\n$dialog.FilterIndex = 1\n$dialog.InitialDirectory = [Environment]::GetFolderPath(\'UserProfile\')\n$dialog.ValidateNames = $false\n$dialog.CheckFileExists = $false\n$dialog.CheckPathExists = $true\nif ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {\n    $path = $dialog.FileName\n    if ([System.IO.Directory]::Exists($path)) {\n        Write-Output $path\n    } else {\n        $dir = [System.IO.Path]::GetDirectoryName($path)\n        if ($dir) { Write-Output $dir }\n    }\n}\n
-qcode-gui	\nAdd-Type -AssemblyName System.Windows.Forms\n# Same culture pin as pick_directory above — keep WinForms built-in strings\n# (\"此电脑\", \"This PC\", …) consistent with the machine\'s display language.\n$ui = [System.Globalization.CultureInfo]::InstalledUICulture\n[Threading.Thread]::CurrentThread.CurrentUICulture = $ui\n[Threading.Thread]::CurrentThread.CurrentCulture = $ui\n[Windows.Forms.Application]::CurrentCulture = $ui\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$dialog = New-Object System.Windows.Forms.OpenFileDialog\nif ($ui.Name -like \'zh*\') {\n    $dialog.Title = \'选择文件\'\n} else {\n    $dialog.Title = \'Choose a file\'\n}\nif ($dialog.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {\n    Write-Output $dialog.FileName\n}\n
 qcode-gui	打开文件夹
 qcode-gui	选择文件
+qcode-kernel	# {title} —— 导出模板（TEMPLATES.md §8.2）。\\n\\\n         #\\n\\\n         # 自包含模板：字段完整，可在任意机器上用 `qc config init --template {route}`\\n\\\n         # 或 `qc template import` 使用。密钥只写环境变量名，不写值。\\n\\n
+qcode-kernel	kind = \\\"llm\\\"\\n\\\n         id = \\\"{route}\\\"\\n\\\n         title = \\\"{title}\\\"\\n\\\n         summary = \\\"导出自 qcode 内置目录/配置。\\\"\\n\\n
 qcode-kernel	太极内网
 qcode-kernel	小米
 qcode-kernel	小米 MiMo
@@ -16,5 +16,3 @@ qcode-kernel	火山引擎
 qcode-kernel	蚂蚁 Ling
 qcode-kernel	通义 Token Plan
 qcode-kernel	阿里云
-qcode-kernel	# {title} —— 导出模板（TEMPLATES.md §8.2）。\\n\\\n         #\\n\\\n         # 自包含模板：字段完整，可在任意机器上用 `qc config init --template {route}`\\n\\\n         # 或 `qc template import` 使用。密钥只写环境变量名，不写值。\\n\\n
-qcode-kernel	kind = \\\"llm\\\"\\n\\\n         id = \\\"{route}\\\"\\n\\\n         title = \\\"{title}\\\"\\n\\\n         summary = \\\"导出自 qcode 内置目录/配置。\\\"\\n\\n

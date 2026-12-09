@@ -14521,3 +14521,177 @@ name  [来源徽章]            [复制]  [关闭]
 - 不做列表分页、搜索、排序切换、键盘导航（↑↓ 选中行）与点击遮罩关闭。
 - 不动 `[skills] enabled` 与 `[skills] mcp` 的默认值。
 - 不改 `CONFIG_VERSION`：加一个可选字段，不迁移。
+
+---
+
+## ADR-0111：`step` 是事件日志里的「第几次模型调用」——分步展示不再靠前端猜（2026-12-09）
+
+**状态**：拟议（2026-12-09）。实现规格见 [STEP-AND-GOAL.md](./STEP-AND-GOAL.md) Part 1。
+
+**补充 `Event` 模型**（ADR-0045 §事件模型）。事件 schema `13 → 14`，纯 additive。
+
+### 背景：turn 太粗，seq 太细
+
+GUI 的 turn 卡片里，一次 `turn` 可能包含十几次模型调用，每次调用带自己的 thinking 和
+若干 `tool_call` / `tool_result`。现有事件只有两个坐标：
+
+| 坐标 | 粒度 | 能回答 | 不能回答 |
+|---|---|---|---|
+| `turn` | 一条用户消息 | 「这一问里发生了什么」 | 哪几行属于同一次模型调用 |
+| `seq` | 一个事件 | 「先后顺序」 | 边界在哪（tool_result 和下一次 thinking 之间没有标记） |
+
+于是前端只能把 reasoning 行与 tool 行在 turn 内平铺，用一个大折叠收起全部。用户看到
+的是「执行过程 · 23 项」，想知道「第 3 步为什么又读了一遍文件」时无从下手。
+
+引擎里本来就有这个数：`run_turn` 的循环计数器 `turns` 每次模型调用加一。它只是**没有落盘**。
+
+### §1 决策：把已有的局部变量写成事件字段，不加新事件类型
+
+- `Event.step: u32`，`#[serde(default)]`。
+- `0` = 「turn / 会话级事件」（`session_started` / `turn_started` / `turn_ended` /
+  `compaction` / `pause` …）。`1..` = 该事件属于第几步。
+- `SessionWriter` 持有当前 `step`（`set_step`），`append` 时写进每个事件；引擎在
+  `turns += 1` 之后立刻 `set_step(turns)`。
+- **不新增 `step_started` 事件**：步的边界由「step 号变化」隐含，压缩重试（`turns -= 1`
+  后重来）也不会产生重复的 step 号或悬空的边界事件。
+
+为什么是字段而不是事件：一个 step 的开始没有任何 payload，唯一的内容就是那个编号。
+为它写一条事件，是给每个事件流平白多加一倍的行数，换来前端一次 `if` 都不用写。
+
+### §2 前端只做归组，不做推断
+
+`qcode_ui_state::Step { step, blocks, started_at, ended_at }`，由 `App::current_step`
+在 `apply` 时归组：
+
+- `blocks` 是指向 `App.blocks` 的下标，沿用已有的「块」概念，不复制内容。
+- `started_at` / `ended_at` 取该步第一个 / 最后一个 process 事件的时间戳，用于分步显示
+  各自耗时（不需要引擎再记一份）。
+- 流式过程中 step 边界会动态增长：同一步的新块追加到现有 `Step`，step 号变大才开新步。
+
+**折叠状态**沿用 per-turn `HashSet` 的成熟模式，只是键从 turn 变成 step。默认折叠；
+用户手动展开过的步在同一个 turn 内保持展开。
+
+### §3 兼容性：v13 读取器把一切归到第 0 步
+
+`step` 有 `serde(default)`，v13 的事件反序列化成 `step: 0`。前端把 `0` 视为「不分组」
+（等价于旧行为：全部平铺），所以：
+
+- 老日志在新版本里打开：看得见内容，没有分步折叠。
+- 新日志在旧版本里打开：`step` 被丢弃，也是平铺。
+
+两个方向都不丢信息、不报错。这就是为什么值得为它动一次 schema 版本而不是塞进
+`metadata` 之类的口子：分组是**结构**，不是装饰。
+
+### §4 验证
+
+- 反序列化：v13 JSON（无 `step`）读出 `step == 0`；写入后再读回保持。
+  → `event::tests::*`、`tests/event_schema.rs`
+- 归组：同一 turn 内两次模型调用产生两个 `Step`，各自的 `blocks` 不重叠；耗时字段来自
+  首末事件时间戳。 → `ui_state::tests::*`
+- 压缩重试不产生重复 step 号：`turns -= 1` 后重来，`set_step` 写的是重算后的数。
+  （靠 `turn.rs` 里 `set_step` 的位置保证；无独立测试，记在这里以免被当成已覆盖。）
+
+### 本 ADR 不做
+
+- 不把 step 写进 `turn_started` / `turn_ended` 这类会话级事件（它们恒为 `0`）。
+- 不做跨 turn 的步编号（每条用户消息重新从 1 数起）。
+- 不做按步的独立成本核算；`usage` 仍只挂在 turn 上。
+- 不因为 step 而改变 compaction 的切分点：压缩仍按 turn 边界。
+
+---
+
+## ADR-0112：goal 长任务是会话状态，靠投影重放活着——不落文件、不加 `goal_read` 工具（2026-12-09）
+
+**状态**：拟议（2026-12-09）。实现规格见 [STEP-AND-GOAL.md](./STEP-AND-GOAL.md) Part 2。
+
+### 背景：一条消息的预算装不下「一整天」
+
+`[agent] max_turns`（默认 100）与 `[agent] max_cost_usd` 限的是一次 `run_turn`。真实的
+长任务——「把这个 crate 迁到 edition 2024 并让测试全绿」——需要几十轮，每轮之间还要重新
+读一遍现场才知道做到哪了。
+
+ADR-0106 把「超时不杀进程」变成了后台任务；ADR-0059 把「到点开跑」做成了定时回合。两者
+都解决「什么时候跑」，没解决「跑着什么」。缺的是**跨 turn 的目标**：一个说了「别停」之后
+引擎自己接着跑下去的东西。
+
+### §1 状态放事件日志，因为其他地方都已经有了一份
+
+goal 不是文件，也不是数据库行。它唯一的持久副本就是 `create_goal` / `goal_update` 的
+`tool_call` 事件：
+
+- **恢复会话**天然正确：`projection(events)` 重放一遍就回来了，不需要新表、不需要迁移。
+- **压缩**天然正确：tool_call 对跟着事件走，压缩砍的是正文不是日志。
+- **审计**天然正确：谁在什么时候把 objective 改成什么，都在日志里。
+
+只有**成功**的调用生效（`ToolStatus::Ok`）；被拒绝或失败的调用什么都不改。这条和
+`todo_write` 同一套推理，也是为什么 goal 复用「投影重放」而不是自己造一个 store。
+
+### §2 续跑是注入一条带标记的用户消息，不是新的事件类型
+
+- `UserMessage.goal_round: Option<GoalRound { round }>`（additive，`serde(default)`）。
+- `should_continue(events)` 返回下一轮的编号：goal 存在、phase 是 `Active`、且
+  `rounds_started < max_goal_rounds`。否则 `None`。
+- `rounds_started` 由日志里最高的 `goal_round` 推出，**不从 goal 结构体里数**——这样
+  续跑次数和事件日志永远一致，重放与实时走同一条路。
+- 注入的内容是 `CONTINUE_PROMPT`（明确说「这是自动续跑，不是新的用户提问」），三端
+  （CLI / TUI / GUI）各自在 turn 结束后问一次 `should_continue`，有值就再开一轮。
+
+为什么复用 `UserMessage` 而不是加 `goal_continued` 事件：续跑在模型看来就是一条用户
+消息，provider 侧不需要知道区别；前端只需要一个标记来把它渲染成「自动续跑」而不是人话。
+ADR-0059 的 `scheduled` 字段是同一个形状、同一个理由。
+
+### §3 上限：默认 8 轮，且这个数是**默认值不是天花板**
+
+自动续跑是无人看着的烧钱行为（每轮 = 一整个 turn 的模型调用 + 工具执行）。三处闸门：
+
+| 闸门 | 默认 | 谁改得动 |
+|---|---|---|
+| `[goal] max_goal_rounds` | 8 | 用户改配置 |
+| `create_goal(max_goal_rounds)` | 用上一行的值 | 模型自己 |
+| `[agent] max_cost_usd` | 无 | 用户 / `--max-cost` |
+
+模型自己的参数**优先于配置值**，这是有意的：工具契约告诉它可以提高上限来让 blocked 的
+goal 继续（`goal_update(edit, max_goal_rounds)`），如果配置是天花板，那句话就是假的。
+配置键存在，是为了让用户在没被模型问过的情况下把默认做小，而不是为了锁死。
+
+达上限时**停下来问人**，不静默结束：GUI 显示 `gui.transcript.goal_limit` 文案，指出
+两条出路（调配置 / 让 agent 调 `goal_update`）。
+
+### §4 goal 进 system prompt，所以不需要 `goal_read`
+
+`prompt_section(goal)` 把 objective / phase / 进度写进每轮的 system prompt。空 goal 返回
+空串，因此没有 goal 的会话 system prompt **逐字节不变**（这条是快照测试的断言，不是愿望）。
+
+没有 goal 时也就不用工具去读一次——省一次往返，也省掉「模型忘了读」这个失效模式。
+
+### §5 子代理不许建 goal
+
+`GOAL_TOOL_NAMES` 与 `SCHEDULE_TOOL_NAMES` / `ASK_USER_TOOL_NAMES` 一起从子代理的注册表里
+剔除。理由同 ADR-0059：子代理的产出是给父代理的一段文本，它宣告一个会话级目标没有
+消费者；而且子代理的 `run_turn` 不驱动续跑，声明了也不会有人执行。
+
+### §6 验证
+
+- 投影：只有成功的 tool_call 生效；被拒绝的 `goal_update` 保持原状态。
+  → `goal::tests::denied_update_keeps_state`
+- 轮次：`rounds_started` 取日志里最大的 `goal_round`；达到上限 `should_continue` 返回
+  `None`。 → `goal::tests::round_limit_stops`
+- phase：paused / blocked / complete 都不续。 → `goal::tests::phases_stop_continuation`
+- `edit` 抬高上限后 blocked 的 goal 能重新续上。 → `goal::tests::edit_raises_limit_and_unblocks`
+- 参数：省略 `max_goal_rounds` 用默认；配置值只在省略时生效，模型显式给的值优先。
+  → `goal::tests::default_limit_when_omitted`、`tool::goal::tests::configured_round_default_applies_only_when_the_model_omits_it`
+- 配置：`[goal] max_goal_rounds` 默认 8、可改。 → `config::tests::the_goal_round_budget_defaults_conservatively_and_can_be_lowered`
+- system prompt：无 goal 时为空串（会话字节不变）。 → `goal::tests::*`、`providers` 快照
+- `goal_round` 的 serde 缺省。 → `goal::tests::goal_round_serde_defaults_absent`
+- 三端续跑循环**无自动化测试**：要真 provider 才能跑到第二轮。手工验法是 `qc run` 里让
+  模型 `create_goal` 一个两轮能完成的目标，看日志里出现 `goal_round: 1` 的第二条
+  `user_message`。记在这里是为了记下这个空洞。
+
+### 本 ADR 不做
+
+- 不做 goal 的嵌套 / 多目标并行：一个会话一个 goal。
+- 不做 `goal_read` 工具（§4）。
+- 不做按 goal 的独立预算核算；成本仍按 turn 记，`max_cost_usd` 是整体闸门。
+- 不做跨会话继承 goal：新会话从空开始。
+- 不把 goal 写进暂停恢复（`PauseInfo`）的路径：goal 是横向贯穿 turn 的，不是一次暂停。
+- 不动 `CONFIG_VERSION`：`[goal]` 整段可选，老文件照读。

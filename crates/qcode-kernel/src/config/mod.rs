@@ -123,6 +123,9 @@ pub struct Config {
     /// Turn budget for one user message.
     #[serde(default)]
     pub agent: AgentConfig,
+    /// Long-running goal continuation rounds (`create_goal` / `goal_update`).
+    #[serde(default)]
+    pub goal: GoalConfig,
     /// 会话标题自动生成（会话标题自动生成设计 §6）。`enabled` 缺省关闭：
     /// 只有显式开启才会为会话做一次小额的模型标题调用。
     #[serde(default)]
@@ -252,6 +255,7 @@ impl Default for Config {
             pricing: BTreeMap::new(),
             context: ContextConfig::default(),
             agent: AgentConfig::default(),
+            goal: GoalConfig::default(),
             session_title: SessionTitleConfig::default(),
             mcp: McpConfig::default(),
             skills: SkillsConfig::default(),
@@ -599,6 +603,34 @@ impl Default for AgentConfig {
 
 fn default_max_turns() -> u32 {
     100
+}
+
+/// `[goal]`: how many automatic continuation rounds a long-running goal gets.
+///
+/// A round is one injected continuation message, each of which is a full turn
+/// of model calls — the mechanism exists to keep working without a human, so
+/// it is also the easiest way to spend money unattended. The default is
+/// deliberately conservative; `[agent] max_cost_usd` still caps a run, and
+/// `create_goal`'s own `max_goal_rounds` argument overrides this per goal.
+#[derive(Debug, Clone, Deserialize)]
+pub struct GoalConfig {
+    /// Rounds a goal gets when `create_goal` omits `max_goal_rounds`.
+    /// Zero would mean "never continue", which is what not creating a goal
+    /// does, so it is clamped to 1.
+    #[serde(default = "default_max_goal_rounds")]
+    pub max_goal_rounds: u32,
+}
+
+impl Default for GoalConfig {
+    fn default() -> Self {
+        Self {
+            max_goal_rounds: default_max_goal_rounds(),
+        }
+    }
+}
+
+fn default_max_goal_rounds() -> u32 {
+    qcode_core::goal::DEFAULT_MAX_GOAL_ROUNDS
 }
 
 /// 会话标题自动生成（会话标题自动生成设计 §6）。默认值与引擎侧

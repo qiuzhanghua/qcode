@@ -100,7 +100,15 @@ async fn tools_for(
     // does rather than a shortcut.
     let mcp =
         qcode_kernel::connect_mcp(&loaded.mcp, workspace, data_dir, sandbox.clone(), &wiring).await;
-    let tools = qcode_kernel::build_tools(mcp, &loaded.search, &skills, sandbox, shell_env).await;
+    let tools = qcode_kernel::build_tools(
+        mcp,
+        &loaded.search,
+        &loaded.goal,
+        &skills,
+        sandbox,
+        shell_env,
+    )
+    .await;
     // `specs()` is what the model sees, so the assertion is on the same list
     // the registry actually hands out. Only the MCP ones matter here: the
     // built-ins are registered no matter what the transport does.

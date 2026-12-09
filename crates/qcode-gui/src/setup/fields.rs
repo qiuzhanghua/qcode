@@ -70,6 +70,7 @@ pub(crate) fn scalar_string(config: &Config, path: &[&str], options: &[&str]) ->
             .label()
             .to_string(),
         ["agent", "max_turns"] => config.agent.max_turns.to_string(),
+        ["goal", "max_goal_rounds"] => config.goal.max_goal_rounds.to_string(),
         ["agent", "max_cost_usd"] => config
             .agent
             .max_cost_usd
@@ -183,6 +184,16 @@ pub(crate) fn apply_scalar(config: &mut Config, path: &[&str], value: &str) -> R
             };
         }
         ["agent", "snapshot_shell"] => config.agent.snapshot_shell = value == "true",
+        // 0 会让「续跑」等于「不续跑」，那正是「不建 goal」的意思；钳到 1
+        // 而不是拒绝保存，因为这里的值只决定默认轮次，不值得为它报错。
+        ["goal", "max_goal_rounds"] => {
+            apply_num(
+                value,
+                "goal.max_goal_rounds",
+                &mut config.goal.max_goal_rounds,
+            )?;
+            config.goal.max_goal_rounds = config.goal.max_goal_rounds.max(1);
+        }
         ["terminal", "shell"] => config.terminal.shell = value.to_string(),
         ["terminal", "start_cwd"] => config.terminal.start_cwd = value.to_string(),
         ["terminal", "font"] => config.terminal.font = value.to_string(),

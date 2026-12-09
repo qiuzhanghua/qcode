@@ -58,6 +58,20 @@ pub struct GoalRound {
 
 /// Parse the `create_goal` arguments (`{"objective", "max_goal_rounds"?}`).
 pub fn create_from_arguments(args: &serde_json::Value) -> Result<Goal, String> {
+    create_from_arguments_with(args, DEFAULT_MAX_GOAL_ROUNDS)
+}
+
+/// [`create_from_arguments`] with `[goal] max_goal_rounds` as the value used
+/// when the model omits the parameter.
+///
+/// The model's explicit value always wins: the configured number is a
+/// *default*, not a ceiling, because the tool contract lets the model raise
+/// the limit to keep a blocked goal going. The key exists so a user can make
+/// the unscaled default cheaper without having to tell the model to.
+pub fn create_from_arguments_with(
+    args: &serde_json::Value,
+    default_max_goal_rounds: u32,
+) -> Result<Goal, String> {
     let objective = args
         .get("objective")
         .and_then(serde_json::Value::as_str)
@@ -72,7 +86,7 @@ pub fn create_from_arguments(args: &serde_json::Value) -> Result<Goal, String> {
         ));
     }
     let max_goal_rounds = match args.get("max_goal_rounds") {
-        None | Some(serde_json::Value::Null) => DEFAULT_MAX_GOAL_ROUNDS,
+        None | Some(serde_json::Value::Null) => default_max_goal_rounds.max(1),
         Some(value) => {
             let raw = value.as_u64().ok_or_else(|| {
                 "create_goal `max_goal_rounds` must be a positive integer".to_string()
@@ -182,10 +196,11 @@ pub fn projection(events: &[Event]) -> Option<Goal> {
                     }
                     // goal_update
                     Some(_) => {
-                        if let Some(ref mut current) = goal {
-                            if apply_update(current, &arguments).is_ok() {
-                                // keep the updated goal
-                            }
+                        // A rejected update leaves the previous goal in place;
+                        // the tool layer already reported the reason to the
+                        // model, so there is nothing to do here but keep it.
+                        if let Some(current) = goal.as_mut() {
+                            let _ = apply_update(current, &arguments);
                         }
                     }
                     // create_goal when one already exists: ignore, keep current

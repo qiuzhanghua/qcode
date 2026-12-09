@@ -424,13 +424,18 @@ fn publish(port: &TaggedPort, inbox: &SessionQueue, last: &mut Published) {
 /// set forever: the UI stays on "running", Stop targets a task that is gone,
 /// and new sessions keep being refused. Dropping the guard on unwind turns
 /// that into the same `TurnFailed` a returned `Err` produces (ADR-0058 §9 P0).
+/// What the spawned turn task sends back when it finishes: the session it
+/// belonged to, the scheduled delivery it served (if any), the result, and
+/// whether the app loop should keep driving another goal round.
+type TurnDone = (
+    SessionTarget,
+    Option<ScheduledMessage>,
+    Result<(), String>,
+    bool,
+);
+
 struct TurnGuard {
-    done: tokio::sync::mpsc::UnboundedSender<(
-        SessionTarget,
-        Option<ScheduledMessage>,
-        Result<(), String>,
-        bool,
-    )>,
+    done: tokio::sync::mpsc::UnboundedSender<TurnDone>,
     target: SessionTarget,
     /// The scheduled-task delivery this turn belongs to, if any. Carried to the
     /// finish branch so its result can be logged against the task that fired it

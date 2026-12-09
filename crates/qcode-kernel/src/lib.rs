@@ -165,7 +165,7 @@ use std::path::PathBuf;
 use qcode_core::provider::Provider;
 use qcode_core::tool::{Tool, ToolRegistry};
 use qcode_mcp::McpConfig;
-use qcode_tools::builtin_registry_with_env;
+use qcode_tools::builtin_registry_full;
 use qcode_tools::sandbox::{Sandbox, SandboxMode, SandboxNetwork};
 use qcode_tools::skills::{
     ServedFile, Skill, SkillDir, SkillEntry, SkillIndex, SkillSet, SkillSource, SkillTool,
@@ -231,11 +231,12 @@ pub async fn connect_mcp(
 pub async fn build_tools(
     mcp: qcode_mcp::McpConnection,
     search: &config::SearchConfig,
+    goal: &config::GoalConfig,
     skills: &Arc<SkillIndex>,
     sandbox: Arc<dyn Sandbox>,
     shell_env: Arc<qcode_tools::shell_env::ShellEnvCache>,
 ) -> ToolRegistry {
-    let mut tools = builtin_registry_with_env(sandbox, shell_env);
+    let mut tools = builtin_registry_full(sandbox, shell_env, goal.max_goal_rounds);
     if search.enabled {
         let settings = search.settings(&|key| std::env::var(key).ok());
         if settings.is_usable() {
@@ -1035,7 +1036,15 @@ pub async fn assemble(
     if let Some(source) = mcp.source.clone() {
         spawn_skill_refresh(source, ttls, skills.clone());
     }
-    let tools = build_tools(mcp, &loaded.search, &skills, sandbox, shell_env.clone()).await;
+    let tools = build_tools(
+        mcp,
+        &loaded.search,
+        &loaded.goal,
+        &skills,
+        sandbox,
+        shell_env.clone(),
+    )
+    .await;
     let store = qcode_core::store::SessionStore::new(data_dir);
     Ok(Assembled {
         config: loaded,

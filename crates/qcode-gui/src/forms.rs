@@ -167,6 +167,13 @@ pub const FIELDS: &[FieldSpec] = &[
         help: "gui.setup.spec.agent.max_cost_usd.help",
     },
     FieldSpec {
+        path: &["goal", "max_goal_rounds"],
+        label: "gui.setup.spec.goal.max_goal_rounds.label",
+        page: Page::Agent,
+        kind: FieldKind::Integer,
+        help: "gui.setup.spec.goal.max_goal_rounds.help",
+    },
+    FieldSpec {
         path: &["session_title", "enabled"],
         label: "gui.setup.spec.session_title.enabled.label",
         page: Page::Agent,

@@ -33,6 +33,8 @@ use qcode_core::tool::ToolRegistry;
 
 use crate::sandbox::{NoSandbox, Sandbox};
 
+pub use qcode_core::goal::DEFAULT_MAX_GOAL_ROUNDS;
+
 /// Built-ins with no OS sandbox (the v1 default).
 pub fn builtin_registry() -> ToolRegistry {
     builtin_registry_with(Arc::new(NoSandbox))
@@ -47,6 +49,17 @@ pub fn builtin_registry_with(sandbox: Arc<dyn Sandbox>) -> ToolRegistry {
 pub fn builtin_registry_with_env(
     sandbox: Arc<dyn Sandbox>,
     env: Arc<shell_env::ShellEnvCache>,
+) -> ToolRegistry {
+    builtin_registry_full(sandbox, env, DEFAULT_MAX_GOAL_ROUNDS)
+}
+
+/// [`builtin_registry_with_env`] plus the config-supplied goal round default
+/// (`[goal] max_goal_rounds`), which `create_goal` uses when the model omits
+/// the parameter.
+pub fn builtin_registry_full(
+    sandbox: Arc<dyn Sandbox>,
+    env: Arc<shell_env::ShellEnvCache>,
+    default_max_goal_rounds: u32,
 ) -> ToolRegistry {
     // One job table per registry, so a session's background commands are the
     // ones its `job_*` tools can see (ADR-0106). Nothing outside the process can
@@ -67,7 +80,7 @@ pub fn builtin_registry_with_env(
         Arc::new(job_tools::JobRead::new(jobs.clone())),
         Arc::new(job_tools::JobKill::new(jobs)),
         Arc::new(todo::TodoWrite),
-        Arc::new(goal::CreateGoalTool),
+        Arc::new(goal::CreateGoalTool::new(default_max_goal_rounds)),
         Arc::new(goal::GoalUpdateTool),
         Arc::new(ask::AskUser),
         Arc::new(schedule::ScheduleCreate),

@@ -5,7 +5,7 @@
 //! `qcode_core::goal::projection`, exactly like `todo_write`.
 
 use async_trait::async_trait;
-use qcode_core::goal::{apply_update, create_from_arguments};
+use qcode_core::goal::{DEFAULT_MAX_GOAL_ROUNDS, apply_update, create_from_arguments_with};
 use qcode_core::provider::ToolSpec;
 use qcode_core::tool::{ApprovalClass, Tool, ToolContext, ToolError, ToolOutput};
 use serde_json::{Value, json};
@@ -15,7 +15,26 @@ use serde_json::{Value, json};
 pub const GOAL_TOOL_NAMES: [&str; 2] = ["create_goal", "goal_update"];
 
 /// `create_goal(objective, max_goal_rounds?)`.
-pub struct CreateGoalTool;
+pub struct CreateGoalTool {
+    /// `[goal] max_goal_rounds`: what a goal gets when the model omits the
+    /// parameter. Held on the tool rather than read per call because the tool
+    /// is built once, when the registry is assembled from the config.
+    default_max_goal_rounds: u32,
+}
+
+impl CreateGoalTool {
+    pub fn new(default_max_goal_rounds: u32) -> Self {
+        Self {
+            default_max_goal_rounds,
+        }
+    }
+}
+
+impl Default for CreateGoalTool {
+    fn default() -> Self {
+        Self::new(DEFAULT_MAX_GOAL_ROUNDS)
+    }
+}
 
 #[async_trait]
 impl Tool for CreateGoalTool {
@@ -58,7 +77,8 @@ impl Tool for CreateGoalTool {
     }
 
     async fn execute(&self, _ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
-        let goal = create_from_arguments(&args).map_err(|message| ToolError::Invalid(message))?;
+        let goal = create_from_arguments_with(&args, self.default_max_goal_rounds)
+            .map_err(ToolError::Invalid)?;
         Ok(ToolOutput::ok(format!(
             "goal recorded: {} (max {} rounds)",
             goal.objective, goal.max_goal_rounds
@@ -122,8 +142,8 @@ impl Tool for GoalUpdateTool {
             .get("action")
             .and_then(Value::as_str)
             .ok_or_else(|| ToolError::Invalid("goal_update requires `action`".to_string()))?;
-        let mut dummy = create_from_arguments(&json!({"objective": "placeholder"}))
-            .map_err(|message| ToolError::Invalid(message))?;
+        let mut dummy = create_from_arguments_with(&json!({"objective": "placeholder"}), 1)
+            .map_err(ToolError::Invalid)?;
         match action {
             "edit" => {
                 let mut edited = json!({"action": "edit"});
@@ -133,11 +153,10 @@ impl Tool for GoalUpdateTool {
                 if let Some(n) = rounds {
                     edited["max_goal_rounds"] = json!(n);
                 }
-                apply_update(&mut dummy, &edited).map_err(|message| ToolError::Invalid(message))?;
+                apply_update(&mut dummy, &edited).map_err(ToolError::Invalid)?;
             }
             other => {
-                apply_update(&mut dummy, &json!({"action": other}))
-                    .map_err(|message| ToolError::Invalid(message))?;
+                apply_update(&mut dummy, &json!({"action": other})).map_err(ToolError::Invalid)?;
             }
         }
         Ok(ToolOutput::ok(format!("goal updated: {action}")))
@@ -150,10 +169,10 @@ mod tests {
 
     #[test]
     fn specs_name_the_tools() {
-        assert_eq!(CreateGoalTool.name(), "create_goal");
+        assert_eq!(CreateGoalTool::default().name(), "create_goal");
         assert_eq!(GoalUpdateTool.name(), "goal_update");
         assert_eq!(
-            CreateGoalTool.spec().parameters["properties"]["objective"]["type"],
+            CreateGoalTool::default().spec().parameters["properties"]["objective"]["type"],
             "string"
         );
         assert_eq!(
@@ -164,16 +183,38 @@ mod tests {
 
     #[tokio::test]
     async fn create_validates_and_confirms() {
-        let output = CreateGoalTool
+        let output = CreateGoalTool::default()
             .execute(&dummy_context(), json!({"objective": "ship it"}))
             .await
             .expect("ok");
         assert!(output.output.contains("goal recorded: ship it"));
     }
 
+    /// `[goal] max_goal_rounds` is a default only. The model's own
+    /// `max_goal_rounds` still wins, because the tool contract promises it can
+    /// raise the limit to keep a blocked goal going.
+    #[tokio::test]
+    async fn configured_round_default_applies_only_when_the_model_omits_it() {
+        let tool = CreateGoalTool::new(3);
+        let output = tool
+            .execute(&dummy_context(), json!({"objective": "ship it"}))
+            .await
+            .expect("ok");
+        assert!(output.output.contains("max 3 rounds"), "{}", output.output);
+
+        let raised = tool
+            .execute(
+                &dummy_context(),
+                json!({"objective": "ship it", "max_goal_rounds": 12}),
+            )
+            .await
+            .expect("ok");
+        assert!(raised.output.contains("max 12 rounds"), "{}", raised.output);
+    }
+
     #[tokio::test]
     async fn create_rejects_empty_objective() {
-        let result = CreateGoalTool
+        let result = CreateGoalTool::default()
             .execute(&dummy_context(), json!({"objective": ""}))
             .await;
         assert!(result.is_err());

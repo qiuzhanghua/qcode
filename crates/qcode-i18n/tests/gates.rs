@@ -1270,6 +1270,11 @@ fn intentional_english(path: &str) -> bool {
         // 好让模型改参数重试。ADR-0105 §5：工具的**技术诊断**保持英文，受众是
         // 模型而不是终端用户。
         | "qcode-core/todo.rs"
+        // `create_goal` / `goal_update` 的参数诊断，与 `todo.rs` 同一个理由，也
+        // 同一个形状：`Result<Goal, String>` 绕开了 `ToolError::` 那条位置豁免
+        // （诊断在 core 里构造、在 `qcode-tools` 里才包成 `ToolError::Invalid`），
+        // 而全仓这四个调用点都只「丢弃」或「转成工具错误」，没有一条会打到终端。
+        | "qcode-core/goal.rs"
     )
 }
 

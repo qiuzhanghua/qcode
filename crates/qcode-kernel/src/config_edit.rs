@@ -460,6 +460,10 @@ impl ConfigEdit {
         self.set_integer(&["agent", "max_turns"], i64::from(config.agent.max_turns))?;
         self.set_optional_float(&["agent", "max_cost_usd"], config.agent.max_cost_usd)?;
         self.set_bool(&["agent", "snapshot_shell"], config.agent.snapshot_shell)?;
+        self.set_integer(
+            &["goal", "max_goal_rounds"],
+            i64::from(config.goal.max_goal_rounds.max(1)),
+        )?;
         self.set_str(
             &["ui", "busy_delivery"],
             busy_delivery_str(config.ui.busy_delivery),

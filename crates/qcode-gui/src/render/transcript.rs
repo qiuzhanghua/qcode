@@ -592,10 +592,11 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         // 分步渲染：新日志（schema v14+）带 `step` 坐标，把执行过程拆成
         // 每个 step 一个子折叠单元；老日志（`steps` 空）退回单个大容器。
         if !turn.steps.is_empty() {
-            let live_step = turn
-                .running()
-                .then_some(shell.ui.app.current_step)
-                .unwrap_or(0);
+            let live_step = if turn.running() {
+                shell.ui.app.current_step
+            } else {
+                0
+            };
             let mut units = div().flex().flex_col().gap_0().w_full().items_start();
             for step in &turn.steps {
                 let step_blocks: Vec<usize> = step

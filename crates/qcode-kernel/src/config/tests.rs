@@ -588,6 +588,15 @@ fn the_turn_budget_defaults_to_a_hundred_and_can_be_raised() {
 }
 
 #[test]
+fn the_goal_round_budget_defaults_conservatively_and_can_be_lowered() {
+    let config = Config::default();
+    assert_eq!(config.goal.max_goal_rounds, 8);
+
+    let config: Config = toml::from_str("[goal]\nmax_goal_rounds = 3\n").unwrap();
+    assert_eq!(config.goal.max_goal_rounds, 3);
+}
+
+#[test]
 fn pricing_table_parses_and_resolves() {
     let config: Config = toml::from_str(
         r#"
@@ -1308,6 +1317,29 @@ fn skills_disabled_is_a_known_key() {
         !unknown_keys(&typo).is_empty(),
         "a misspelt key must still be reported"
     );
+}
+
+/// ADR-0112 §3: `[goal] max_goal_rounds` is documented, so it must be on the
+/// known list; and `[shell]` is here for the same reason with a twist — it had
+/// been a *valid* section since ADR-0064 but was never added to the root list,
+/// so every config using it warned about its own valid key. A warning that
+/// fires on correct input is worse than none: it teaches people to ignore it.
+#[test]
+fn the_goal_and_shell_sections_are_known_keys() {
+    for document in [
+        "[goal]\nmax_goal_rounds = 3\n",
+        "[shell]\nenv_ttl_secs = 60\nenv_sampling = \"on\"\n",
+    ] {
+        let document: toml::Table = document.parse().expect("document");
+        assert!(
+            unknown_keys(&document).is_empty(),
+            "{document:?}: {:?}",
+            unknown_keys(&document)
+        );
+    }
+
+    let typo: toml::Table = "[goal]\nmax_goal_round = 3\n".parse().expect("document");
+    assert_eq!(unknown_keys(&typo), vec!["goal.max_goal_round"]);
 }
 
 #[test]

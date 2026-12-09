@@ -76,9 +76,15 @@ async fn connecting_then_building_starts_each_server_once() {
     let skills = Arc::new(qcode_tools::skills::SkillIndex::new(
         qcode_tools::skills::SkillSet::default(),
     ));
-    let tools =
-        qcode_kernel::build_tools(connection, &Default::default(), &skills, sandbox, shell_env)
-            .await;
+    let tools = qcode_kernel::build_tools(
+        connection,
+        &Default::default(),
+        &Default::default(),
+        &skills,
+        sandbox,
+        shell_env,
+    )
+    .await;
 
     assert_eq!(
         starts(&log),

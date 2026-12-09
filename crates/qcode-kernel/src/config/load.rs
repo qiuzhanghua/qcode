@@ -525,6 +525,7 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
             "pricing",
             "context",
             "agent",
+            "goal",
             "session_title",
             "mcp",
             "skills",
@@ -533,6 +534,10 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
             "search",
             "update",
             "terminal",
+            // ADR-0064 起就有 `[shell]`，但一直没进这张表：合法的 `[shell]` 段落
+            // 被当成未知键告警，而告警说的是「可能是拼错了」——真正拼错时反而
+            // 没人信它。
+            "shell",
             "log",
         ],
     ),
@@ -540,6 +545,7 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("log", &["level"]),
     ("context", &["window_tokens"]),
     ("agent", &["max_turns", "max_cost_usd", "snapshot_shell"]),
+    ("goal", &["max_goal_rounds"]),
     // `sandbox` is the crate-wide default; each server may override it.
     ("mcp", &["servers", "sandbox"]),
     ("skills", &["enabled", "roots", "mcp", "disabled"]),

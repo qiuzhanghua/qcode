@@ -733,8 +733,8 @@ gui:
       en: "Goal · %{0} · rounds %{1}/%{2} · %{3}"
       zh-CN: "目标 · %{0} · 轮次 %{1}/%{2} · %{3}"
     goal_limit:
-      en: "Goal reached its round limit; raise max_goal_rounds or call goal_update(complete / blocked)."
-      zh-CN: "目标已达轮次上限；请调高 max_goal_rounds，或调用 goal_update(complete / blocked)。"
+      en: "Goal reached its round limit. Raise `[goal] max_goal_rounds` in config, or call goal_update(edit, max_goal_rounds) / complete / blocked."
+      zh-CN: "目标已达轮次上限。可在配置里调高 `[goal] max_goal_rounds`，或调用 goal_update(edit, max_goal_rounds) / complete / blocked。"
     copied:
       en: Copied
       zh-CN: 已复制
@@ -1310,6 +1310,13 @@ gui:
         help:
           en: "Compaction starts at 78% of this value"
           zh-CN: "压缩从这一值的 78% 开始触发"
+      goal.max_goal_rounds:
+        label:
+          en: "Goal rounds"
+          zh-CN: "目标轮次上限"
+        help:
+          en: "Continuation rounds a goal gets when the model does not pick its own; each round is a full turn"
+          zh-CN: "模型没自己指定时，一个目标能续跑多少轮；每轮都是一整个回合"
       agent.max_turns:
         label:
           en: "Max turns"
