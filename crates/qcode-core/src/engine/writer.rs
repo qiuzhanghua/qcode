@@ -12,9 +12,37 @@ pub struct SessionWriter<'a> {
     pub(crate) _lock: SessionLock,
 }
 
+/// 取本回合的会话锁，容忍「别人只是短暂占一下」。
+///
+/// 会话锁要回答的是「**另一个 turn** 正在写这个会话吗」，所以 `SessionStore::lock`
+/// 是抢不到立刻报 `Locked`。但有一个*合法*的短暂占用者：会话标题生成。标题任务在
+/// 回合开始前就启动（设计上让模型调用与回合重叠，见 `title.rs`），它落盘时要拿同一
+/// 把锁——一次 `load` + `append`，几毫秒。如果这几毫秒正好落在回合抢锁的窗口里，
+/// 回合就把「标题写了个标题」当成「另一个进程在跑这个会话」直接失败：
+/// `error: 会话已经以写入方式打开：<id>`，用户看到的是一次莫名其妙的中断。
+///
+/// 所以这里给 `Locked` 一个很短的宽限：真正的并发 turn 会一直占着锁，宽限过后照旧
+/// 报 `Locked`（行为不变，只是晚了 300ms）；而标题那种毫秒级占用会被让过去。
+fn take_the_turn_lock(store: &SessionStore, session_id: &str) -> Result<SessionLock, StoreError> {
+    use std::time::{Duration, Instant};
+
+    const GRACE: Duration = Duration::from_millis(300);
+    const STEP: Duration = Duration::from_millis(10);
+
+    let deadline = Instant::now() + GRACE;
+    loop {
+        match store.lock(session_id) {
+            Err(StoreError::Locked(_)) if Instant::now() < deadline => {
+                std::thread::sleep(STEP);
+            }
+            other => return other,
+        }
+    }
+}
+
 impl<'a> SessionWriter<'a> {
     pub fn resume(store: &'a SessionStore, session_id: &str) -> Result<Self, StoreError> {
-        let lock = store.lock(session_id)?;
+        let lock = take_the_turn_lock(store, session_id)?;
         // A previous run may have died between `tool_call` and `tool_result`.
         store.repair_interrupted(session_id)?;
         let events = store.load(session_id)?;
@@ -160,6 +188,49 @@ mod shell_audit_tests {
         assert_eq!(audit.added, vec!["JAVA_HOME".to_string()]);
         assert_eq!(audit.duration_ms, 725);
         assert!(!audit.cached);
+    }
+
+    /// 会话标题在回合之前启动，它落盘要拿同一把会话锁——几毫秒，却可能正好落在
+    /// 回合抢锁的窗口里。以前那几毫秒会让回合以为「另一个进程在跑这个会话」而
+    /// 直接失败（`qc run` 偶发 `error: 会话已经以写入方式打开`，并行跑测试时尤其
+    /// 明显）。这里用一个真的短暂占用者把那个窗口造出来。
+    #[test]
+    fn a_brief_foreign_lock_holder_does_not_kill_the_turn() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let id = session(&store);
+
+        let holder = std::thread::spawn({
+            let store = SessionStore::new(dir.path());
+            let id = id.clone();
+            move || {
+                // 50ms：远超「标题 load + append」，远短于 GRACE。
+                let lock = store.lock(&id).expect("the title writer gets the lock");
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                drop(lock);
+            }
+        });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+
+        SessionWriter::resume(&store, &id).expect("the turn waits out a millisecond holder");
+        holder.join().expect("holder");
+    }
+
+    /// 真正的并发 turn 会一直占着锁，宽限过后仍然要报 `Locked`——否则
+    /// 「两个 turn 不许同时写一个会话」这条不变量就被磨掉了。
+    #[test]
+    fn a_turn_that_never_lets_go_is_still_reported() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let id = session(&store);
+
+        let held = store.lock(&id).expect("first lock");
+        let error = match SessionWriter::resume(&store, &id) {
+            Ok(_) => panic!("a held lock must refuse the turn"),
+            Err(error) => error,
+        };
+        assert!(matches!(error, StoreError::Locked(_)), "{error:?}");
+        drop(held);
     }
 
     #[test]
