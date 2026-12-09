@@ -1,7 +1,7 @@
 # qcode
 
 Rust 实现的 coding agent，共享 kernel，提供 TUI、GPUI 桌面 GUI 与 ACP 接入。
-**当前版本：v0.23.2**。设计决策见 [docs/design/DECISIONS.md](docs/design/DECISIONS.md)，
+**当前版本：v0.24.0**。设计决策见 [docs/design/DECISIONS.md](docs/design/DECISIONS.md)，
 GUI 形态见 [docs/design/GUI-V3.md](docs/design/GUI-V3.md)。
 
 > 与 OpenAI / Anthropic / Google 无关联。产品名 qcode，命令名 qc。
@@ -327,8 +327,8 @@ GitHub 已经在跑 CI 而 gitee 还可能因为网络或被拒而失败，于�
 写地址，别依赖那个配置：
 
 ```bash
-git push git@gitee.com:opentj/qcode.git main v0.23.2   # 1. gitee，失败即停
-git push gh main v0.23.2                               # 2. GitHub，触发 CI / 发布
+git push git@gitee.com:opentj/qcode.git main v0.24.0   # 1. gitee，失败即停
+git push gh main v0.24.0                               # 2. GitHub，触发 CI / 发布
 ```
 
 推完两端用 `git ls-remote` 确认指向同一个 commit：
@@ -557,7 +557,8 @@ cargo build -p qcode-eval
 ## 当前能力
 
 - **工具循环**：`read_file` / `write_file` / `edit_file` / `apply_patch` / `list_dir` /
-  `glob` / `grep` / `run_shell` / `web_fetch` / `web_search` / `todo_write` / `subagent`，多轮调用直到任务完成。
+  `glob` / `grep` / `run_shell` / `web_fetch` / `web_search` / `todo_write` / `subagent` /
+  `create_goal` / `goal_update`，多轮调用直到任务完成。
   `glob` 与 `grep` 遵守 `.gitignore`，跳过隐藏与构建目录。
 - **后台任务**：`run_shell` 的前台等待预算是 60s（`timeout_secs`，1–600，可按命令调），
   到点不再杀——命令转后台继续跑，返回 `job-N` 句柄。`job_read` 读「上次之后」的输出
@@ -822,7 +823,7 @@ cargo build -p qcode-eval
   用 brew / scoop / winget 装的那份交给包管理器升级，别用 `qc update` 覆盖它——
   包管理器会认为文件被改过。更新器只服务「自己从 Releases 下载的裸二进制」。
 
-v0.23.2 状态：一个窗口程序 `qc`（终端里 `qc tui` 进 TUI、点图标是窗口，ADR-0086/0089）、
+v0.24.0 状态：一个窗口程序 `qc`（终端里 `qc tui` 进 TUI、点图标是窗口，ADR-0086/0089）、
 一个常驻驱动 `qcd`（无窗口，只服务定时任务，与 `qc` 同目录发布；段头那颗幽灵图标
 绿色＝它在跑、灰色＝没在跑，点一下启停，ADR-0100）、
 定时任务的建法：跟 agent 说一句，或 `qc schedule create`（入口取舍见 ADR-0097）、
@@ -1048,7 +1049,7 @@ action = "allow"
 ```
 crates/qcode-core        domain、event、store、task/roots、policy、tool、todo、engine
 crates/qcode-providers   provider 实现（mock + OpenAI-compatible + Anthropic Messages）
-crates/qcode-tools       read_file / write_file / edit_file / apply_patch / list_dir / glob / grep / run_shell / job_list / job_read / job_kill / web_fetch / web_search / todo_write / subagent / skill
+crates/qcode-tools       read_file / write_file / edit_file / apply_patch / list_dir / glob / grep / run_shell / job_list / job_read / job_kill / web_fetch / web_search / todo_write / create_goal / goal_update / subagent / skill
 crates/qcode-mcp         MCP client（stdio + Streamable HTTP，tools/resources/prompts）
 crates/qcode-eval        eval runner（qc-eval：fixture + planted/hidden + checks）
 crates/qcode             CLI 包（包名 qcode，二进制 qc）、配置解析、doctor

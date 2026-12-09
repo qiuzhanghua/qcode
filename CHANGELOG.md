@@ -1,5 +1,182 @@
 # Changelog
 
+## 0.24.0 — 2026-12-10
+
+分步展示与 goal 长任务：事件 schema `13 → 14`，一次模型调用成为日志里的一等坐标，
+GUI 按步折叠、每步各显示自己的耗时；`create_goal` / `goal_update` 让一条消息能跨自动
+续跑轮次跑完长任务，默认 8 轮、新增 `[goal] max_goal_rounds` 配置键。另有两处 `fix`：
+Windows 文件 / 目录选择器被主窗口遮挡且会卡死 UI、中文输入法补丁换基座到上游 0.5.1。
+**没有破坏性变更**：`CONFIG_VERSION` 仍是 2（`[goal]` 整段可选），事件 v14 的两个新
+字段都是 `#[serde(default)]` 的加性字段，老日志与老配置照读。
+
+### 为什么是 minor 而不是 patch
+
+- 新增系统级能力：goal 长任务的跨轮自动续跑（`qcode_core::goal` 的投影重放与
+  `should_continue`）、`step` 事件坐标（ADR-0111 / ADR-0112）
+- 新增用户可见入口：GUI 分步折叠与每步耗时、goal 卡片与轮次上限提示、thinking 单行
+  实时滚动
+- 新增模型可见工具：`create_goal` / `goal_update`——工具契约变了，这是 patch 装不下的
+- 新增配置键：`[goal] max_goal_rounds`
+- 事件 schema `13 → 14`（加性，但版本号动了）
+
+### 分步展示：`step` 成为事件坐标（ADR-0111）
+
+一次用户消息里可能有十几次模型调用，每次带自己的 thinking 与若干工具调用。以前事件
+只有 `turn`（一条消息）和 `seq`（一个事件）两个坐标，中间那层「这是第几次模型调用」
+没有落盘——引擎里的循环计数器 `turns` 只是个局部变量。于是 GUI 只能把过程行平铺，用
+一个大折叠收起全部，用户看到「执行过程 · 23 项」却分不清哪些属于同一步。
+
+`Event` 加 `step: u32`（`#[serde(default)]`，`0` = turn / 会话级事件），`SessionWriter`
+持有当前步号、`append` 时继承；引擎在 `turns += 1` 之后立刻 `set_step`。压缩重试会
+`turns -= 1` 再重来，因此不会产生重复的步号或悬空的边界事件。
+
+`qcode_ui_state::Step { step, blocks, started_at, ended_at }` 按步归组，`blocks` 仍是指向
+`App.blocks` 的下标（不复制内容），耗时取自该步首末事件的时间戳。GUI 每步一个折叠区，
+默认收起，手动展开过的步在本轮内保持展开。
+
+### goal 长任务：`create_goal` / `goal_update` + 自动续跑（ADR-0112）
+
+`[agent] max_turns` 限的是一次 `run_turn`，而真长任务需要几十轮、每轮还要重读现场。
+ADR-0106 解决了「超时不杀」，ADR-0059 解决了「到点开跑」，都没解决「跑着什么」——
+缺的是跨 turn 的目标。
+
+- **目标是会话状态，不是文件**。唯一的持久副本就是 `create_goal` / `goal_update` 的
+  `tool_call` 事件，`goal::projection(events)` 重放一遍就回来了。恢复会话、压缩、审计
+  全都天然正确，不需要新表、不需要迁移。
+- **只有成功的调用生效**：被拒绝或失败的 `goal_update` 什么都不改（与 `todo_write`
+  同一套推理）。
+- **续跑是注入一条带标记的用户消息**：`UserMessage.goal_round: Option<GoalRound>`
+  （加性），内容是 `CONTINUE_PROMPT`——明确告诉模型「这是自动续跑，不是新的提问」。
+  `rounds_started` 由日志里最高的 `goal_round` 推出，因此续跑次数与事件日志永远一致。
+- **三端各自驱动**：CLI / TUI / GUI 在 turn 结束后问一次 `should_continue`，有值就以
+  新一轮再开。paused / blocked / complete / 达上限四种情况都不续。
+- **goal 进 system prompt**，所以没有 `goal_read` 工具：模型始终知道 objective、phase
+  与进度。空 goal 返回空串，无 goal 的会话 system prompt 逐字节不变。
+- **子代理不许建 goal**：`GOAL_TOOL_NAMES` 与 `schedule` / `ask_user` 一起从子代理注册表
+  剔除——子代理不驱动续跑，声明了也没人执行。
+
+### `[goal] max_goal_rounds`（默认 8）
+
+自动续跑是无人看着的烧钱行为（每轮 = 一整个 turn 的模型调用加工具执行），所以默认保守
+取 8。三处闸门：`[goal] max_goal_rounds`（用户）、`create_goal(max_goal_rounds)`
+（模型，**优先于配置值**）、`[agent] max_cost_usd`（整体上限）。
+
+配置值是**默认值不是天花板**，这是有意的：工具契约告诉模型可以提高上限让 blocked 的
+goal 继续（`goal_update(edit, max_goal_rounds)`），若配置是天花板那句话就是假的。达上限
+时停下来问人，不静默结束——GUI 文案直接指出两条出路。
+
+### thinking 默认折叠 + 实时滚动
+
+流式思考以前强制展开，长思考会把对话流顶下去。现在默认折叠成一行，内容随流式更新；
+写满约一行（48 字）后停留 1 秒，再从末尾往前找最近标点、把窗口起点挪到标点之后，
+于是新内容继续追加而单行不换行、超长宽度以省略号截断。用户手动展开过则保持展开。
+
+### Windows 文件 / 目录选择器改用 GPUI 进程内原生对话框
+
+以前是 PowerShell 子进程 + WinForms 弹模态框，两个问题：Alt+Tab 切回来时对话框被
+qcode 主窗口压在下面找不着；主线程同步等待子进程退出，UI 直接卡死。
+
+改用 GPUI 自带的 `prompt_for_paths`（进程内 `IFileOpenDialog`，后台线程 + `DialogOwner`）：
+对话框从属 qcode，Alt+Tab 只在 qcode 与其他程序之间切换，切回时对话框必在最上层；同时
+绕开了模态循环里窗口消息对 `App` 的双重借用崩溃。`platform.rs` 移除自研 `IFileDialog`
+与 owner 参数，新增统一的异步入口 `pick_path_into`（Windows 走 GPUI，mac / linux 保留
+`osascript` / `zenity`），六个调用点改为 `cx.prompt_for_paths` + `cx.spawn` 回传。
+
+### 中文输入法补丁换基座到上游 0.5.1
+
+`vendor/xim-ctext` 之前是在上游 0.3.0 上重写解码器（+400 行）。上游 0.5.0/0.5.1 已经把
+那次崩溃修掉了——GL/GR 分开跟踪，GB 2312 / JIS X 0208/0212 / KS C 5601 / JIS X 0201
+片假名 / ISO 8859-1…16 全部支持，ADR-0051 记的那几串 Xlib 真实输出不补丁也能解对。
+自研解码器因此作废。
+
+但 fork 还不能删：0.5.1 把两个 `Err` 写进了文档契约（坏 UTF-8 段、未知多字节字符集置到
+GL），而 `zed-xim` 那三处 `.expect()` 在事件循环上。穷举 4864 组 1–4 字节含 `0x1B` 的输入，
+0.5.1 有 6 组返回 `Err`；补丁后 0 组。所以改成「0.5.1 源码 + 那两处改有损」，补丁面积
+从「重写解码器」缩到两行，上游后续的解码改进自动拿到。
+
+`version` 仍写 `0.3.0`，这是个必须维持的谎：`zed-xim` 要求 `^0.3.0`，patch 版本落在
+区间外时 cargo 只 warn 一句就静默回落，构建成功而崩溃回归。CI 那条
+`xim-ctext patch is in effect` 就是为这个模式准备的。
+
+`cargo test -p xim-ctext`：20 条全过（上游 18 + 固化 ADR-0051 那四串字节的
+`qcode_adr_0051_xlib_bytes` + 穷举的 `qcode_never_fails`）。
+
+### 门禁第一次跑到这次改动上，翻出三件事
+
+这批提交一直只推了 gitee，GitHub 上的 `main` 还停在 `2ebc0fa`（0.23.1），
+所以「CI 绿」从来没在这批代码上验证过——README 里那段「只推一个远端等于没跑
+CI」说的正是这个。补推之后三条一起红：
+
+- **一条测试依赖开发机的环境变量。** `gui::backend::tests::a_route_reports_whether_it_takes_pictures`
+  直接用 `std::env::var` 判断 `DEEPSEEK_API_KEY` 在不在：开发机上导出了，绿；
+  CI runner 上没有，`resolve` 报 `MissingKey`，用例拿到 `None` 而不是 `Some(false)`。
+  改法不是「让 CI 也导出个 key」——那样只是把依赖藏起来：`route_images` 拆出
+  `route_images_with_env(config_path, route, model, env)`，生产路径喂
+  `std::env::var`，用例喂一个只认 `DEEPSEEK_API_KEY` 的假环境（`config::resolve`
+  本来就把 `env` 当参数，这里只是把同一道缝露出来）。顺带补一条用例钉住
+  「解析不出来时返回 `None`」——调用方据此保留上一次的答案，而不是猜一个。
+  踩到的坑记在用例注释里：假环境不能对**任何**变量名都答 `Some`，`resolve` 还会
+  问 `QCODE_BASE_URL`，全域答 `Some` 会把 `test-key` 当成 base_url。
+- **`cargo deny` 的 licenses 红在 `BSL-1.0`。** gpui 0.13 带来 `notify 9` →
+  `xxhash-rust 0.8.21`，Boost 1.0 没在白名单里。BSL 是 OSI 认可、只看署名的宽松
+  许可，加进 `deny.toml` 并注明来源。
+- **两个 job 撞上超时被「取消」，而不是失败。** gpui 0.13 把构建时间抬了一档：
+  `ci` 的 macOS test job 从 28m 涨到 30m+（上限 30），`ci` 的 windows-build 与
+  `release` 的 windows build 都跑到 40m04s（上限 40）——release 那次 x86_64 单独
+  编了 20m50s，aarch64 还没编完就被掐，publish 因此 skipped，**一个产物都没发
+  出来**。而「取消」不发失败通知，从外面看只是「还没发出来」，正是 `release.yml`
+  里 v0.8.7 那段注释预警过的情形。
+- **撞一次不够，第二次才看清真正的分布。** 先按「取 1.4–2 倍」把 `ci` 的 test
+  job 整体抬到 50m；重发之后 `release` 全绿（Windows 38m44s，publish 产出 24 个
+  资产），但 `ci` 的 `test (ubuntu-latest)` 又在 50m17s 被掐——这次掐在第 15 步
+  `cross-target type-check`，而不是测试本身。对比两次实测：
+
+  | 步骤 | 12-04（gpui 0.10） | 12-08（gpui 0.13） |
+  | --- | --- | --- |
+  | clippy | 3.0m | 8.4m |
+  | test | 9.4m | 17.0m |
+  | cross-target type-check | 12.6m | >17.7m（未跑完） |
+  | job 总计 | 30m | >50m |
+
+  上一次它只跑 22m 就红，是因为在第 10 步 `test` 就失败了、根本没走到交叉检查——
+  「短」成了故障的副产品。三行的耗时差一个步骤而非噪声：只有 `ubuntu-latest` 跑
+  那 7 个非宿主 target 的类型检查。所以不再用一个数字盖整个矩阵，改成按行取
+  `matrix.timeout`：macos 40m / ubuntu-latest 90m / ubuntu-24.04-arm 30m，
+  `ci` 的 windows-build 70m、`release` 的 build 90m。
+
+
+### `qc run` 偶发「会话已经以写入方式打开」
+
+会话标题生成在回合开始**之前**就启动（设计如此：让标题的模型调用与回合重叠，回合结束
+即可落盘）。它落盘时要拿会话锁，只占几毫秒；可那几毫秒正好可能落在回合抢锁的窗口里，
+回合就把「标题写了个标题」当成「另一个进程在跑这个会话」，直接
+`error: 会话已经以写入方式打开：<id>` 退出。并行跑测试时尤其明显
+（`sessions_delete` 里那几条 `new_session` 约 1/10 概率整条挂掉）。
+
+修在容忍的一侧：`SessionWriter::resume` 给 `Locked` 一个 300ms 宽限（10ms 一探）。
+真正的并发 turn 会一直占着锁，宽限过后照旧报 `Locked`，行为不变只是晚了 300ms；
+标题那种毫秒级占用则被让过去。两条相反方向的测试各钉一边：
+`a_brief_foreign_lock_holder_does_not_kill_the_turn`（50ms 占用者不挡回合）与
+`a_turn_that_never_lets_go_is_still_reported`（一直占着仍然拒绝）。
+
+### 依赖与安全
+
+`serde` / `serde_core` / `serde_derive` `1.0.229` 在 12-09 被 crates.io yank，`cargo-deny`
+的 advisories 一项因此变红（`error[yanked]: detected yanked crate`）。与本次改动无关，
+是上游漂移；`cargo update -p serde` 升到 `1.0.230` 后四项恢复通过。
+
+### 验证
+
+- `cargo test -p xim-ctext`：20 条全过（上游 18 + 固化 ADR-0051 那四串字节的
+  `qcode_adr_0051_xlib_bytes` + 穷举 4864 组的 `qcode_never_fails`）
+- workspace 全量：**1725** 项通过（0.23.2 时 1708；+8 来自 xim-ctext 12→20，
+  +9 是本期新增的 goal / config / writer / i18n 用例）
+- `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources / advisories 四项全过
+- 双语 golden 92 项通过
+- i18n 两条棘轮门禁：`[goal]` 与 `[shell]` 进已知键表后不再自报未知键，`[shell]`
+  那条是 ADR-0064 起就存在的假告警（合法段落被当成拼写错误），一并修掉
+
 ## 0.23.2 — 2026-12-08
 
 三处 `fix` 加两处界面重排：网络抖动先被重试吸收、窗口不再每启动一次就往上爬、
@@ -71,68 +248,6 @@ Windows 上 `window.bounds()` 返回的是「外框原点 + 客户区尺寸」�
 单条消息内允许的模型调用次数上限提高，给勘察 / 技能类长任务留更多余量。
 `--max-turns` 与 `[agent] max_turns` 仍可覆盖，同工具同参数连续 3 轮的跑飞兜底不变。
 `config/tests.rs` 里的默认值断言与用例名（原名还写着 eight）同步更新。
-
-### 中文输入法补丁换基座到上游 0.5.1
-
-`vendor/xim-ctext` 之前是在上游 0.3.0 上重写解码器（+400 行）。上游 0.5.0/0.5.1 已经把
-那次崩溃修掉了——GL/GR 分开跟踪，GB 2312 / JIS X 0208/0212 / KS C 5601 / JIS X 0201
-片假名 / ISO 8859-1…16 全部支持，ADR-0051 记的那几串 Xlib 真实输出不补丁也能解对。
-自研解码器因此作废。
-
-但 fork 还不能删：0.5.1 把两个 `Err` 写进了文档契约（坏 UTF-8 段、未知多字节字符集置到
-GL），而 `zed-xim` 那三处 `.expect()` 在事件循环上。穷举 4864 组 1–4 字节含 `0x1B` 的输入，
-0.5.1 有 6 组返回 `Err`；补丁后 0 组。所以改成「0.5.1 源码 + 那两处改有损」，补丁面积
-从「重写解码器」缩到两行，上游后续的解码改进自动拿到。
-
-`version` 仍写 `0.3.0`，这是个必须维持的谎：`zed-xim` 要求 `^0.3.0`，patch 版本落在
-区间外时 cargo 只 warn 一句就静默回落，构建成功而崩溃回归。CI 那条
-`xim-ctext patch is in effect` 就是为这个模式准备的。
-
-`cargo test -p xim-ctext`：20 条全过（上游 18 + 固化 ADR-0051 那四串字节的
-`qcode_adr_0051_xlib_bytes` + 穷举的 `qcode_never_fails`）。
-
-### 门禁第一次跑到这次改动上，翻出三件事
-
-这批提交一直只推了 gitee，GitHub 上的 `main` 还停在 `2ebc0fa`（0.23.1），
-所以「CI 绿」从来没在这批代码上验证过——README 里那段「只推一个远端等于没跑
-CI」说的正是这个。补推之后三条一起红：
-
-- **一条测试依赖开发机的环境变量。** `gui::backend::tests::a_route_reports_whether_it_takes_pictures`
-  直接用 `std::env::var` 判断 `DEEPSEEK_API_KEY` 在不在：开发机上导出了，绿；
-  CI runner 上没有，`resolve` 报 `MissingKey`，用例拿到 `None` 而不是 `Some(false)`。
-  改法不是「让 CI 也导出个 key」——那样只是把依赖藏起来：`route_images` 拆出
-  `route_images_with_env(config_path, route, model, env)`，生产路径喂
-  `std::env::var`，用例喂一个只认 `DEEPSEEK_API_KEY` 的假环境（`config::resolve`
-  本来就把 `env` 当参数，这里只是把同一道缝露出来）。顺带补一条用例钉住
-  「解析不出来时返回 `None`」——调用方据此保留上一次的答案，而不是猜一个。
-  踩到的坑记在用例注释里：假环境不能对**任何**变量名都答 `Some`，`resolve` 还会
-  问 `QCODE_BASE_URL`，全域答 `Some` 会把 `test-key` 当成 base_url。
-- **`cargo deny` 的 licenses 红在 `BSL-1.0`。** gpui 0.13 带来 `notify 9` →
-  `xxhash-rust 0.8.21`，Boost 1.0 没在白名单里。BSL 是 OSI 认可、只看署名的宽松
-  许可，加进 `deny.toml` 并注明来源。
-- **两个 job 撞上超时被「取消」，而不是失败。** gpui 0.13 把构建时间抬了一档：
-  `ci` 的 macOS test job 从 28m 涨到 30m+（上限 30），`ci` 的 windows-build 与
-  `release` 的 windows build 都跑到 40m04s（上限 40）——release 那次 x86_64 单独
-  编了 20m50s，aarch64 还没编完就被掐，publish 因此 skipped，**一个产物都没发
-  出来**。而「取消」不发失败通知，从外面看只是「还没发出来」，正是 `release.yml`
-  里 v0.8.7 那段注释预警过的情形。
-- **撞一次不够，第二次才看清真正的分布。** 先按「取 1.4–2 倍」把 `ci` 的 test
-  job 整体抬到 50m；重发之后 `release` 全绿（Windows 38m44s，publish 产出 24 个
-  资产），但 `ci` 的 `test (ubuntu-latest)` 又在 50m17s 被掐——这次掐在第 15 步
-  `cross-target type-check`，而不是测试本身。对比两次实测：
-
-  | 步骤 | 12-04（gpui 0.10） | 12-08（gpui 0.13） |
-  | --- | --- | --- |
-  | clippy | 3.0m | 8.4m |
-  | test | 9.4m | 17.0m |
-  | cross-target type-check | 12.6m | >17.7m（未跑完） |
-  | job 总计 | 30m | >50m |
-
-  上一次它只跑 22m 就红，是因为在第 10 步 `test` 就失败了、根本没走到交叉检查——
-  「短」成了故障的副产品。三行的耗时差一个步骤而非噪声：只有 `ubuntu-latest` 跑
-  那 7 个非宿主 target 的类型检查。所以不再用一个数字盖整个矩阵，改成按行取
-  `matrix.timeout`：macos 40m / ubuntu-latest 90m / ubuntu-24.04-arm 30m，
-  `ci` 的 windows-build 70m、`release` 的 build 90m。
 
 ### 验证
 
