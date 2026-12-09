@@ -6,6 +6,7 @@ pub mod child_groups;
 pub mod diff;
 pub mod fetch;
 pub mod fs;
+pub mod goal;
 pub mod job_tools;
 pub mod jobs;
 pub mod patch;
@@ -66,6 +67,8 @@ pub fn builtin_registry_with_env(
         Arc::new(job_tools::JobRead::new(jobs.clone())),
         Arc::new(job_tools::JobKill::new(jobs)),
         Arc::new(todo::TodoWrite),
+        Arc::new(goal::CreateGoalTool),
+        Arc::new(goal::GoalUpdateTool),
         Arc::new(ask::AskUser),
         Arc::new(schedule::ScheduleCreate),
         Arc::new(schedule::ScheduleList),

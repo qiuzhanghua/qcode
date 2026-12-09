@@ -14,6 +14,7 @@ fn synthetic_events(count: usize) -> Vec<Event> {
             ts: time::OffsetDateTime::UNIX_EPOCH,
             session: "spike".to_string(),
             turn: (index / 4) as u32 + 1,
+            step: 0,
             kind: if index % 2 == 0 {
                 EventKind::UserMessage(UserMessage {
                     starts_segment: false,
@@ -24,6 +25,7 @@ fn synthetic_events(count: usize) -> Vec<Event> {
                     continuation: None,
                     question_reply: None,
                     scheduled: None,
+                    goal_round: None,
                 })
             } else {
                 EventKind::AssistantMessage(AssistantMessage {

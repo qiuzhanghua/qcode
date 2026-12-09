@@ -146,6 +146,7 @@ async fn run_once(registry: &ToolRegistry, calls: bool, policy: Policy) -> Run {
             inbox: None,
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

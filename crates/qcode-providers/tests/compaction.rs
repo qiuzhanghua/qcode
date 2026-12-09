@@ -62,6 +62,7 @@ fn seed_three_turns(store: &SessionStore) -> String {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         );
         append(
@@ -150,6 +151,7 @@ async fn old_turns_are_summarized_and_replay_uses_the_summary() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )
@@ -236,6 +238,7 @@ async fn a_roomy_window_skips_compaction() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )
@@ -357,6 +360,7 @@ async fn run_fourth_turn(
             inbox: None,
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

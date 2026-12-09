@@ -143,6 +143,7 @@ async fn executes_tool_and_continues() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )
@@ -215,6 +216,7 @@ async fn denial_is_reported_to_the_model() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )
@@ -276,6 +278,7 @@ async fn asking_without_a_tty_denies() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )
@@ -345,6 +348,7 @@ async fn max_turns_pauses_the_loop() {
             inbox: None,
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )
@@ -426,6 +430,7 @@ async fn the_hand_off_call_never_asks_for_tools() {
             inbox: None,
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )
@@ -475,6 +480,7 @@ async fn continuing_a_paused_turn_opens_the_next_budget_window() {
         inbox: None,
         continuation,
         scheduled: None,
+        goal_round: None,
     };
 
     // First window: one tool round then a pause. The window is recorded on the
@@ -639,6 +645,7 @@ async fn cancellation_stops_a_running_tool() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     );
@@ -708,6 +715,7 @@ async fn cancellation_stops_a_hanging_stream() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     );
@@ -794,6 +802,7 @@ async fn the_no_progress_stop_leaves_no_call_without_a_result() {
             inbox: None,
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

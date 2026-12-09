@@ -440,6 +440,7 @@ pub async fn run(options: TuiOptions<'_>) -> Result<(), Box<dyn std::error::Erro
             &[
                 qcode_tools::schedule::SCHEDULE_TOOL_NAMES.as_slice(),
                 qcode_tools::ask::ASK_USER_TOOL_NAMES.as_slice(),
+                qcode_tools::goal::GOAL_TOOL_NAMES.as_slice(),
             ]
             .concat(),
         ),
@@ -515,8 +516,9 @@ pub async fn run(options: TuiOptions<'_>) -> Result<(), Box<dyn std::error::Erro
     // Start one turn on the engine task. Steering is claimed by the engine at
     // every step boundary; a follow-up is claimed after the turn ends.
     macro_rules! start_turn {
-        ($text:expr, $attachments:expr) => {{ start_turn!($text, $attachments, None) }};
-        ($text:expr, $attachments:expr, $continuation:expr) => {{
+        ($text:expr, $attachments:expr) => {{ start_turn!($text, $attachments, None, None) }};
+        ($text:expr, $attachments:expr, $continuation:expr) => {{ start_turn!($text, $attachments, $continuation, None) }};
+        ($text:expr, $attachments:expr, $continuation:expr, $goal_round:expr) => {{
             // A fresh token per turn: cancelling one turn must not poison the
             // next one.
             cancel = CancellationToken::new();
@@ -563,6 +565,7 @@ pub async fn run(options: TuiOptions<'_>) -> Result<(), Box<dyn std::error::Erro
                     inbox: Some(task_inbox),
                     continuation: $continuation,
                     scheduled: None,
+                    goal_round: $goal_round,
                 },
                 move |event| {
                     let _ = sender.send(TuiMsg::Event(event.clone()));
@@ -1003,19 +1006,36 @@ pub async fn run(options: TuiOptions<'_>) -> Result<(), Box<dyn std::error::Erro
                 dirty = true;
                 engine = Box::pin(std::future::pending());
                 engine_running = false;
-                if let Err(err) = result {
-                    app.streaming.clear();
-                    app.status.running = false;
-                    app.status.last = Some(TurnStatus::Failed);
-                    app.push_notice(qcode_i18n::trp(
-                        "tui.notice.engine_error",
-                        &[err.to_string().as_str()],
-                    ));
-                }
+                let can_continue = match &result {
+                    Err(error) => {
+                        app.streaming.clear();
+                        app.status.running = false;
+                        app.status.last = Some(TurnStatus::Failed);
+                        app.push_notice(qcode_i18n::trp(
+                            "tui.notice.engine_error",
+                            &[error.to_string().as_str()],
+                        ));
+                        false
+                    }
+                    Ok(outcome) => outcome.pause.is_none() && !outcome.cancelled,
+                };
                 // A follow-up queued while the turn ran starts its own turn now;
                 // leftover steering was promoted to that queue by the engine.
                 if let Some(message) = queue.finish() {
                     start_turn!(message.text, message.attachments);
+                } else if can_continue
+                    // goal 自动续跑：目标仍 active 且未达轮次上限时，注入续跑
+                    // 消息再开一轮（与 CLI/GUI 同一条决策函数，保证行为一致）。
+                    // 排队消息优先：用户的新指令先于自动续跑。
+                    && let Ok(events) = options.store.load(&session_id)
+                    && let Some(round) = qcode_core::goal::should_continue(&events)
+                {
+                    start_turn!(
+                        qcode_core::goal::CONTINUE_PROMPT.to_string(),
+                        Vec::new(),
+                        None,
+                        Some(qcode_core::goal::GoalRound { round })
+                    );
                 }
                 app.status.queued = queue.queued().len();
                 app.status.steering = queue.pending_step().len();

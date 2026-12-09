@@ -59,6 +59,9 @@ app:
     process_steps:
       en: "Steps · %{0}"
       zh-CN: 执行过程 · %{0} 项
+    step:
+      en: "Step %{0}"
+      zh-CN: 第 %{0} 步
 
 # 跨界面复用的**动作与字段名**。放在 `ui.` 而不是各页面各写一份：同一个「取消」
 # 在这个仓库里出现了五次，五份中文看着一样、英文迟早会分叉成 Cancel / Dismiss /
@@ -726,6 +729,12 @@ gui:
     thinking:
       en: Thinking
       zh-CN: 思考
+    goal:
+      en: "Goal · %{0} · rounds %{1}/%{2} · %{3}"
+      zh-CN: "目标 · %{0} · 轮次 %{1}/%{2} · %{3}"
+    goal_limit:
+      en: "Goal reached its round limit; raise max_goal_rounds or call goal_update(complete / blocked)."
+      zh-CN: "目标已达轮次上限；请调高 max_goal_rounds，或调用 goal_update(complete / blocked)。"
     copied:
       en: Copied
       zh-CN: 已复制

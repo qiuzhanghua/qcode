@@ -302,6 +302,10 @@ pub struct RunOptions<'a> {
     /// engine records it on the opening user message so the UI can render the
     /// delivery as a scheduled-execution card.
     pub scheduled: Option<crate::schedule::ScheduledMessage>,
+    /// A goal continuation round this turn was started by. The engine records
+    /// it on the opening user message so the projection can count
+    /// `rounds_started` and the UI can label it as an automatic continuation.
+    pub goal_round: Option<crate::goal::GoalRound>,
 }
 
 /// One image attached to a user message, still in memory.

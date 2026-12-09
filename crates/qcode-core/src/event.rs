@@ -49,7 +49,13 @@ use crate::task::Root;
 /// v13 adds `ToolMetadata::source` (ADR-0108 P1): the origin of third-party
 /// content a tool loaded (`mcp:<server>`, `user`, …), so the transcript can
 /// label it. Additive — a v12 reader drops the field and shows no badge.
-pub const EVENT_SCHEMA_VERSION: u32 = 13;
+///
+/// v14 adds `Event::step` and `UserMessage::goal_round`, both additive:
+/// a step number names the model call (one step = one call + its tool
+/// executions) an event belongs to, so a reader can group process rows into
+/// steps; `goal_round` marks an auto-continuation message injected by the
+/// goal driver. A v13 reader defaults both to their absence.
+pub const EVENT_SCHEMA_VERSION: u32 = 14;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -59,6 +65,10 @@ pub struct Event {
     pub ts: OffsetDateTime,
     pub session: String,
     pub turn: u32,
+    /// 该事件归属的步骤编号（一次模型调用 = 一步）。`0` 表示 turn/会话级事件
+    /// （如 session_started / turn_started / turn_ended / compaction 等）。
+    #[serde(default)]
+    pub step: u32,
     #[serde(flatten)]
     pub kind: EventKind,
 }
@@ -71,6 +81,7 @@ impl Event {
             ts: OffsetDateTime::now_utc(),
             session: session.into(),
             turn,
+            step: 0, // 由 SessionWriter 在需要时覆盖
             kind,
         }
     }
@@ -231,6 +242,11 @@ pub struct UserMessage {
     /// can tell it apart from a typed message.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scheduled: Option<crate::schedule::ScheduledMessage>,
+    /// Set when the engine injected a goal continuation round: this message is
+    /// not something the user typed, and the projection counts the highest
+    /// round as `rounds_started`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub goal_round: Option<crate::goal::GoalRound>,
 }
 
 /// A continuation the user asked for after a paused turn (ADR-0060 §2.6).
@@ -604,6 +620,7 @@ mod tests {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         );
         let json = serde_json::to_string(&event).unwrap();
@@ -648,6 +665,7 @@ mod tests {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         );
         let json = serde_json::to_string(&event).unwrap();
@@ -671,6 +689,7 @@ mod tests {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         );
         let value: Value = serde_json::from_str(&serde_json::to_string(&input).unwrap()).unwrap();

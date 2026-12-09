@@ -117,6 +117,7 @@ async fn truncated_output_is_written_to_disk() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

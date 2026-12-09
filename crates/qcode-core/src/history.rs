@@ -318,6 +318,7 @@ mod tests {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         )];
 
@@ -366,6 +367,7 @@ mod tests {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         )];
 
@@ -389,6 +391,7 @@ mod tests {
                     continuation: None,
                     question_reply: None,
                     scheduled: None,
+                    goal_round: None,
                 }),
             ),
             event(
@@ -423,6 +426,7 @@ mod tests {
                     continuation: None,
                     question_reply: None,
                     scheduled: None,
+                    goal_round: None,
                 }),
             ),
         ];
@@ -452,6 +456,7 @@ mod tests {
                     continuation: None,
                     question_reply: None,
                     scheduled: None,
+                    goal_round: None,
                 }),
             ),
             event(

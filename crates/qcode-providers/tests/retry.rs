@@ -92,6 +92,7 @@ fn options<'a>(session: &'a str, workspace: &std::path::Path) -> RunOptions<'a> 
 
         continuation: None,
         scheduled: None,
+        goal_round: None,
     }
 }
 

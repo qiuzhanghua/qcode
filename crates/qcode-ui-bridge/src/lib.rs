@@ -1098,6 +1098,7 @@ mod tests {
             ts: time::OffsetDateTime::UNIX_EPOCH,
             session: "s".to_string(),
             turn: 1,
+            step: 0,
             kind: qcode_core::event::EventKind::TurnStarted(qcode_core::event::TurnStarted {
                 input: "hi".to_string(),
             }),

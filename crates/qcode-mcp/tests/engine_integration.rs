@@ -96,6 +96,7 @@ async fn engine_asks_then_calls_the_mcp_tool() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

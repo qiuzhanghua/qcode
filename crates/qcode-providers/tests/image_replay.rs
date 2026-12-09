@@ -58,6 +58,7 @@ fn options<'a>(id: &'a str, cwd: &std::path::Path, attachments: Vec<Attachment>)
         inbox: None,
         continuation: None,
         scheduled: None,
+        goal_round: None,
     }
 }
 

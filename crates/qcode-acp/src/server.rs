@@ -312,6 +312,7 @@ impl Agent {
 
                 continuation: None,
                 scheduled: None,
+                goal_round: None,
             },
             notify,
         )

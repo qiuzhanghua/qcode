@@ -350,6 +350,7 @@ impl Daemon {
                 inbox: None,
                 continuation: None,
                 scheduled: Some(scheduled),
+                goal_round: None,
             },
             |_event| {},
         )

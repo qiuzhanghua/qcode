@@ -1,9 +1,11 @@
 use crate::*;
+use serde_json::Value;
 
 impl App {
     /// Project a persisted event into the transcript and status line.
     pub fn apply(&mut self, event: &Event) {
         self.last_ts = Some(event.ts);
+        self.current_step = event.step;
         match &event.kind {
             EventKind::SessionStarted(started) => {
                 self.status.provider = started.provider.clone();
@@ -47,6 +49,12 @@ impl App {
                 }
                 let turn = self.ensure_turn(event);
                 self.turns[turn].continuation = message.continuation.clone();
+                // goal 续跑消息推进 `rounds_started`（同引擎投影的统计口径）。
+                if let Some(round) = &message.goal_round
+                    && let Some(goal) = self.goal.as_mut()
+                {
+                    goal.rounds_started = goal.rounds_started.max(round.round);
+                }
                 if let Some(name) = activated_skill(&message.text) {
                     self.push_input(Block::Skill(format!("activated skill {name}")));
                 } else if message.continuation.is_some() {
@@ -144,6 +152,11 @@ impl App {
             }
             EventKind::ToolCall(call) => {
                 self.ensure_turn(event);
+                // goal 工具：把调用暂存，等成功的 `tool_result` 才落投影
+                // （与引擎 `goal::projection` 同构：失败/被拒的调用不算数）。
+                if call.name == "create_goal" || call.name == "goal_update" {
+                    self.pending_goal = Some((call.call_id.clone(), call.arguments.clone()));
+                }
                 self.push_process(Block::Tool(Box::new(ToolEntry {
                     call_id: call.call_id.clone(),
                     name: call.name.clone(),
@@ -161,6 +174,27 @@ impl App {
                 })));
             }
             EventKind::ToolResult(result) => {
+                // 成功的 goal 调用才更新投影；`pending_goal` 按 call_id 配对。
+                if result.status == ToolStatus::Ok
+                    && let Some((call_id, arguments)) = self.pending_goal.take()
+                    && call_id == result.call_id
+                {
+                    let is_update = arguments.get("action").and_then(Value::as_str).is_some();
+                    match (is_update, self.goal.as_mut()) {
+                        (false, None) => {
+                            if let Ok(created) = qcode_core::goal::create_from_arguments(&arguments)
+                            {
+                                self.goal = Some(created);
+                            }
+                        }
+                        (true, Some(goal)) => {
+                            let _ = qcode_core::goal::apply_update(goal, &arguments);
+                        }
+                        _ => {}
+                    }
+                } else if result.status != ToolStatus::Ok {
+                    self.pending_goal = None;
+                }
                 let todo_update = self.tool_mut(&result.call_id).and_then(|tool| {
                     tool.status = Some(result.status);
                     tool.output = result.output.clone();
@@ -266,6 +300,21 @@ impl App {
             | EventKind::RootsChanged(_)
             | EventKind::TitleGenerated(_) => {}
         }
+        // 维护 step 的起止时间（事件处理完、group 已创建后再更新）：第一个
+        // 属于该 step 的 process 事件记为开始，之后每个同 step 事件刷新结束。
+        // 分步渲染用它显示每步自己的耗时，而不是整个 turn 的时长。
+        if event.step > 0
+            && let Some(turn) = self.current_turn
+            && let Some(group) = self.turns[turn]
+                .steps
+                .iter_mut()
+                .find(|g| g.step == event.step)
+        {
+            if group.started_at.is_none() {
+                group.started_at = Some(event.ts);
+            }
+            group.ended_at = Some(event.ts);
+        }
     }
 
     /// Project an event from a child agent.
@@ -275,6 +324,7 @@ impl App {
     /// child session id to avoid clashing with parent calls.
     pub fn apply_child(&mut self, event: &Event) {
         let group = event.session.clone();
+        self.current_step = event.step;
         match &event.kind {
             EventKind::ShellEnvSampled(_) => {}
             EventKind::SessionStarted(started) => {
@@ -427,6 +477,7 @@ impl App {
             status: None,
             input_block: None,
             process: Vec::new(),
+            steps: Vec::new(),
             answer_block: None,
             usage: Usage::default(),
             cost_usd: 0.0,
@@ -452,6 +503,7 @@ impl App {
             status: None,
             input_block: None,
             process: Vec::new(),
+            steps: Vec::new(),
             answer_block: None,
             usage: Usage::default(),
             cost_usd: 0.0,
@@ -481,7 +533,22 @@ impl App {
     pub(crate) fn push_process(&mut self, block: Block) -> usize {
         let index = self.append_block(block);
         match self.current_turn {
-            Some(turn) => self.turns[turn].process.push(index),
+            Some(turn) => {
+                self.turns[turn].process.push(index);
+                // 按 step 归组：该字段只为分步折叠提供分组视图，`process` 保留原样。
+                let step = self.current_step;
+                let steps = &mut self.turns[turn].steps;
+                if let Some(group) = steps.iter_mut().find(|g| g.step == step) {
+                    group.blocks.push(index);
+                } else {
+                    steps.push(Step {
+                        step,
+                        blocks: vec![index],
+                        started_at: None,
+                        ended_at: None,
+                    });
+                }
+            }
             None => self.loose_blocks.push(index),
         }
         index

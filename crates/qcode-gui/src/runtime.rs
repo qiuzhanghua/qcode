@@ -429,6 +429,7 @@ struct TurnGuard {
         SessionTarget,
         Option<ScheduledMessage>,
         Result<(), String>,
+        bool,
     )>,
     target: SessionTarget,
     /// The scheduled-task delivery this turn belongs to, if any. Carried to the
@@ -446,6 +447,7 @@ impl Drop for TurnGuard {
                 self.target.clone(),
                 self.scheduled.clone(),
                 Err(qcode_i18n::tr("gui.err.turn_panicked").to_string()),
+                false,
             ));
         }
     }
@@ -526,6 +528,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                 SessionTarget,
                 Option<ScheduledMessage>,
                 Result<(), String>,
+                bool,
             )>();
             let mut ticker = tokio::time::interval(Duration::from_millis(250));
             // One clock for the whole window, not one per session (ADR-0059):
@@ -633,14 +636,28 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                         $attachments,
                         None,
                         None,
+                        None,
                         engine.max_turns,
                         engine.max_cost_usd
                     )
                 }};
                 ($target:expr, $text:expr, $attachments:expr, $continuation:expr, $scheduled:expr, $max_turns:expr, $max_cost:expr) => {{
+                    start_turn!(
+                        $target,
+                        $text,
+                        $attachments,
+                        $continuation,
+                        $scheduled,
+                        None,
+                        $max_turns,
+                        $max_cost
+                    )
+                }};
+                ($target:expr, $text:expr, $attachments:expr, $continuation:expr, $scheduled:expr, $goal_round:expr, $max_turns:expr, $max_cost:expr) => {{
                     // 求值一次，供 options / guard / done 三处复用；`$scheduled`
                     // 在调用点通常是会移动的字段，直接写多次会 use-after-move。
                     let task_scheduled = $scheduled;
+                    let task_goal_round = $goal_round;
                     let target: SessionTarget = $target;
                     let target = match target.id() {
                         Some(_) => target,
@@ -793,6 +810,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                 &[
                                     qcode_tools::schedule::SCHEDULE_TOOL_NAMES.as_slice(),
                                     qcode_tools::ask::ASK_USER_TOOL_NAMES.as_slice(),
+                                    qcode_tools::goal::GOAL_TOOL_NAMES.as_slice(),
                                 ]
                                 .concat(),
                             );
@@ -850,6 +868,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                             inbox: Some(task_inbox),
                             continuation: $continuation,
                             scheduled: task_scheduled,
+                            goal_round: task_goal_round,
                         };
                         let result = run_turn(
                             TurnContext {
@@ -874,10 +893,17 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                         )
                         .await;
                         guard.armed = false;
+                        // 可续跑标志：turn 成功结束且未暂停/取消（goal 续跑的前提，
+                        // 与 CLI/TUI 同一条判定）。
+                        let can_continue = result
+                            .as_ref()
+                            .map(|outcome| outcome.pause.is_none() && !outcome.cancelled)
+                            .unwrap_or(false);
                         let _ = done.send((
                             task_target,
                             scheduled_for_done,
                             result.map(|_| ()).map_err(|error| error.to_string()),
+                            can_continue,
                         ));
                     });
                 }};
@@ -1493,7 +1519,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                             }
                         }
                     }
-                    Some((target, scheduled, result)) = done_rx.recv() => {
+                    Some((target, scheduled, result, can_continue)) = done_rx.recv() => {
                         // The finished session is the *one that finished*: with
                         // several live, cleaning up `current` would clear the
                         // wrong task's badge (P5).
@@ -1556,6 +1582,26 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                     }
                                 }
                             });
+                        } else if can_continue
+                            // `can_continue` 只在 turn 成功结束时为真（done.send 处判定），
+                            // 因此这里无需再读 `result`（它已被 `if let Err` move 掉）。
+                            && host.queue(&target).is_some_and(|queue| queue.queued().is_empty())
+                            && let Ok(events) = engine.store.load(target.id().expect("a finished turn names a session"))
+                            && let Some(round) = qcode_core::goal::should_continue(&events)
+                        {
+                            // goal 自动续跑：目标仍 active 且未达轮次上限时注入
+                            // 续跑消息再开一轮（与 CLI/TUI 同一条决策函数）。排队
+                            // 消息优先：用户的新指令先于自动续跑。
+                            start_turn!(
+                                target.clone(),
+                                qcode_core::goal::CONTINUE_PROMPT.to_string(),
+                                Vec::new(),
+                                None,
+                                None,
+                                Some(qcode_core::goal::GoalRound { round }),
+                                engine.max_turns,
+                                engine.max_cost_usd
+                            );
                         }
                         publish_to!(target);
                     }
@@ -1878,6 +1924,7 @@ mod host_tests {
                     continuation: None,
                     question_reply: None,
                     scheduled: Some(start.scheduled.clone()),
+                    goal_round: None,
                 }),
             ))
             .expect("the turn writes the message");

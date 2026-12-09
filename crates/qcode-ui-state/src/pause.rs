@@ -190,6 +190,7 @@ mod tests {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         ];
         all.extend(events);

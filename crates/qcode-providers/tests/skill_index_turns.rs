@@ -80,6 +80,7 @@ fn options<'a>(
         inbox: None,
         continuation: None,
         scheduled: None,
+        goal_round: None,
     }
 }
 

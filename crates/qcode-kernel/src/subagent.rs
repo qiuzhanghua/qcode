@@ -142,6 +142,7 @@ impl SubagentRunner for EngineSubagent {
             // parent's budget is the parent's (or the user's) call.
             continuation: None,
             scheduled: None,
+            goal_round: None,
         };
 
         let sink = self.on_event.clone();

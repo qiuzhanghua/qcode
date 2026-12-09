@@ -23,6 +23,7 @@ fn session_events() -> Vec<Event> {
         ts: time::OffsetDateTime::UNIX_EPOCH,
         session: id.to_string(),
         turn: 0,
+        step: 0,
         kind: EventKind::SessionStarted(SessionStarted {
             model: "deepseek-flash".to_string(),
             provider: "deepseek".to_string(),
@@ -41,6 +42,7 @@ fn session_events() -> Vec<Event> {
             ts: time::OffsetDateTime::UNIX_EPOCH,
             session: id.to_string(),
             turn,
+            step: 0,
             kind: EventKind::TurnStarted(TurnStarted {
                 input: format!("question {turn}"),
             }),
@@ -52,6 +54,7 @@ fn session_events() -> Vec<Event> {
             ts: time::OffsetDateTime::UNIX_EPOCH,
             session: id.to_string(),
             turn,
+            step: 0,
             kind: EventKind::UserMessage(UserMessage {
                 starts_segment: false,
                 queued_id: None,
@@ -61,6 +64,7 @@ fn session_events() -> Vec<Event> {
                 continuation: None,
                 question_reply: None,
                 scheduled: None,
+                goal_round: None,
             }),
         });
         seq += 1;
@@ -70,6 +74,7 @@ fn session_events() -> Vec<Event> {
             ts: time::OffsetDateTime::UNIX_EPOCH,
             session: id.to_string(),
             turn,
+            step: 0,
             kind: EventKind::AssistantMessage(AssistantMessage {
                 blocks: vec![ContentBlock::Text {
                     text: format!("answer {turn}"),
@@ -85,6 +90,7 @@ fn session_events() -> Vec<Event> {
             ts: time::OffsetDateTime::UNIX_EPOCH,
             session: id.to_string(),
             turn,
+            step: 0,
             kind: EventKind::TurnEnded(TurnEnded {
                 status: TurnStatus::Completed,
                 usage: Usage::default(),

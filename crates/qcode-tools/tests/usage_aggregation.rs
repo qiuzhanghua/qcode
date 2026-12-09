@@ -126,6 +126,7 @@ async fn tool_usage_and_cost_reach_the_parent_turn() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

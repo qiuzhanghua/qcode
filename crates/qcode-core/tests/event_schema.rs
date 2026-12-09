@@ -195,6 +195,7 @@ fn user_message_snapshot_omits_empty_attachments() {
             continuation: None,
             question_reply: None,
             scheduled: None,
+            goal_round: None,
         }),
         json!({
             "type": "user_message",
@@ -220,6 +221,7 @@ fn user_message_snapshot_omits_empty_attachments() {
             continuation: None,
             question_reply: None,
             scheduled: None,
+            goal_round: None,
         }),
         json!({
             "type": "user_message",
@@ -577,6 +579,7 @@ fn a_continuation_is_marked_on_the_user_message() {
             }),
             question_reply: None,
             scheduled: None,
+            goal_round: None,
         }),
         json!({
             "type": "user_message",

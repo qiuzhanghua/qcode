@@ -139,6 +139,7 @@ where
         continuation,
         &attachments,
         options.scheduled.clone(),
+        options.goal_round,
         &mut on_event,
     )?;
 
@@ -261,6 +262,10 @@ where
         }
 
         turns += 1;
+        // 这一轮（一次模型调用）的 step 号：本轮内所有 `writer.append` 写出的事件
+        // （assistant_message / tool_call / tool_result）都继承它。`context_overflow`
+        // 分支会 `turns -= 1` 再重来，因此压缩重试不会产生重复的 step 号。
+        writer.set_step(turns);
         if turns > options.max_turns {
             let pause = PauseInfo {
                 reason: PauseReason::MaxTurns,
@@ -464,6 +469,7 @@ where
                         continuation: None,
                         question_reply: message.question_reply.clone(),
                         scheduled: None,
+                        goal_round: None,
                     }),
                     &mut on_event,
                 )?;
@@ -494,6 +500,11 @@ where
             todos.as_deref().unwrap_or(&[]),
         );
         system.push_str(&roots_prompt(&task.roots));
+        // 当前 goal 状态注入：模型始终知道 objective / phase / 进度，无需单独
+        // 的 goal_read 工具。空 goal 返回空串，会话字节与无 goal 时一致。
+        system.push_str(&crate::goal::prompt_section(
+            crate::goal::projection(&events).as_ref(),
+        ));
         // 定时回合无人值守：明确告诉模型没有人在看、需要授权的动作会被自动拒绝，
         // 让它别请求提权 / 提问，从而自发跑完（对应 dsh 的 `never` 政策语义）。
         if options.scheduled.is_some() {

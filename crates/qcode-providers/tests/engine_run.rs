@@ -46,6 +46,7 @@ fn options<'a>(session_id: &'a str, workspace: &Path) -> RunOptions<'a> {
 
         continuation: None,
         scheduled: None,
+        goal_round: None,
     }
 }
 

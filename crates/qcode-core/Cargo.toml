@@ -40,6 +40,7 @@ libc.workspace = true
 # §11 moved the single-instance module here, out of `qcode-gui`.
 windows-sys = { version = "0.60", features = [
     "Win32_Foundation",
+    "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
     # 命名管道：单实例的跨进程激活通道（ADR-0084）。

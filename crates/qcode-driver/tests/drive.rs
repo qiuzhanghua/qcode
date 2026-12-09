@@ -214,6 +214,7 @@ impl Host for FakeHost {
                         continuation: None,
                         question_reply: None,
                         scheduled: Some(scheduled.clone()),
+                        goal_round: None,
                     }),
                 ))
                 .ok()?;
@@ -517,6 +518,7 @@ fn a_run_now_queued_past_the_next_occurrence_does_not_swallow_it() {
                     prompt: task.prompt.clone(),
                     at: at.to_string(),
                 }),
+                goal_round: None,
             }),
         ))
         .expect("append the queued delivery");
@@ -578,6 +580,7 @@ fn a_pending_delivery_is_not_delivered_twice() {
                 continuation: None,
                 question_reply: None,
                 scheduled: Some(scheduled),
+                goal_round: None,
             }),
         ))
         .expect("land the delivery");
@@ -630,6 +633,7 @@ fn a_landed_delivery_is_recovered_instead_of_delivered_again() {
                 continuation: None,
                 question_reply: None,
                 scheduled: Some(landed),
+                goal_round: None,
             }),
         ))
         .expect("the delivery landed before the crash");
@@ -888,6 +892,7 @@ fn a_restart_after_a_landed_delivery_still_records_the_receipt() {
                 continuation: None,
                 question_reply: None,
                 scheduled: Some(landed),
+                goal_round: None,
             }),
         ))
         .expect("the delivery landed before the crash");

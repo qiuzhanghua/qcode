@@ -134,6 +134,7 @@ async fn run_one_shell(
             inbox: None,
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

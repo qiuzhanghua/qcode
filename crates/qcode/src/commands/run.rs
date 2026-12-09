@@ -261,6 +261,7 @@ pub(crate) async fn cmd_run(
             &[
                 qcode_tools::schedule::SCHEDULE_TOOL_NAMES.as_slice(),
                 qcode_tools::ask::ASK_USER_TOOL_NAMES.as_slice(),
+                qcode_tools::goal::GOAL_TOOL_NAMES.as_slice(),
             ]
             .concat(),
         ),
@@ -324,48 +325,71 @@ pub(crate) async fn cmd_run(
     let driver =
         qcode_core::scheduler::DriverStatus::read(&store, qcode_core::schedule::now_local());
 
-    let outcome = run_turn(
-        TurnContext {
-            store: &store,
-            provider: provider.as_ref(),
-            tools: &tools,
-            policy: &policy,
-            approver: approver.as_ref(),
-            snapshots: Some(&snapshots),
-            scheduler: Some(scheduler),
-            // `qc run` 本身不驱动定时任务；心跳里有没有人，读出来才知道。
-            driver,
-            questioner,
-        },
-        RunOptions {
-            session_id: &session_id,
-            model: &resolved.model,
-            input: prompt,
-            cwd: workspace.clone(),
-            max_turns,
-            cancel: cancel.clone(),
-            pricing,
-            max_cost_usd: max_cost,
-            on_delta: None,
-            context_window: Some(loaded.context.window_tokens),
-            agents_md,
-            skills: skills.prompt_section(),
-            network: network.clone(),
-            attachments,
-            inbox: None,
-            continuation,
-            scheduled: None,
-        },
-        |event| {
-            if json {
-                print_event(event, include_raw);
-            } else {
-                progress(event);
-            }
-        },
-    )
-    .await
-    .map_err(|err| redactor.redact(&err.to_string()))?;
+    // goal 自动续跑：一条消息跑完一轮后，若 `create_goal` 的目标仍在 active 且
+    // 未达轮次上限，就以 goal 续跑消息再开一轮，直到完成 / blocked / 达上限。
+    let mut current_input = prompt;
+    let mut current_attachments = attachments;
+    let mut current_continuation = continuation;
+    let mut current_goal_round = None;
+    let outcome = loop {
+        let outcome = run_turn(
+            TurnContext {
+                store: &store,
+                provider: provider.as_ref(),
+                tools: &tools,
+                policy: &policy,
+                approver: approver.as_ref(),
+                snapshots: Some(&snapshots),
+                scheduler: Some(scheduler.clone()),
+                // `qc run` 本身不驱动定时任务；心跳里有没有人，读出来才知道。
+                driver,
+                questioner: questioner.clone(),
+            },
+            RunOptions {
+                session_id: &session_id,
+                model: &resolved.model,
+                input: current_input,
+                cwd: workspace.clone(),
+                max_turns,
+                cancel: cancel.clone(),
+                pricing,
+                max_cost_usd: max_cost,
+                on_delta: None,
+                context_window: Some(loaded.context.window_tokens),
+                agents_md: agents_md.clone(),
+                skills: skills.prompt_section(),
+                network: network.clone(),
+                attachments: current_attachments,
+                inbox: None,
+                continuation: current_continuation,
+                scheduled: None,
+                goal_round: current_goal_round,
+            },
+            |event| {
+                if json {
+                    print_event(event, include_raw);
+                } else {
+                    progress(event);
+                }
+            },
+        )
+        .await
+        .map_err(|err| redactor.redact(&err.to_string()))?;
+
+        // 暂停 / 取消 / 失败都不是「目标未完成」，不自动续跑。
+        if outcome.pause.is_some() || outcome.cancelled {
+            break outcome;
+        }
+        // 从日志重放当前 goal，决定是否续跑下一轮。
+        let events = store.load(&session_id)?;
+        let Some(round) = qcode_core::goal::should_continue(&events) else {
+            break outcome;
+        };
+        current_input = qcode_core::goal::CONTINUE_PROMPT.to_string();
+        current_attachments = Vec::new();
+        current_continuation = None;
+        current_goal_round = Some(qcode_core::goal::GoalRound { round });
+    };
 
     // 标题生成与回合并行启动，回合结束锁已释放；这里等它落盘（生成器在
     // 回合内已完成模型调用，落盘等待只会是一瞬），进程退出前必须拿到结果。

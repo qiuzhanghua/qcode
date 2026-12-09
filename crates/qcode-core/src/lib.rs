@@ -19,6 +19,7 @@ pub mod cost;
 pub mod daemon;
 pub mod engine;
 pub mod event;
+pub mod goal;
 pub mod history;
 pub mod inbox;
 pub mod launch;
@@ -53,6 +54,7 @@ pub use engine::{
     TurnContext, run_turn,
 };
 pub use event::*;
+pub use goal::{Goal, GoalPhase, GoalRound};
 pub use inbox::{Inbox, QueuedMessage};
 pub use network::{Network, SharedNetwork};
 pub use paths::{choose_workspace, dangerous_write_root, real_home};

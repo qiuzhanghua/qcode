@@ -41,6 +41,8 @@ pub(crate) struct TaskUi {
     pub(crate) expanded_code: HashSet<String>,
     /// Per-turn execution-process container expansion.
     pub(crate) process_open_turns: std::collections::HashSet<usize>,
+    /// 按 (turn 序号, step 号) 展开的步骤；未包含 = 折叠。
+    pub(crate) step_open: std::collections::HashSet<(usize, u32)>,
     /// 对话流里已展开的定时任务卡片（默认折叠，点 title 框展开 / 收缩）。
     pub(crate) scheduled_open: std::collections::HashSet<usize>,
     /// Hide every turn's process rows (Collapse all).
@@ -85,6 +87,12 @@ pub(crate) struct TaskUi {
     pub(crate) dismissed_pause: Option<u64>,
     /// Status-bar waiting hint: whether the spinner ticker already runs.
     pub(crate) waiting_ticker: bool,
+    /// 流式思考的滚动窗口状态：当前显示段从 `reasoning_streaming` 的哪个
+    /// 字符（按 char 索引）开始，以及写满一行后开始计时的时刻。由等待 ticker
+    /// 每 1s 推进——满行停留 1s 后从最近标点重新开始，让用户感觉在运行。
+    pub(crate) live_scroll_start: usize,
+    /// `None` 表示当前显示段还没写满一行；`Some(at)` 表示满行后开始停留。
+    pub(crate) live_scroll_at: Option<std::time::Instant>,
 
     /// 最近一次失败的完整信息，显示在输入框上方（Dismiss 或下次发送时清掉）。
     pub(crate) error_banner: Option<String>,
@@ -170,6 +178,7 @@ impl TaskUi {
             expanded_process: None,
             expanded_code: HashSet::new(),
             process_open_turns: std::collections::HashSet::new(),
+            step_open: std::collections::HashSet::new(),
             scheduled_open: std::collections::HashSet::new(),
             collapse_all: false,
             collapse_to_list: false,
@@ -190,6 +199,8 @@ impl TaskUi {
             empty_draft: false,
             dismissed_pause: None,
             waiting_ticker: false,
+            live_scroll_start: 0,
+            live_scroll_at: None,
             error_banner: None,
             command_output: None,
             notice: None,
@@ -242,6 +253,7 @@ impl Shell {
                 &mut self.ui.process_open_turns,
                 ui.process_open_turns,
             ),
+            step_open: std::mem::replace(&mut self.ui.step_open, ui.step_open),
             scheduled_open: std::mem::replace(&mut self.ui.scheduled_open, ui.scheduled_open),
             collapse_all: std::mem::replace(&mut self.ui.collapse_all, ui.collapse_all),
             collapse_to_list: std::mem::replace(&mut self.ui.collapse_to_list, ui.collapse_to_list),
@@ -262,6 +274,11 @@ impl Shell {
             empty_draft: std::mem::replace(&mut self.ui.empty_draft, ui.empty_draft),
             dismissed_pause: std::mem::replace(&mut self.ui.dismissed_pause, ui.dismissed_pause),
             waiting_ticker: std::mem::replace(&mut self.ui.waiting_ticker, ui.waiting_ticker),
+            live_scroll_start: std::mem::replace(
+                &mut self.ui.live_scroll_start,
+                ui.live_scroll_start,
+            ),
+            live_scroll_at: std::mem::replace(&mut self.ui.live_scroll_at, ui.live_scroll_at),
             error_banner: std::mem::replace(&mut self.ui.error_banner, ui.error_banner),
             command_output: std::mem::replace(&mut self.ui.command_output, ui.command_output),
             notice: std::mem::replace(&mut self.ui.notice, ui.notice),

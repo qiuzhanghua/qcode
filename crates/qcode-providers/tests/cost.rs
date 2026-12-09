@@ -88,6 +88,7 @@ fn options<'a>(
 
         continuation: None,
         scheduled: None,
+        goal_round: None,
     }
 }
 

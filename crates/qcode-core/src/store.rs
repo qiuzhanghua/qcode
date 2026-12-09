@@ -1327,6 +1327,7 @@ mod tests {
                     continuation: None,
                     question_reply: None,
                     scheduled: None,
+                    goal_round: None,
                 }),
             ))
             .expect("user message");
@@ -1344,6 +1345,7 @@ mod tests {
                     continuation: None,
                     question_reply: None,
                     scheduled: None,
+                    goal_round: None,
                 }),
             ))
             .expect("user message");
@@ -1835,6 +1837,7 @@ mod tests {
                     continuation: None,
                     question_reply: None,
                     scheduled: Some(scheduled),
+                    goal_round: None,
                 }),
             ))
             .expect("scheduled delivery");

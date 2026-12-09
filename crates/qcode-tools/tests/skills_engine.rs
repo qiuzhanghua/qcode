@@ -100,6 +100,7 @@ async fn skill_is_listed_then_loaded_by_the_tool() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

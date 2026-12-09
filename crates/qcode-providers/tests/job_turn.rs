@@ -84,6 +84,7 @@ async fn run(
         inbox: None,
         continuation: None,
         scheduled: None,
+        goal_round: None,
     };
     let outcome = run_turn(
         TurnContext {

@@ -88,6 +88,7 @@ async fn a_write_tool_records_its_diff_in_the_session_log() {
 
             continuation: None,
             scheduled: None,
+            goal_round: None,
         },
         |_| {},
     )

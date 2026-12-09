@@ -83,6 +83,19 @@ pub struct ReasoningEntry {
     pub elapsed: Option<Duration>,
 }
 
+/// One step (one model call) of a turn: the process blocks it owns, grouped
+/// for step-wise folding in the transcript.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Step {
+    pub step: u32,
+    /// Process block indices (into `App.blocks`) belonging to this step.
+    pub blocks: Vec<usize>,
+    /// Timestamp of the first process event of this step (thinking/tool start).
+    pub started_at: Option<OffsetDateTime>,
+    /// Timestamp of the last process event of this step (tool result / text).
+    pub ended_at: Option<OffsetDateTime>,
+}
+
 /// One user turn: its input, process rows and final answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {
@@ -96,6 +109,9 @@ pub struct Turn {
     pub input_block: Option<usize>,
     /// Block indices for reasoning/tool/notice/subagent/todo rows.
     pub process: Vec<usize>,
+    /// Process blocks grouped by `Event::step`; a supplemental view for
+    /// step-wise folding. Empty for logs written before schema v14.
+    pub steps: Vec<Step>,
     /// Block index of the final assistant answer.
     pub answer_block: Option<usize>,
     pub usage: Usage,

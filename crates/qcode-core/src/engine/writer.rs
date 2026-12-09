@@ -6,6 +6,8 @@ pub struct SessionWriter<'a> {
     pub(crate) session_id: String,
     pub(crate) seq: u64,
     pub(crate) turn: u32,
+    /// 当前步骤号：随后 `append` 写入的事件继承它。0 = 非 process 事件。
+    pub(crate) step: u32,
     /// Held for the lifetime of the turn; two writers cannot share a session.
     pub(crate) _lock: SessionLock,
 }
@@ -23,8 +25,15 @@ impl<'a> SessionWriter<'a> {
             session_id: session_id.to_string(),
             seq,
             turn,
+            step: 0,
             _lock: lock,
         })
+    }
+
+    /// Set the step number for the current model round; later `append` calls
+    /// inherit it. `0` means "not a process event" and is the default.
+    pub fn set_step(&mut self, step: u32) {
+        self.step = step;
     }
 
     /// Record the shell-environment sample for a session that is about to run
@@ -54,7 +63,8 @@ impl<'a> SessionWriter<'a> {
         sink: &mut dyn FnMut(&Event),
     ) -> Result<Event, StoreError> {
         let seq = self.seq + 1;
-        let event = Event::new(seq, &self.session_id, self.turn, kind);
+        let mut event = Event::new(seq, &self.session_id, self.turn, kind);
+        event.step = self.step;
         self.store.append(&event)?;
         self.seq = seq;
         sink(&event);
@@ -67,6 +77,7 @@ impl<'a> SessionWriter<'a> {
         continuation: Option<Continuation>,
         attachments: &[qcode_attachments::AttachmentRef],
         scheduled: Option<crate::schedule::ScheduledMessage>,
+        goal_round: Option<crate::goal::GoalRound>,
         sink: &mut dyn FnMut(&Event),
     ) -> Result<(), StoreError> {
         self.turn += 1;
@@ -85,6 +96,7 @@ impl<'a> SessionWriter<'a> {
                 continuation,
                 question_reply: None,
                 scheduled,
+                goal_round,
             }),
             sink,
         )?;
