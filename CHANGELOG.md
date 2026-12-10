@@ -1,8 +1,32 @@
 # Changelog
 
-## 未发布
+## 0.24.1 — 2026-12-10
 
-### fix(context): 压缩不再原地打转——保留轮数按预算降档，重复摘要回放时只留最新
+五处 `fix` 加一处界面新增：**点「停止」不再崩溃**、**上下文压缩不再原地打转到把回合
+搞失败**、提醒卡片改为排队仲裁（六类一次只显示一张）、执行过程折叠按「一个结果」分段
+并让运行态摘要带细节、流式思考改按段落滚动；另外过程区顶部显示 LLM 重试进度。
+**没有破坏性变更**：`CONFIG_VERSION` 仍是 2，事件 schema 仍是 14，`Delta` 的新变体
+是进程内流式类型、不序列化。
+
+### 为什么是 patch 而不是 minor
+
+- 没有新能力、没有新配置键、没有改工具契约，事件 schema 也没动
+- 一条 `feat` 是「把引擎本来就在做的重试显示出来」——行为集合不变，只是可见了；
+  与 0.23.2 把「中断标记」挪到结果位置同一类
+- 其余五条都是修已发布版本里的错，其中两条是**崩溃 / 卡死**级：
+  点停止直接 panic、压缩循环到「上下文窗口已经超出」整轮失败
+
+### 点「停止」崩溃
+
+`mark_stopped` 对仲裁器调用 `clear(Question)`，而 `Question` 是**队列型**槽——`clear`
+对队列型槽直接 `panic!`。于是每次点停止都是一次进程级崩溃。整队清空本来就由上一行的
+`clear_questions()` 做完了，那行调用是多余的，删掉即可。
+
+`arbiter.rs` 里这两条 panic 文案同时改成英文：它们是内部不变量（读者是开发者），按
+`state.rs` 的 `invalid transition` 先例保持英文——而且门禁 2 用词法器扫全部字符串
+字面量，**不认 `// i18n:keep`**，标注豁免这条在这里不成立。
+
+### 上下文压缩原地打转（会话 `01M8AKRC…`）
 
 现场（2026-12-10 03:30，会话 `01M8AKRC189KZPQ8EAQA8ZTX8Y`，quickjs-rs）：
 
@@ -41,6 +65,69 @@
 （重复摘要）、`qcode-providers/tests/compaction.rs` 的
 `a_long_turn_is_compacted_towards_a_smaller_kept_window_instead_of_looping`（端到端：
 一轮里只压一次、边界真的往后走、上下文里只有一份摘要）。后两条都做了先红后绿验证。
+
+
+`mark_stopped` 对仲裁器调用 `clear(Question)`，而 `Question` 是**队列型**槽——`clear`
+对队列型槽直接 `panic!("队列型槽请用 clear_questions")`。于是每次点停止都是一次
+进程级崩溃。整队清空本来就由上一行的 `clear_questions()` 做完了，那行调用是多余的，
+删掉即可。
+
+`arbiter.rs` 里这两条 panic 文案同时改成英文：它们是内部不变量（读者是开发者），
+按 `state.rs` 的 `invalid transition` 先例保持英文——而且门禁 2 用词法器扫全部字符串
+字面量，**不认 `// i18n:keep`**，标注豁免这条在这里不成立。
+
+### 提醒卡片排队仲裁（`AlertArbiter`）
+
+权限 / 提问 / 报错 / 预算 / 命令输出 / restoring 六类卡片以前各自抢位置，同时到达时
+叠在一起、底部被遮住。现在统一进一个仲裁器：一次只显示一张，其余按到达顺序排队，
+关掉最前面那张后自然露出下一张。Esc 只关闭最前那张（移除 `output_focus` 这个独立
+焦点概念）。
+
+### 执行过程折叠改按「一个结果」分段
+
+以前按 step 拆折叠单元，于是「思考 + 三个工具调用」被切成四段，读起来像四次独立
+动作。现在按**一个 content 结果**分段：结果之间的 thinking / tool 全部合并成一个
+折叠组，封口后定型为宏观摘要。运行中的折叠条显示细节（「正在运行命令 · 参数」
+「正在思考 · 最新段落」），完成后回落宏观摘要；展开后内层 thinking / tool 行默认
+再折叠一层，需要单独点开。摘要阈值统一收到 76 字符。
+
+### 流式思考按段落滚动
+
+0.24.0 的滚动窗口是「写满一行停 1s，从末尾往前找最近标点续追加」——遇到长句没有
+标点时窗口卡住不动。改成按段落滚动摘要：以段落为最小滚动单位，去掉标点回跳的
+滚动窗口状态。
+
+### LLM 重试进度可见
+
+引擎从 0.23.2 起就在做「5 次、1s 起步、封顶 8s」的重试，但界面上完全看不出来——
+用户只看到转圈。现在过程区顶部（与总用时行同层）显示已尝试 / 剩余次数与倒计时：
+
+- `Delta::Retry { attempt, max_attempts, delay_ms }`，`stream.rs` 在退避等待**之前**
+  emit
+- `App.retry: Option<RetryInfo>`（含 deadline），首个 token / 回合收口时清理
+- 倒计时由 deadline 现算，不存 tick
+
+### 这批提交一度只推了 gitee
+
+上面五条 `fix` 加上 0.24.0 之后的 `c976d75`，有一段时间只推了 gitee，GitHub 上的
+`main` 还停在 `1847204`——于是 CI 一次都没跑过，三条门禁问题一直没被发现，其中
+一条是**测试直接编译不过**：
+
+- `qcode-ui-state/src/tests.rs`：`app.retry.expect(...)` 把 `Option<RetryInfo>`
+  move 走，后面又 `app.retry.is_none()` 借用 → `E0382`
+- 门禁 2（裸中文）：`arbiter.rs` 的两条 panic 文案（见上）
+- 门禁「声明了但没人引用」：`4c8ae66` 把 `app.elapsed.took` / `app.elapsed.step`
+  的用法换成了 `task_running` / `task_done`，旧 key 留在 `app.yml` 里没人删
+
+这就是 README 那段「只推一个远端等于没跑 CI」第二次咬人。教训照旧：**tag 之前先
+确认两端 `main` 指同一个 commit**，别只看 gitee。
+
+### 验证
+
+- workspace 全量：**1742** 项通过（0.24.0 时 1725）
+- `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources / advisories 四项全过
+- 双语 golden 92 项通过
 
 ## 0.24.0 — 2026-12-10
 
