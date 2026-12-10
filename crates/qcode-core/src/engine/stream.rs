@@ -43,6 +43,15 @@ pub(crate) async fn collect_stream(
                     delay_ms = delay.as_millis(),
                     "provider failed before the first token; retrying"
                 );
+                // Transient UI signal only: the frontend shows the retry and a
+                // countdown. Never enters the event log.
+                if let Some(sink) = on_delta {
+                    sink.emit(Delta::Retry {
+                        attempt,
+                        max_attempts: MAX_ATTEMPTS,
+                        delay_ms: delay.as_millis() as u64,
+                    });
+                }
                 tokio::select! {
                     biased;
                     _ = cancel.cancelled() => {

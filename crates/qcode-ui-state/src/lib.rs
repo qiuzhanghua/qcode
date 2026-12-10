@@ -96,6 +96,19 @@ pub struct Step {
     pub ended_at: Option<OffsetDateTime>,
 }
 
+/// The engine is retrying a provider call that failed before the first token.
+/// Transient state driven by `Delta::Retry`; cleared when the stream produces
+/// its first token or the turn closes.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetryInfo {
+    /// The attempt that just failed (1-based).
+    pub attempt: u32,
+    /// Total attempts before giving up.
+    pub max_attempts: u32,
+    /// When the next attempt starts; the renderer counts down to it.
+    pub deadline: OffsetDateTime,
+}
+
 /// One user turn: its input, process rows and final answer.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Turn {

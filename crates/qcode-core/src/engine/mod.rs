@@ -50,6 +50,14 @@ pub enum Delta {
         tokens: u64,
         window: u64,
     },
+    /// The provider call failed before the first token and the engine is
+    /// retrying after a backoff delay. `attempt` is the attempt that just
+    /// failed (1-based), so `max_attempts - attempt` is how many are left.
+    Retry {
+        attempt: u32,
+        max_attempts: u32,
+        delay_ms: u64,
+    },
 }
 
 /// `Fn` wrapper so `RunOptions` can stay `Clone + Debug` while holding a

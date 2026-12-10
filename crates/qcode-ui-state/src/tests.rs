@@ -1363,6 +1363,105 @@ fn streamed_text_is_replaced_by_the_final_message() {
 }
 
 #[test]
+fn retry_delta_sets_state_and_first_token_clears_it() {
+    pin();
+    let mut app = App::new("mock", "mock-1");
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "go".to_string(),
+    })));
+    assert!(app.retry.is_none());
+
+    app.apply_delta(&Delta::Retry {
+        attempt: 2,
+        max_attempts: 5,
+        delay_ms: 3000,
+    });
+    let retry = app.retry.expect("retry set");
+    assert_eq!(retry.attempt, 2);
+    assert_eq!(retry.max_attempts, 5);
+    assert!(
+        retry.deadline > OffsetDateTime::now_utc(),
+        "deadline must lie in the future"
+    );
+
+    // The next attempt's first token clears the retry state.
+    app.apply_delta(&Delta::Text("ok".to_string()));
+    assert!(app.retry.is_none());
+}
+
+#[test]
+fn retry_cleared_on_reasoning_turn_start_and_close() {
+    pin();
+    let mut app = App::new("mock", "mock-1");
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "go".to_string(),
+    })));
+
+    // Reasoning delta (first reasoning token) clears it too.
+    app.apply_delta(&Delta::Retry {
+        attempt: 1,
+        max_attempts: 5,
+        delay_ms: 1000,
+    });
+    app.apply_delta(&Delta::Reasoning("hmm".to_string()));
+    assert!(app.retry.is_none());
+
+    // A fresh turn starts with a clean slate.
+    app.apply_delta(&Delta::Retry {
+        attempt: 1,
+        max_attempts: 5,
+        delay_ms: 1000,
+    });
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "again".to_string(),
+    })));
+    assert!(app.retry.is_none());
+
+    // Turn close clears it.
+    app.apply_delta(&Delta::Retry {
+        attempt: 3,
+        max_attempts: 5,
+        delay_ms: 1000,
+    });
+    app.apply(&event(EventKind::TurnEnded(qcode_core::event::TurnEnded {
+        status: TurnStatus::Completed,
+        usage: Usage::default(),
+        cost_usd: 0.0,
+
+        pause: None,
+    })));
+    assert!(app.retry.is_none());
+}
+
+#[test]
+fn retry_cleared_on_abort_and_replay() {
+    pin();
+    let mut app = App::new("mock", "mock-1");
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "go".to_string(),
+    })));
+
+    app.apply_delta(&Delta::Retry {
+        attempt: 4,
+        max_attempts: 5,
+        delay_ms: 1000,
+    });
+    app.abort_turn(TurnStatus::Failed);
+    assert!(app.retry.is_none());
+
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "again".to_string(),
+    })));
+    app.apply_delta(&Delta::Retry {
+        attempt: 1,
+        max_attempts: 5,
+        delay_ms: 1000,
+    });
+    app.finish_replay();
+    assert!(app.retry.is_none());
+}
+
+#[test]
 fn turn_ended_updates_status_and_cost() {
     pin();
     let mut app = App::new("mock", "mock-1");

@@ -600,7 +600,8 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         .filter(|block| !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_))))
         .collect();
     let has_process = !process_blocks.is_empty()
-        || (turn.running() && !shell.ui.app.reasoning_streaming.is_empty());
+        || (turn.running() && !shell.ui.app.reasoning_streaming.is_empty())
+        || (turn.running() && shell.ui.app.retry.is_some());
     let show_process = !shell.ui.collapse_all;
 
     if has_process && show_process {
@@ -638,6 +639,11 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     .text_color(rgb(0x888888))
                     .child(total_label),
             );
+            // 重试指示行与总用时行同级：引擎在第一个 token 前失败并正在退避
+            // 重试时显示（倒计时每秒重算，turn 收口后随 retry 状态一起消失）。
+            if turn.running() && shell.ui.app.retry.is_some() {
+                units = units.child(retry_row(shell));
+            }
             // 执行过程与结果按真实事件顺序线性穿插，并按「一个结果一组」折叠：
             // 上一个结果与下一个结果之间的所有 thinking/tool（可以横跨多个
             // step）合并成同一个大折叠，结果块直接展示，然后再进入下一组。
@@ -770,6 +776,11 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             // finishes it auto-folds and the answer renders below, outside the
             // container.
             let process_open = shell.ui.process_open_turns.contains(&index);
+            // 重试指示行放在折叠 header 外层：单容器折叠态只显示 header，
+            // 重试行必须始终可见（与分步模式的总用时行同级）。
+            if turn.running() && shell.ui.app.retry.is_some() {
+                card = card.child(retry_row(shell));
+            }
             let mut process = div().flex().flex_col().gap_0().w_full().items_start();
             for block in &process_blocks {
                 if let Block::Reasoning(entry) = &shell.ui.app.blocks[*block] {
@@ -904,6 +915,42 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         );
     }
     card.into_any_element()
+}
+
+/// 重试指示行：引擎在第一个 token 前失败并正在退避重试时显示在过程区顶部
+/// （总用时行同层级）。倒计时由渲染时 `deadline - now` 重算，turn 运行期间
+/// 秒级 ticker 每秒重绘，无需额外 spawn。
+fn retry_row(shell: &Shell) -> AnyElement {
+    let Some(retry) = &shell.ui.app.retry else {
+        return div().into_any_element();
+    };
+    let now = time::OffsetDateTime::now_utc();
+    let remaining = (retry.deadline - now).max(time::Duration::ZERO);
+    div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_start()
+        .gap_1()
+        .px_6()
+        .py_1()
+        .text_size(sp(SECONDARY_SIZE))
+        .text_color(rgb(0xb38000))
+        .child(
+            Icon::new(IconName::RefreshCw)
+                .with_size(Size::Small)
+                .text_color(rgb(0xb38000)),
+        )
+        .child(qcode_i18n::trp(
+            "gui.transcript.retry",
+            &[
+                retry.attempt.to_string(),
+                retry.max_attempts.to_string(),
+                (retry.max_attempts - retry.attempt).to_string(),
+                format_elapsed(remaining),
+            ],
+        ))
+        .into_any_element()
 }
 pub(crate) fn markdown_segments(text: &str) -> Vec<MarkdownSegment> {
     let mut segments = Vec::new();

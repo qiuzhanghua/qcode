@@ -749,6 +749,11 @@ gui:
     thinking_live:
       en: Thinking…
       zh-CN: 正在思考
+    # 引擎在第一个 token 前失败、正在退避重试时，过程区顶部的重试指示行。
+    # %{0}=已尝试次数 %{1}=总次数 %{2}=剩余次数 %{3}=倒计时（format_elapsed）。
+    retry:
+      en: "Attempted %{0}/%{1} · %{2} left · retry in %{3}"
+      zh-CN: "已尝试 %{0}/%{1} · 剩余 %{2} 次 · %{3} 后重试"
     goal:
       en: "Goal · %{0} · rounds %{1}/%{2} · %{3}"
       zh-CN: "目标 · %{0} · 轮次 %{1}/%{2} · %{3}"

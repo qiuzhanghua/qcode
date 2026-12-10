@@ -439,12 +439,29 @@ impl App {
     /// so the GUI can show a Thinking row before the authoritative message.
     pub fn apply_delta(&mut self, delta: &Delta) {
         match delta {
-            Delta::Text(text) => self.streaming.push_str(text),
+            Delta::Text(text) => {
+                // First real token: the retry (if any) has succeeded.
+                self.retry = None;
+                self.streaming.push_str(text)
+            }
             Delta::Context { tokens, window } => {
                 self.context_tokens = *tokens;
                 self.context_window = Some(*window);
             }
+            Delta::Retry {
+                attempt,
+                max_attempts,
+                delay_ms,
+            } => {
+                self.retry = Some(RetryInfo {
+                    attempt: *attempt,
+                    max_attempts: *max_attempts,
+                    deadline: OffsetDateTime::now_utc() + Duration::milliseconds(*delay_ms as i64),
+                });
+            }
             Delta::Reasoning(text) => {
+                // First reasoning token: the retry (if any) has succeeded.
+                self.retry = None;
                 self.reasoning_streaming.push_str(text);
                 let current = self.reasoning_streaming.clone();
                 let index = match self.streaming_reasoning_block {
@@ -476,6 +493,9 @@ impl App {
                 turn.ended_at = Some(event.ts.max(turn.started_at));
             }
         }
+        // A retry belongs to the turn that was retrying; a fresh turn starts
+        // with a clean slate (a replay never carries retry state anyway).
+        self.retry = None;
         let index = self.turns.len();
         self.turns.push(Turn {
             id: event.seq,
@@ -611,6 +631,7 @@ impl App {
         // 排队追加的消息被拆成独立 turn 后，一次 run 可能同时开着多个 turn
         // （A 和插入其中的 B）；`turn_ended` 属于整个 run，把仍开着的全部收口。
         self.current_turn = None;
+        self.retry = None;
         let ts = event.ts;
         for turn in &mut self.turns {
             if turn.ended_at.is_none() {
@@ -631,6 +652,7 @@ impl App {
     pub fn finish_replay(&mut self) {
         self.status.running = false;
         self.restoring = false;
+        self.retry = None;
         // 日志可能停在 `turn_started`（进程在 turn 中途退出，没有 TurnEnded）。
         // 用最后一个事件的时间戳把仍开着的 turn（含排队追加拆出的）全部封口，
         // 否则它们会一直显示“running”，耗时持续累加，执行过程也永远打不开。
@@ -651,6 +673,7 @@ impl App {
     /// 执行过程被强制展开而无法折叠。
     pub fn abort_turn(&mut self, status: TurnStatus) {
         self.restoring = false;
+        self.retry = None;
         let ended = OffsetDateTime::now_utc();
         self.current_turn = None;
         for turn in &mut self.turns {

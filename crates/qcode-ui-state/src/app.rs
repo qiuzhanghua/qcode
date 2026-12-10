@@ -15,6 +15,9 @@ pub struct App {
     pub loose_blocks: Vec<usize>,
     /// Live reasoning for the open turn, replaced by the authoritative message.
     pub reasoning_streaming: String,
+    /// The engine is retrying a failed provider call; `None` when no retry is
+    /// in flight. Drives the transcript's retry row (live only, never replayed).
+    pub retry: Option<RetryInfo>,
     /// Block holding the live reasoning row so it keeps its place in the
     /// chronological process order (reasoning before the next tool call).
     pub streaming_reasoning_block: Option<usize>,
@@ -93,6 +96,7 @@ impl App {
             last_ts: None,
             loose_blocks: Vec::new(),
             reasoning_streaming: String::new(),
+            retry: None,
             streaming_reasoning_block: None,
             streaming: String::new(),
             composer: Composer::new(),
