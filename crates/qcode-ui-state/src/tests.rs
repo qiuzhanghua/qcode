@@ -1376,7 +1376,7 @@ fn retry_delta_sets_state_and_first_token_clears_it() {
         max_attempts: 5,
         delay_ms: 3000,
     });
-    let retry = app.retry.expect("retry set");
+    let retry = app.retry.clone().expect("retry set");
     assert_eq!(retry.attempt, 2);
     assert_eq!(retry.max_attempts, 5);
     assert!(

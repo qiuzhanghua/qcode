@@ -78,7 +78,9 @@ impl AlertArbiter {
                 seq
             }
             AlertSlot::Approval | AlertSlot::Question => {
-                panic!("队列型槽请用 stamp_approval / stamp_question")
+                // 内部不变量，出现即 bug，读者是开发者（同 `state.rs` 的
+                // `invalid transition`）：这类诊断保持英文，由门禁 2 强制。
+                panic!("queued slots must use stamp_approval / stamp_question")
             }
         }
     }
@@ -91,7 +93,8 @@ impl AlertArbiter {
             AlertSlot::CommandOutput => self.command_output = None,
             AlertSlot::Restoring => self.restoring = None,
             AlertSlot::Approval | AlertSlot::Question => {
-                panic!("队列型槽请用 clear_approvals / clear_questions")
+                // 同上：内部不变量，英文由门禁 2 强制。
+                panic!("queued slots must use clear_approvals / clear_questions")
             }
         }
     }
