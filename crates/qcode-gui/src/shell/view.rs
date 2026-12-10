@@ -92,10 +92,8 @@ impl Shell {
                         shell.ui.waiting_ticker = false;
                         return None;
                     }
-                    // 流式思考的滚动窗口推进：每 1s 把显示起点移到「最近的标点或
-                    // 换行之后」，模拟一行写满、停一秒、再从断点重新开始。找不到
-                    // 断点（已到末尾）则回到开头，让滚动持续进行。
-                    shell.advance_live_scroll();
+                    // 流式思考的滚动摘要在每次流式事件到达时重算（段落写完即
+                    // 换行），这里只负责每秒刷新运行时长等时钟型状态。
                     cx.notify();
                     Some(())
                 });
@@ -143,74 +141,6 @@ impl Shell {
             self.ui.process_open_turns.remove(&index);
         }
         cx.notify();
-    }
-
-    /// 推进流式思考的滚动窗口：当当前显示段写满一行后停顿 1 秒，再回到最新
-    /// 内容末尾往前找最近的标点，把显示起点设到标点后第一个字符，让窗口变短、
-    /// 新内容继续以追加形态增长。找不到标点则回到开头。由等待 ticker 每 1s
-    /// 调用一次。
-    fn advance_live_scroll(&mut self) {
-        // 与 live_reasoning_scroll 保持一致：先剔除换行符，按 char 索引推进。
-        let chars: Vec<char> = self
-            .ui
-            .app
-            .reasoning_streaming
-            .chars()
-            .filter(|c| !matches!(c, '\n' | '\r'))
-            .collect();
-        if chars.is_empty() {
-            self.ui.live_scroll_start = 0;
-            self.ui.live_scroll_at = None;
-            return;
-        }
-
-        // 残留起点可能比上一轮内容更长；越界则从头重新追加。
-        if self.ui.live_scroll_start > chars.len() {
-            self.ui.live_scroll_start = 0;
-        }
-
-        let start = self.ui.live_scroll_start.min(chars.len());
-        let visible = chars.len() - start;
-
-        // 一行大约能容纳的字符数（truncate 按宽度截断，这里用数量近似，只
-        // 决定滚动节奏，不影响单行截断）。
-        const FULL_CHARS: usize = 48;
-
-        if visible < FULL_CHARS {
-            // 还没写满一行：保持起点不动，让新内容继续追加；清除“已满”计时，
-            // 下一次满行时重新开始 1s 停留。
-            self.ui.live_scroll_at = None;
-            return;
-        }
-
-        // 写满一行后先停留 1 秒再切换窗口。
-        match self.ui.live_scroll_at {
-            None => {
-                self.ui.live_scroll_at = Some(std::time::Instant::now());
-            }
-            Some(full_at) => {
-                if full_at.elapsed() < std::time::Duration::from_secs(1) {
-                    return;
-                }
-                self.ui.live_scroll_start = Self::next_live_scroll_start(&chars);
-                self.ui.live_scroll_at = None;
-            }
-        }
-    }
-
-    /// 从末尾往前找最近的标点，返回标点后第一个字符的索引；末尾本身是标点
-    /// 就继续往前找上一个；找不到任何标点则回到开头。
-    fn next_live_scroll_start(chars: &[char]) -> usize {
-        for i in (0..chars.len()).rev() {
-            if matches!(
-                chars[i],
-                '。' | '，' | '；' | '：' | '！' | '？' | '…' | '、' | ',' | ';' | ':' | '!' | '?'
-            ) && i + 1 < chars.len()
-            {
-                return i + 1;
-            }
-        }
-        0
     }
 
     /// Whether one step's process container is expanded. The live step of the

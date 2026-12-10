@@ -296,26 +296,59 @@ pub(crate) fn reasoning_preview(text: &str) -> String {
         .trim();
     short_preview(line, 60)
 }
-/// 流式思考的滚动窗口：显示 `reasoning_streaming` 从 `live_scroll_start` 起的
-/// 内容（剔除换行符，保证单行）。起点由等待 ticker 在满行停留 1s 后，从最新
-/// 内容末尾往前找最近标点、取标点后第一个字符——让窗口变短、新内容继续追加。
-fn live_reasoning_scroll(text: &str, start: usize) -> String {
-    // 剔除换行符：滚动数据不允许换行。
-    let chars = text.chars().filter(|c| !matches!(c, '\n' | '\r'));
-    let chars: Vec<char> = chars.collect();
-    let start = start.min(chars.len());
-    let mut segment: String = chars[start..].iter().collect();
-    // 尾部也做一次清理（理论上有 \n 已被上面滤掉，这里兜底）。
-    segment.retain(|c| !matches!(c, '\n' | '\r'));
-    segment
+/// 流式思考的滚动摘要：流式时取「最新已完成段落的第一行」——段落以空行为界，
+/// 段落的第一行之后出现换行（即已有第二行）才算写完；结束后回落显示全文第一
+/// 行。折叠行单行显示，超长由 `.truncate()` 截断。
+fn live_reasoning_scroll(text: &str, running: bool) -> String {
+    let summary = if running {
+        latest_completed_paragraph_first_line(text)
+    } else {
+        text.lines().next().unwrap_or("").trim().to_string()
+    };
+    // 摘要行去掉 markdown 粗体标记，与静态 preview 的可读性保持一致。
+    summary.replace("**", "")
+}
+
+/// 取「最新已完成段落的第一行」：空行分隔段落，段落的第一行之后还有内容
+/// （换行出现）才算写完；返回最后一个这样的第一行。未写完的段落不产生摘要。
+fn latest_completed_paragraph_first_line(text: &str) -> String {
+    let mut summary = String::new();
+    // 当前段落的第一行；段落出现第二行（哪怕是空行）即第一行已写完。
+    let mut first_line: Option<&str> = None;
+    let mut first_line_done = false;
+    for line in text.split('\n') {
+        if first_line.is_none() {
+            if !line.trim().is_empty() {
+                first_line = Some(line);
+            }
+        } else {
+            first_line_done = true;
+            if line.trim().is_empty() {
+                // 空行结束当前段落，记录这一段已完成的第一行。
+                let candidate = first_line.take().unwrap().trim();
+                if !candidate.is_empty() {
+                    summary = candidate.to_string();
+                }
+                first_line_done = false;
+            }
+        }
+    }
+    // 文件末尾的段落可能没有空行闭合，但第一行已写完也要记录。
+    if first_line_done && let Some(first) = first_line {
+        let candidate = first.trim();
+        if !candidate.is_empty() {
+            summary = candidate.to_string();
+        }
+    }
+    summary
 }
 pub(crate) fn live_reasoning_row(shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
-    // 流式思考行默认折叠：只显示一行滚动窗口（随流式实时更新，写满即从最近
-    // 标点重新开始），点 header 展开完整正文。用户手动展开过则保持展开。
+    // 流式思考行默认折叠：只显示一行滚动摘要（段落写完即整行更新），点 header
+    // 展开完整正文。用户手动展开过则保持展开。
     let expanded = shell.reasoning_expanded(usize::MAX);
     let preview = live_reasoning_scroll(
         &shell.ui.app.reasoning_streaming,
-        shell.ui.live_scroll_start,
+        shell.ui.app.turns.last().is_some_and(|turn| turn.running()),
     );
     let mut row = div()
         .flex()
