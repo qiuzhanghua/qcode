@@ -466,10 +466,9 @@ impl Shell {
             ui.question_ticker = false;
             ui.restoring = None;
             // 整队替换了审批/提问队列、摘掉了面板和 restoring，仲裁器镜像
-            // 一并清空（含防御性清单值槽）。
+            // 一并清空。
             ui.arbiter.clear_approvals();
             ui.arbiter.clear_questions();
-            ui.arbiter.clear(crate::arbiter::AlertSlot::Question);
             ui.arbiter.clear(crate::arbiter::AlertSlot::Restoring);
         };
         if session.is_none() || session == self.active.as_deref() {
