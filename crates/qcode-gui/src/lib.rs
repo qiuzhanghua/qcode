@@ -8,6 +8,7 @@
 #![recursion_limit = "512"]
 
 pub mod approvals;
+pub mod arbiter;
 mod attachments;
 pub mod backend;
 pub mod copy_text;

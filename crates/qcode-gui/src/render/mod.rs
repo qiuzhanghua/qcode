@@ -170,10 +170,12 @@ impl Render for Shell {
                 move |event, window, cx| {
                     if event.keystroke.key == "escape" {
                         entity.update(cx, |shell, cx| {
-                            // The command-output panel owns Esc while it is open:
-                            // it covers the transcript, and closing it has to put
-                            // focus back in the composer (ADR-0087).
-                            if shell.ui.command_output.is_some() {
+                            // The command-output card owns Esc while it is the
+                            // front card: closing it has to put focus back in
+                            // the composer (ADR-0087). When an earlier card is
+                            // queued ahead of it, Esc does not steal the card.
+                            if shell.front_card() == Some(crate::arbiter::AlertSlot::CommandOutput)
+                            {
                                 shell.close_command_output(window, cx);
                                 return;
                             }

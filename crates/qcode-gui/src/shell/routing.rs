@@ -33,6 +33,9 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
             let turn_started = matches!(event.kind, EventKind::TurnStarted(_));
             let turn_ended = matches!(event.kind, EventKind::TurnEnded(_));
             let turns_before = ui.app.turns.len();
+            // 预算提示由引擎的 `budget_hint` 状态驱动：apply 前后对比才能
+            // 精确捕捉 None→Some 的转变（同一回合内重复写入不重新排队）。
+            let had_hint = ui.app.budget_hint.is_some();
             // 排队追加的问题被拆成独立 turn 时不会有 TurnStarted 事件，但
             // turn 数会增加；TurnEnded 属于整个 run，先把此刻仍开着的
             // turn 记下来，结束时（含拆出的 B）一起折叠执行过程。
@@ -45,6 +48,15 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
                 .map(|(index, _)| index)
                 .collect();
             ui.app.apply(&event);
+            // 预算提示出现：给 round_hint 槽打号，让它在队列里按到达顺序排队。
+            if !had_hint && ui.app.budget_hint.is_some() {
+                ui.arbiter.stamp(crate::arbiter::AlertSlot::RoundHint);
+            }
+            // TurnStarted 清空 `budget_hint`（ui-state apply.rs）：这里同步清
+            // 序号，否则下一轮的 BudgetHint 会伪装成「最老」的卡。
+            if turn_started {
+                ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
+            }
             // The engine injected a steered message: its Inbox item is gone, so
             // drop the pending row now instead of waiting for the runtime's
             // 250ms snapshot tick.
@@ -56,7 +68,7 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
             // 引擎写进日志的错误（压缩失败、超预算、无进展……）显示在
             // 输入框上方的提示框里，保留完整信息。
             if let EventKind::Error(error) = &event.kind {
-                ui.error_banner = Some(format!("{}: {}", error.kind, error.message));
+                ui.set_error_banner(format!("{}: {}", error.kind, error.message));
             }
             if turn_started || ui.app.turns.len() > turns_before {
                 let index = ui.app.turns.len().checked_sub(1);
@@ -76,6 +88,9 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
                 for index in open_before {
                     ui.process_open_turns.remove(&index);
                 }
+                // TurnEnded 后 `budget_hint` 不再成立（撞上限有暂停卡片），
+                // 同步清 round_hint 序号，防旧号被下一轮 BudgetHint 复用。
+                ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
                 applied.turn_ended = true;
                 applied.repaint = true;
             }
@@ -96,18 +111,22 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
             applied.changed = true;
         }
         UiEvent::Approval(view) => {
+            ui.arbiter.stamp_approval(&view.call_id);
             ui.approvals.push(view);
             applied.repaint = true;
         }
         UiEvent::ApprovalClosed { call_id } => {
             ui.approvals.closed(&call_id);
+            ui.arbiter.remove_approval(&call_id);
             if ui.restoring.as_deref() == Some(call_id.as_str()) {
                 ui.restoring = None;
+                ui.arbiter.clear(crate::arbiter::AlertSlot::Restoring);
                 applied.changed = true;
             }
             applied.repaint = true;
         }
         UiEvent::Question(view) => {
+            ui.arbiter.stamp_question(&view.call_id);
             ui.questions.push(view);
             // One panel at a time: open it now if nothing is on screen.
             if ui.question.is_none()
@@ -119,6 +138,7 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
         }
         UiEvent::QuestionClosed { call_id } => {
             ui.questions.closed(&call_id);
+            ui.arbiter.remove_question(&call_id);
             // The panel on screen belongs to this call: dismiss it.
             if ui
                 .question
@@ -139,11 +159,14 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
         UiEvent::TurnFailed { message } => {
             ui.empty_draft = false;
             ui.restoring = None;
+            ui.arbiter.clear(crate::arbiter::AlertSlot::Restoring);
             // 引擎没发 TurnEnded 就退出了：收口当前 turn，否则卡片会一直
             // 显示 running、耗时不停增长。
             ui.app.abort_turn(qcode_core::event::TurnStatus::Failed);
             ui.app.status.last = None;
             ui.approvals = ApprovalQueue::default();
+            // 整队替换了审批队列，镜像清空仲裁器里的审批序号，防残留旧头项。
+            ui.arbiter.clear_approvals();
             // 这条事件的含义是「这个 turn 不会再有下文了」，所以它也**结算**
             // 「有 turn 在跑」。正常情况下 `TurnFinished` 紧随其后、本来也会清掉
             // 标记，但创建任务失败的两条路径只发这一条；只靠 `TurnFinished` 的话，
@@ -151,7 +174,7 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
             // 里等一个不会来的 turn。
             ui.turn_in_flight = false;
             // 完整报错放在输入框上方的提示框里（状态栏那条由调用者补）。
-            ui.error_banner = Some(message.clone());
+            ui.set_error_banner(message.clone());
             applied.turn_failed = Some(message);
             applied.changed = true;
             applied.repaint = true;
@@ -159,12 +182,13 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
         // 只说话、不动 turn 状态：命令被拒、选项没生效。turn 可能还在跑，
         // 结算 `turn_in_flight` 会把一个活着的 turn 显示成空闲。
         UiEvent::Notice { message } => {
-            ui.error_banner = Some(message);
+            ui.set_error_banner(message);
             applied.repaint = true;
         }
         UiEvent::TurnFinished { .. } => {
             ui.turn_in_flight = false;
             ui.restoring = None;
+            ui.arbiter.clear(crate::arbiter::AlertSlot::Restoring);
             applied.changed = true;
             applied.repaint = true;
         }

@@ -183,10 +183,6 @@ pub(crate) struct Shell {
     pub(crate) terminal_size: std::rc::Rc<std::cell::Cell<Option<(usize, usize)>>>,
     /// Focus target for typing into the active terminal.
     pub(crate) terminal_focus: gpui_kit::FocusHandle,
-    /// Focus target for the slash-command output panel (ADR-0087). The panel
-    /// replaces the transcript while it is open, so it must hold focus: Esc has
-    /// to reach it, and the composer behind it is not the thing being read.
-    pub(crate) output_focus: gpui_kit::FocusHandle,
     /// Set by a terminal's reader thread when there is output to draw.
     pub(crate) terminal_dirty: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Where the grid was last drawn, so mouse positions map back to cells.
@@ -452,7 +448,6 @@ impl Shell {
             terminals: crate::terminal::Terminals::default(),
             terminal_size: std::rc::Rc::new(std::cell::Cell::new(None)),
             terminal_focus: cx.focus_handle(),
-            output_focus: cx.focus_handle(),
             terminal_dirty: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             terminal_geometry: std::rc::Rc::new(std::cell::Cell::new(None)),
             terminal_selection: None,
@@ -1007,8 +1002,8 @@ impl Shell {
             return;
         }
         let Some(prompt) = qcode_kernel::providers::tj::global_auth_prompt() else {
-            self.ui.error_banner =
-                Some(qcode_i18n::tr("gui.setup.editor.tj_no_prompt").to_string());
+            self.ui
+                .set_error_banner(qcode_i18n::tr("gui.setup.editor.tj_no_prompt").to_string());
             cx.notify();
             return;
         };
@@ -1038,7 +1033,7 @@ impl Shell {
                             shell.tj_login_rx = None;
                             shell.tj_login_pending = false;
                             // 成功：这条 401 横幅已经过时，换成一条短暂的状态确认。
-                            shell.ui.error_banner = None;
+                            shell.ui.clear_error_banner();
                             shell.set_notice(
                                 qcode_i18n::tr("gui.main.tj_signed_in").to_string(),
                                 true,
@@ -1050,7 +1045,7 @@ impl Shell {
                             shell.tj_login_rx = None;
                             shell.tj_login_pending = false;
                             // 失败：把原因写回横幅，按钮保留可重试。
-                            shell.ui.error_banner = Some(error);
+                            shell.ui.set_error_banner(error);
                             cx.notify();
                             true
                         }
@@ -1058,8 +1053,9 @@ impl Shell {
                         Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                             shell.tj_login_rx = None;
                             shell.tj_login_pending = false;
-                            shell.ui.error_banner =
-                                Some(qcode_i18n::tr("gui.setup.editor.tj_interrupted").to_string());
+                            shell.ui.set_error_banner(
+                                qcode_i18n::tr("gui.setup.editor.tj_interrupted").to_string(),
+                            );
                             cx.notify();
                             true
                         }
@@ -1086,8 +1082,8 @@ impl Shell {
             return;
         }
         let Some(prompt) = qcode_kernel::providers::oauth2::global_oauth2_prompt() else {
-            self.ui.error_banner =
-                Some(qcode_i18n::tr("gui.setup.editor.oauth2_no_prompt").to_string());
+            self.ui
+                .set_error_banner(qcode_i18n::tr("gui.setup.editor.oauth2_no_prompt").to_string());
             cx.notify();
             return;
         };
@@ -1108,15 +1104,15 @@ impl Shell {
         }) {
             Some(Ok(settings)) => Some(settings),
             Some(Err(error)) => {
-                self.ui.error_banner = Some(error.to_string());
+                self.ui.set_error_banner(error.to_string());
                 cx.notify();
                 return;
             }
             None => None,
         };
         let Some(settings) = settings else {
-            self.ui.error_banner =
-                Some(qcode_i18n::tr("gui.setup.editor.oauth2_incomplete").to_string());
+            self.ui
+                .set_error_banner(qcode_i18n::tr("gui.setup.editor.oauth2_incomplete").to_string());
             cx.notify();
             return;
         };
@@ -1145,7 +1141,7 @@ impl Shell {
                         Some(Ok(Ok(()))) => {
                             shell.oauth2_login_rx = None;
                             shell.oauth2_login_pending = false;
-                            shell.ui.error_banner = None;
+                            shell.ui.clear_error_banner();
                             shell.set_notice(
                                 qcode_i18n::tr("gui.main.oauth2_signed_in").to_string(),
                                 true,
@@ -1156,7 +1152,7 @@ impl Shell {
                         Some(Ok(Err(error))) => {
                             shell.oauth2_login_rx = None;
                             shell.oauth2_login_pending = false;
-                            shell.ui.error_banner = Some(error);
+                            shell.ui.set_error_banner(error);
                             cx.notify();
                             true
                         }
@@ -1164,7 +1160,7 @@ impl Shell {
                         Some(Err(std::sync::mpsc::TryRecvError::Disconnected)) => {
                             shell.oauth2_login_rx = None;
                             shell.oauth2_login_pending = false;
-                            shell.ui.error_banner = Some(
+                            shell.ui.set_error_banner(
                                 qcode_i18n::tr("gui.setup.editor.oauth2_interrupted").to_string(),
                             );
                             cx.notify();
@@ -1315,8 +1311,10 @@ impl Shell {
                         .abort_turn(qcode_core::event::TurnStatus::Failed);
                     self.ui.app.status.last = None;
                     self.ui.approvals = ApprovalQueue::default();
+                    self.ui.arbiter.clear_approvals();
                     self.ui.turn_in_flight = false;
                     self.ui.restoring = None;
+                    self.ui.arbiter.clear(crate::arbiter::AlertSlot::Restoring);
                 }
                 // 新 backend 是一条全新的引擎任务，`session` 从 `None` 开始：
                 // 不在这里把当前任务挂回去，下一条消息就会在“保存设置”之后

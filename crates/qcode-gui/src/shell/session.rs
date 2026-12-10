@@ -136,9 +136,14 @@ impl Shell {
             error_banner,
         } = dormant;
         for view in approvals.drain() {
+            self.ui.arbiter.stamp_approval(&view.call_id);
             self.ui.approvals.push(view);
+            // 按到达顺序补打号（dormant 只保类型内顺序；error 与阻塞队列的
+            // 跨类型先后在 dormant 中已丢失，这里取「error 在前」的近似——
+            // 实际引擎被第一张阻塞卡挡住，冲突只发生在 error vs 阻塞队列）。
         }
         for view in questions.drain() {
+            self.ui.arbiter.stamp_question(&view.call_id);
             self.ui.questions.push(view);
         }
         if self.ui.question.is_none()
@@ -148,8 +153,8 @@ impl Shell {
         }
         self.ui.queue = queue;
         self.ui.steering = steering;
-        if error_banner.is_some() {
-            self.ui.error_banner = error_banner;
+        if let Some(banner) = error_banner {
+            self.ui.set_error_banner(banner);
         }
         if running {
             // 重放把 running 收成 false，但引擎那边这个会话确实还在跑。
@@ -284,6 +289,9 @@ impl Shell {
         // Sending closes any command report: it was a look-at-this panel, and the
         // reply the user is about to get belongs in the transcript it covers.
         self.ui.command_output = None;
+        self.ui
+            .arbiter
+            .clear(crate::arbiter::AlertSlot::CommandOutput);
         if !self.backend.is_configured() {
             self.ui
                 .app
@@ -322,7 +330,7 @@ impl Shell {
             self.backend
                 .prompt(self.active.as_deref(), prompt.clone(), attachments);
         }
-        self.ui.error_banner = None;
+        self.ui.clear_error_banner();
         self.ui.turn_in_flight = true;
         self.ui.input.update(cx, |input, cx| {
             input.set_value("", window, cx);
@@ -457,6 +465,12 @@ impl Shell {
             ui.question_input = None;
             ui.question_ticker = false;
             ui.restoring = None;
+            // 整队替换了审批/提问队列、摘掉了面板和 restoring，仲裁器镜像
+            // 一并清空（含防御性清单值槽）。
+            ui.arbiter.clear_approvals();
+            ui.arbiter.clear_questions();
+            ui.arbiter.clear(crate::arbiter::AlertSlot::Question);
+            ui.arbiter.clear(crate::arbiter::AlertSlot::Restoring);
         };
         if session.is_none() || session == self.active.as_deref() {
             clear(&mut self.ui);
@@ -478,9 +492,12 @@ impl Shell {
         let Some(view) = self.ui.approvals.take_current() else {
             return;
         };
+        // 弹出已答的审批序号，队列第二项（序号早已在 push 时分配）自然成为前端。
+        self.ui.arbiter.pop_approval();
         // Restoring: keep the composer hidden until the engine confirms the
         // decision with ApprovalClosed (ADR-0042 §1).
         self.ui.restoring = Some(view.call_id.clone());
+        self.ui.arbiter.stamp(crate::arbiter::AlertSlot::Restoring);
         self.backend.answer(view.call_id, allow, session);
         cx.notify();
     }
@@ -640,6 +657,7 @@ impl Shell {
         // The submitted batch leaves the queue before the next one opens, or
         // `current()` would hand the same call back.
         self.ui.questions.closed(&call_id);
+        self.ui.arbiter.remove_question(&call_id);
         if let Some(view) = self.ui.questions.current().cloned() {
             self.ui.question = Some(QuestionPanel::new(view));
         }

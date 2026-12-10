@@ -41,8 +41,9 @@ pub(crate) struct TaskUi {
     pub(crate) expanded_code: HashSet<String>,
     /// Per-turn execution-process container expansion.
     pub(crate) process_open_turns: std::collections::HashSet<usize>,
-    /// 按 (turn 序号, step 号) 展开的步骤；未包含 = 折叠。
-    pub(crate) step_open: std::collections::HashSet<(usize, u32)>,
+    /// 按 (turn 序号, 段首块索引) 展开的执行过程分组；未包含 = 折叠。
+    /// 分组以「一个 content 结果」为界：结果之间的 thinking/tool 全算一组。
+    pub(crate) segment_open: std::collections::HashSet<(usize, usize)>,
     /// 对话流里已展开的定时任务卡片（默认折叠，点 title 框展开 / 收缩）。
     pub(crate) scheduled_open: std::collections::HashSet<usize>,
     /// Hide every turn's process rows (Collapse all).
@@ -69,6 +70,9 @@ pub(crate) struct TaskUi {
     pub(crate) question_input: Option<QuestionInputState>,
     /// A countdown ticker is running for the question panel.
     pub(crate) question_ticker: bool,
+    /// 六类提醒卡片（权限/提问/报错/预算/命令输出/restoring）的显示仲裁器：
+    /// 一次只显示一张、其余按到达顺序排队（ADR：composer 提醒窗框统一排队）。
+    pub(crate) arbiter: crate::arbiter::AlertArbiter,
     /// Follow-up messages waiting for the running turn to end (FIFO).
     pub(crate) queue: Vec<QueuedMessage>,
     /// Steered messages the running turn has not claimed yet.
@@ -172,7 +176,7 @@ impl TaskUi {
             expanded_process: None,
             expanded_code: HashSet::new(),
             process_open_turns: std::collections::HashSet::new(),
-            step_open: std::collections::HashSet::new(),
+            segment_open: std::collections::HashSet::new(),
             scheduled_open: std::collections::HashSet::new(),
             collapse_all: false,
             collapse_to_list: false,
@@ -185,6 +189,7 @@ impl TaskUi {
             question: None,
             question_input: None,
             question_ticker: false,
+            arbiter: crate::arbiter::AlertArbiter::default(),
             queue: Vec::new(),
             steering: Vec::new(),
             turn_in_flight: false,
@@ -212,6 +217,21 @@ impl TaskUi {
             self.app.status.provider.clone(),
             self.app.status.model.clone(),
         )
+    }
+
+    /// 设置报错横幅并给仲裁器打号。None→Some 打号；Some→Some 替换时保留原
+    /// 序号（登录流程原地刷横幅不重新排队）。
+    pub(crate) fn set_error_banner(&mut self, message: String) {
+        if self.error_banner.is_none() {
+            self.arbiter.stamp(crate::arbiter::AlertSlot::Error);
+        }
+        self.error_banner = Some(message);
+    }
+
+    /// 清除报错横幅并清仲裁器序号。
+    pub(crate) fn clear_error_banner(&mut self) {
+        self.error_banner = None;
+        self.arbiter.clear(crate::arbiter::AlertSlot::Error);
     }
 
     /// Whether the composer holds something a switch would take away: typed
@@ -245,7 +265,7 @@ impl Shell {
                 &mut self.ui.process_open_turns,
                 ui.process_open_turns,
             ),
-            step_open: std::mem::replace(&mut self.ui.step_open, ui.step_open),
+            segment_open: std::mem::replace(&mut self.ui.segment_open, ui.segment_open),
             scheduled_open: std::mem::replace(&mut self.ui.scheduled_open, ui.scheduled_open),
             collapse_all: std::mem::replace(&mut self.ui.collapse_all, ui.collapse_all),
             collapse_to_list: std::mem::replace(&mut self.ui.collapse_to_list, ui.collapse_to_list),
@@ -258,6 +278,7 @@ impl Shell {
             question: std::mem::replace(&mut self.ui.question, ui.question),
             question_input: std::mem::replace(&mut self.ui.question_input, ui.question_input),
             question_ticker: std::mem::replace(&mut self.ui.question_ticker, ui.question_ticker),
+            arbiter: std::mem::replace(&mut self.ui.arbiter, ui.arbiter),
             queue: std::mem::replace(&mut self.ui.queue, ui.queue),
             steering: std::mem::replace(&mut self.ui.steering, ui.steering),
             turn_in_flight: std::mem::replace(&mut self.ui.turn_in_flight, ui.turn_in_flight),

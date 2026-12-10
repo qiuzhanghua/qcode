@@ -741,6 +741,31 @@ impl Shell {
         }
     }
 
+    /// 预算/轮次超限提示的可见条件：引擎写入了 `budget_hint`、回合在跑、
+    /// 未暂停、且这个任务没被用户忽略过。
+    fn round_hint_visible(&self) -> bool {
+        self.ui.app.budget_hint.is_some()
+            && self.ui.app.status.running
+            && self.ui.app.paused_turn().is_none()
+            && !self
+                .active
+                .as_ref()
+                .is_some_and(|id| self.round_hint_dismissed_tasks.contains(id))
+    }
+
+    /// 当前应显示哪张提醒卡片：六类卡片各报「现在有没有内容」，仲裁器挑出
+    /// 到达序号最小的那张（其余排队）。供 composer 渲染与全局 Esc 共用。
+    pub(crate) fn front_card(&self) -> Option<crate::arbiter::AlertSlot> {
+        self.ui.arbiter.front([
+            !self.ui.approvals.is_empty(),
+            self.ui.question.is_some(),
+            self.ui.error_banner.is_some(),
+            self.round_hint_visible(),
+            self.ui.command_output.is_some(),
+            self.ui.restoring.is_some(),
+        ])
+    }
+
     pub(crate) fn render_main(
         &mut self,
         window: &mut Window,
@@ -787,7 +812,9 @@ impl Shell {
                     .as_ref()
                     .is_some_and(|id| self.round_hint_dismissed_tasks.contains(id))
         });
-        let round_hint_visible = round_hint.is_some();
+        // 六类提醒卡片一次只显示一张、其余按到达顺序排队：仲裁器给出当前应
+        // 显示的那张，下面的五段卡片都按它门控。
+        let front = self.front_card();
         if self.ui.app.status.running && !self.ui.waiting_ticker {
             self.ui.waiting_ticker = true;
             self.tick_waiting(cx);
@@ -951,11 +978,10 @@ impl Shell {
             .child({
                 let rail = self.render_turn_rail(window, cx);
                 let measured = self.transcript_height.clone();
-                // The measurement is the *transcript* height; while the command
-                // output panel replaces it, that number must stay at its last
-                // real value or the rail popover and the panel budget would
-                // start sizing themselves against each other.
-                let measuring_transcript = self.ui.command_output.is_none();
+                // The measurement is the *transcript* height; the command-output
+                // card now lives in the composer instead of replacing the
+                // transcript, so the scroll column is always the transcript and
+                // always measured.
                 div()
                     .relative()
                     .flex()
@@ -966,113 +992,32 @@ impl Shell {
                     // the window: "half the main area" must exclude the composer
                     // and the status bar. First child is the scroll column.
                     .on_children_prepainted(move |bounds, _window, _cx| {
-                        if !measuring_transcript {
-                            return;
-                        }
                         if let Some(scroll) = bounds.first() {
                             measured.set(scroll.size.height.as_f32());
                         }
                     })
                     .child(
-                        // 斜杠命令的输出（ADR-0087）。它**替换**会话区而不是挤在
-                        // 输入框上方：`/diff` 无参数会列出本会话每一次带 patch 的
-                        // 写入（实测 158 行），卡片式的高度上限要么小到读不了，
-                        // 要么把 composer 顶出视口。既然是「现在要读的东西」，
-                        // 就让它占满消息区、自己滚动，关掉（关闭按钮或 Esc）再回到
-                        // 对话——会话本身没有丢，transcript 只是没在画。
-                        match self.ui.command_output.clone() {
-                            Some(text) => div()
-                                .id("command-output-panel")
-                                .flex()
-                                .flex_col()
-                                .flex_grow(1.0)
-                                .min_h_0()
-                                .min_w_0()
-                                .rounded(px(10.0))
-                                .border_1()
-                                .border_color(border)
-                                .bg(rgb(0xffffff))
-                                .overflow_hidden()
-                                // Holds focus while open so Esc arrives here and
-                                // not at the composer behind it (see
-                                // `Shell::output_focus`).
-                                .track_focus(&self.output_focus)
-                                .key_context("CommandOutput")
-                                .on_key_down(cx.listener(
-                                    |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                                        if event.keystroke.key == "escape" {
-                                            this.close_command_output(window, cx);
-                                        }
-                                    },
-                                ))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_row()
-                                        .items_center()
-                                        .justify_between()
-                                        .px_4()
-                                        .py_1()
-                                        .border_b_1()
-                                        .border_color(border)
-                                        .bg(rgb(0x2f6f4f))
-                                        .child(
-                                            div()
-                                                .text_size(sp(16.0))
-                                                .line_height(sp(26.0))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(0xffffff))
-                                                .child(qcode_i18n::tr("gui.main.command_output")),
-                                        )
-                                        .child(
-                                            Button::new("dismiss-command-output")
-                                                .label(qcode_i18n::tr("gui.main.close"))
-                                                .on_click(cx.listener(
-                                                    |this, _, window, cx| {
-                                                        this.close_command_output(window, cx);
-                                                    },
-                                                )),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .id("command-output-scroll")
-                                        .flex_grow(1.0)
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .px_4()
-                                        .py_2()
-                                        .child(
-                                            div()
-                                                .text_size(sp(14.0))
-                                                .line_height(sp(24.0))
-                                                .text_color(rgb(0x000000))
-                                                .child(text),
-                                        ),
-                                )
-                                .into_any_element(),
-                            None => div()
-                                .id("transcript-scroll")
-                                .flex()
-                                .flex_col()
-                                .flex_grow(1.0)
-                                .min_h_0()
-                                .pl(px(TRANSCRIPT_PAD_L))
-                                .pr(px(TRANSCRIPT_PAD_R))
-                                .pt(px(8.0))
-                                .pb(px(32.0))
-                                // GPUI keeps a text selection live until the mouse
-                                // button-up arrives, and a wheel scroll then
-                                // drags/extends it along the pointer — so a
-                                // phantom button state (or a lost mouse-up) makes
-                                // mere scrolling select text. Cancel the selection
-                                // on scroll, the way browsers do.
-                                .on_scroll(|_, window, cx| {
-                                    gpui_kit::base::TextSelection::clear(window, cx);
-                                })
-                                .child(list)
-                                .into_any_element(),
-                        },
+                        div()
+                            .id("transcript-scroll")
+                            .flex()
+                            .flex_col()
+                            .flex_grow(1.0)
+                            .min_h_0()
+                            .pl(px(TRANSCRIPT_PAD_L))
+                            .pr(px(TRANSCRIPT_PAD_R))
+                            .pt(px(8.0))
+                            .pb(px(32.0))
+                            // GPUI keeps a text selection live until the mouse
+                            // button-up arrives, and a wheel scroll then
+                            // drags/extends it along the pointer — so a
+                            // phantom button state (or a lost mouse-up) makes
+                            // mere scrolling select text. Cancel the selection
+                            // on scroll, the way browsers do.
+                            .on_scroll(|_, window, cx| {
+                                gpui_kit::base::TextSelection::clear(window, cx);
+                            })
+                            .child(list)
+                            .into_any_element(),
                     )
                     .child(rail)
                     .child(self.render_floating_actions(cx))
@@ -1116,7 +1061,8 @@ impl Shell {
                     .pr(px(MAIN_PAD_R))
                     .pb_2()
                     .children(
-                        round_hint_visible.then(|| {
+                        // 六类卡片按仲裁器前端门控：只有序号最小的那张渲染。
+                        (front == Some(crate::arbiter::AlertSlot::RoundHint)).then(|| {
                                 // 和权限问询同款卡片：黄色 title「预算接近上限」，
                                 // 内容区为当前用量，两个按钮：新建任务 / 忽略。
                                 // 与提问 / 报错框统一宽度（比满宽窄 1/10）。
@@ -1213,6 +1159,11 @@ impl Shell {
                                                                         this.round_hint_dismissed_tasks
                                                                             .insert(id);
                                                                     }
+                                                                    // 已永久隐藏：清号，防
+                                                                    // 旧序号被复用。
+                                                                    this.ui.arbiter.clear(
+                                                                        crate::arbiter::AlertSlot::RoundHint,
+                                                                    );
                                                                     cx.notify();
                                                                 },
                                                             )),
@@ -1232,7 +1183,11 @@ impl Shell {
                     .children(
                         // 权限问询：有问询时以提示卡片占位展示（输入框隐藏），
                         // 避免输入框自身的边框/圆角从提示框背后透出来。
-                        self.ui.approvals.current().map(|view| {
+                        self.ui
+                            .approvals
+                            .current()
+                            .filter(|_| front == Some(crate::arbiter::AlertSlot::Approval))
+                            .map(|view| {
                             let kind: String = match view.tool.as_str() {
                                 "run_shell" | "shell" => {
                                     qcode_i18n::tr("gui.main.approval.kind_shell").to_string()
@@ -1402,7 +1357,11 @@ impl Shell {
                         // 题、分页器切换；选项是左对齐的无边框行（单选=radio，
                         // 多选=checkbox 语义）；超时后翻为 continued，回答改走
                         // 消息通道。
-                        self.ui.question.as_ref().map(|panel| {
+                        self.ui
+                            .question
+                            .as_ref()
+                            .filter(|_| front == Some(crate::arbiter::AlertSlot::Question))
+                            .map(|panel| {
                             let question = panel.current();
                             let count = panel.view.questions.len();
                             let index = panel.index;
@@ -1671,7 +1630,11 @@ impl Shell {
                         // 报错提示：同款卡片，红色 title，单「关闭」按钮。当前
                         // provider 是太极内网 / OAuth2 统一认证、报错又是「未登录」
                         // 的 401 时，旁边多一个「登录」按钮（点击先刷新、失败再登录）。
-                        self.ui.error_banner.clone().map(|message| {
+                        self.ui
+                            .error_banner
+                            .clone()
+                            .filter(|_| front == Some(crate::arbiter::AlertSlot::Error))
+                            .map(|message| {
                             // 401 的「未登录」文案：`ProviderError::Auth` 的 Display
                             // 结果按界面语言生成，这里用同一组 key 算一遍再比对，
                             // 中英文界面都能对上。
@@ -1779,7 +1742,7 @@ impl Shell {
                                                         .label(qcode_i18n::tr("gui.main.close"))
                                                         .on_click(cx.listener(
                                                             |this, _, _window, cx| {
-                                                                this.ui.error_banner = None;
+                                                                this.ui.clear_error_banner();
                                                                 cx.notify();
                                                             },
                                                         )),
@@ -1788,28 +1751,95 @@ impl Shell {
                                 )
                         }),
                     )
-                    .children(self.ui.restoring.as_ref().map(|_| {
-                        div()
-                            .w_full()
-                            .rounded(px(10.0))
-                            .border_1()
-                            .border_color(border)
-                            .bg(rgb(0xffffff))
-                            .px_3()
-                            .py_2()
-                            .text_size(sp(SECONDARY_SIZE))
-                            .line_height(sp(SECONDARY_LINE))
-                            .text_color(rgb(0x777777))
-                            .child(qcode_i18n::tr("gui.main.submitted"))
-                    }))
+                    .children(
+                        self.ui
+                            .restoring
+                            .as_ref()
+                            .filter(|_| front == Some(crate::arbiter::AlertSlot::Restoring))
+                            .map(|_| {
+                                div()
+                                    .w_full()
+                                    .rounded(px(10.0))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(rgb(0xffffff))
+                                    .px_3()
+                                    .py_2()
+                                    .text_size(sp(SECONDARY_SIZE))
+                                    .line_height(sp(SECONDARY_LINE))
+                                    .text_color(rgb(0x777777))
+                                    .child(qcode_i18n::tr("gui.main.submitted"))
+                            }),
+                    )
+                    .children(
+                        // 斜杠命令输出（ADR-0087）：同款卡片，绿色 title，
+                        // 内容区固定高度 + 滚动，关掉露出下一张排队卡。
+                        self.ui
+                            .command_output
+                            .as_ref()
+                            .filter(|_| front == Some(crate::arbiter::AlertSlot::CommandOutput))
+                            .map(|text| {
+                                div()
+                                    .w(relative(0.9))
+                                    .mx_auto()
+                                    .rounded_t(px(10.0))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(rgb(0xffffff))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .rounded_tl(px(10.0))
+                                            .rounded_tr(px(10.0))
+                                            .bg(rgb(0x2f6f4f))
+                                            .px_3()
+                                            .py_1()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_size(sp(16.0))
+                                                    .line_height(sp(26.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0xffffff))
+                                                    .child(qcode_i18n::tr(
+                                                        "gui.main.command_output",
+                                                    )),
+                                            )
+                                            .child(
+                                                Button::new("dismiss-command-output")
+                                                    .label(qcode_i18n::tr("gui.main.close"))
+                                                    .on_click(cx.listener(
+                                                        |this, _, window, cx| {
+                                                            this.close_command_output(window, cx);
+                                                        },
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("command-output-scroll")
+                                            .max_h(relative(0.6))
+                                            .overflow_y_scroll()
+                                            .px_4()
+                                            .py_2()
+                                            .child(
+                                                div()
+                                                    .text_size(sp(14.0))
+                                                    .line_height(sp(24.0))
+                                                    .text_color(rgb(0x000000))
+                                                    .child(text.clone()),
+                                            ),
+                                    )
+                            }),
+                    )
                     .when(
-                        // 预算提示也占输入框位置（与权限/报错框一致），显示时
-                        // 输入框隐藏，卡片落在输入框处。
-                        self.ui.approvals.current().is_none()
-                            && self.ui.error_banner.is_none()
-                            && self.ui.restoring.is_none()
-                            && self.ui.question.is_none()
-                            && !round_hint_visible,
+                        // 前端无卡时输入框正常显示；有卡（任意一张）时输入框
+                        // 隐藏，卡片落在输入框处。
+                        front.is_none(),
                         |this| {
                             this.child(
                                 div()

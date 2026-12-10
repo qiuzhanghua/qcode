@@ -146,21 +146,26 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether one step's process container is expanded. Every step defaults
-    /// to folded — running ones show a one-line summary too, like dsh — unless
-    /// the user opened it (or a global view mode forced it open).
-    pub(crate) fn step_expanded(&self, turn: usize, step: u32, _live: bool) -> bool {
+    /// Whether one process segment (the thinking/tool rows between two content
+    /// results) is expanded. Every segment defaults to folded; it is identified
+    /// by its first block index so a group spanning several steps stays one
+    /// fold point.
+    pub(crate) fn segment_expanded(&self, turn: usize, first_block: usize) -> bool {
         if self.ui.collapse_all || self.ui.collapse_to_list {
             return false;
         }
-        self.ui.step_open.contains(&(turn, step))
+        self.ui.segment_open.contains(&(turn, first_block))
     }
 
-    /// Fold / unfold one step's process container, tracked per-step in
-    /// `step_open` (ADR: 分步展示).
-    pub(crate) fn toggle_step(&mut self, turn: usize, step: u32, cx: &mut Context<Self>) {
-        if !self.ui.step_open.insert((turn, step)) {
-            self.ui.step_open.remove(&(turn, step));
+    /// Fold / unfold one process segment.
+    pub(crate) fn toggle_segment(
+        &mut self,
+        turn: usize,
+        first_block: usize,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.ui.segment_open.insert((turn, first_block)) {
+            self.ui.segment_open.remove(&(turn, first_block));
         }
         cx.notify();
     }
@@ -183,7 +188,7 @@ impl Shell {
         }
         self.dismiss_pause();
         self.backend.continue_turn(None);
-        self.ui.error_banner = None;
+        self.ui.clear_error_banner();
         self.ui.turn_in_flight = true;
         cx.notify();
     }
@@ -201,7 +206,7 @@ impl Shell {
             qcode_core::engine::WRAP_UP_PROMPT.to_string(),
             Vec::new(),
         );
-        self.ui.error_banner = None;
+        self.ui.clear_error_banner();
         self.ui.turn_in_flight = true;
         cx.notify();
     }

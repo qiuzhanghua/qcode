@@ -305,8 +305,9 @@ fn live_reasoning_scroll(text: &str, running: bool) -> String {
     } else {
         text.lines().next().unwrap_or("").trim().to_string()
     };
-    // 摘要行去掉 markdown 粗体标记，与静态 preview 的可读性保持一致。
-    summary.replace("**", "")
+    // 摘要行去掉 markdown 粗体标记，与静态 preview 的可读性保持一致；
+    // 也走同一字符阈值，避免流式滚动摘要在折叠条里过长。
+    short_preview(&summary.replace("**", ""), FOLD_SUMMARY_CHARS)
 }
 
 /// 取「最新已完成段落的第一行」：空行分隔段落，段落的第一行之后还有内容
@@ -516,8 +517,9 @@ pub(crate) fn tool_icon_name(name: &str) -> IconName {
     }
 }
 /// 折叠行摘要的字符阈值：thinking 与 tool 统一（tool 原 150 缩短 20% 为
-/// 120，thinking 提到同一阈值），避免两种摘要行长短不一。
-const FOLD_SUMMARY_CHARS: usize = 120;
+/// 120，thinking 提到同一阈值），后又统一再缩短两次 20%（120 → 96 → 76），
+/// 避免两种摘要行长短不一，且整体更收敛。
+const FOLD_SUMMARY_CHARS: usize = 76;
 pub(crate) fn short_preview(text: &str, limit: usize) -> String {
     let mut value: String = text
         .split_whitespace()
@@ -621,11 +623,6 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         // 分步渲染：新日志（schema v14+）带 `step` 坐标，把执行过程拆成
         // 每个 step 一个子折叠单元；老日志（`steps` 空）退回单个大容器。
         if !turn.steps.is_empty() {
-            let live_step = if turn.running() {
-                shell.ui.app.current_step
-            } else {
-                0
-            };
             let mut units = div().flex().flex_col().gap_0().w_full().items_start();
             // 总用时行固定在过程区顶部，位于所有 step 折叠条之上。
             units = units.child(
@@ -641,59 +638,59 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     .text_color(rgb(0x888888))
                     .child(total_label),
             );
-            // 执行过程与结果按真实事件顺序线性穿插：thinking/tool 折叠组 →
-            // 它产生的 content 结果 → 下一个折叠组 → 下一个结果…… 而不是把
-            // 所有结果堆到最后（那样后一段正文会盖住前一段）。序列按块索引
-            // 排序：step 组取它的最小块索引，答案块取自身索引。
-            let mut sequence: Vec<(usize, bool, usize)> = Vec::new();
-            for (step_idx, step) in turn.steps.iter().enumerate() {
-                let min = step
-                    .blocks
-                    .iter()
-                    .copied()
-                    .filter(|block| {
-                        !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_)))
-                    })
-                    .min();
-                if let Some(min) = min {
-                    sequence.push((min, true, step_idx));
+            // 执行过程与结果按真实事件顺序线性穿插，并按「一个结果一组」折叠：
+            // 上一个结果与下一个结果之间的所有 thinking/tool（可以横跨多个
+            // step）合并成同一个大折叠，结果块直接展示，然后再进入下一组。
+            // 序列按块索引排序——过程块取自身索引，答案块同样取自身索引。
+            let mut ordered: Vec<(usize, bool)> = process_blocks
+                .iter()
+                .map(|block| (*block, true))
+                .chain(turn.answer_blocks.iter().map(|block| (*block, false)))
+                .collect();
+            ordered.sort_by_key(|(block, _)| *block);
+            let mut units_seq: Vec<(bool, Vec<usize>)> = Vec::new();
+            for (block, is_process) in ordered {
+                if is_process {
+                    match units_seq.last_mut() {
+                        Some((true, blocks)) => blocks.push(block),
+                        _ => units_seq.push((true, vec![block])),
+                    }
+                } else {
+                    units_seq.push((false, vec![block]));
                 }
             }
-            for block in &turn.answer_blocks {
-                sequence.push((*block, false, *block));
-            }
-            sequence.sort_by_key(|(key, _, _)| *key);
-            for (_, is_step, key) in sequence {
-                if !is_step {
-                    units = units.child(block_row(key, shell, entity));
+            let seq_len = units_seq.len();
+            for (i, (is_process, blocks)) in units_seq.iter().enumerate() {
+                if !is_process {
+                    units = units.child(block_row(blocks[0], shell, entity));
                     continue;
                 }
-                let step = &turn.steps[key];
-                let step_blocks: Vec<usize> = step
-                    .blocks
-                    .iter()
-                    .copied()
-                    .filter(|block| {
-                        !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_)))
-                    })
-                    .collect();
-                let is_live = turn.running() && step.step == live_step;
-                let open = shell.step_expanded(index, step.step, is_live);
-                let step_no = step.step;
-                // 折叠条摘要：还有工具在跑 → 进行态（「正在运行命令」）；
-                // 工具全部执行完（即使 turn 还在写正文）→ 宏观摘要（「修改了
-                // 文件，执行了命令」）；只有思考块的 step 落回「思考」。
-                let has_running_tool = step_blocks.iter().any(|block| {
-                    matches!(shell.ui.app.blocks.get(*block), Some(Block::Tool(tool)) if tool.status.is_none())
-                });
-                let step_title = if has_running_tool {
-                    running_title(shell, &step_blocks)
-                } else if is_live && !shell.ui.app.reasoning_streaming.is_empty() {
-                    // 这一轮正在思考：标题后面跟上最新的滚动摘要，否则折叠条
-                    // 只剩一个光秃秃的「思考」标识，看不出模型在读什么、想什么。
-                    thinking_live_title(shell)
+                let first_block = blocks[0];
+                let open = shell.segment_expanded(index, first_block);
+                // 只有「最后一个分组且 turn 还在跑」才是进行中：一旦它后面出现
+                // 结果块，组就被封口，标题立刻定型为宏观摘要——不跟随当前 step、
+                // 也不被下一组的进行态带偏。已封口的分组永远显示宏观摘要。
+                let is_live = turn.running() && i == seq_len - 1;
+                // 折叠条摘要：进行中的组显示进行态（「正在运行命令」/「正在思考」），
+                // 结果一出、组被封口，立即回落宏观摘要（「修改了文件，执行了命令」）。
+                let step_title = if is_live {
+                    let has_running_tool = blocks.iter().any(|block| {
+                        matches!(shell.ui.app.blocks.get(*block), Some(Block::Tool(tool)) if tool.status.is_none())
+                    });
+                    if has_running_tool {
+                        running_title(shell, blocks)
+                    } else if !shell.ui.app.reasoning_streaming.is_empty() {
+                        // 这一轮正在思考：标题后面跟上最新的滚动摘要，否则折叠条
+                        // 只剩一个光秃秃的「思考」标识，看不出模型在读什么、想什么。
+                        thinking_live_title(shell)
+                    } else {
+                        // 进行中的组绝不显示宏观摘要：上一个工具刚跑完、下一个
+                        // 思考还没开始流式的间隙，退回通用的「正在思考」，避免
+                        // 「执行了命令」这类收官摘要反复闪现。
+                        qcode_i18n::tr("gui.transcript.thinking_live").into_owned()
+                    }
                 } else {
-                    process_label(shell, &step_blocks)
+                    process_label(shell, blocks)
                         .unwrap_or_else(|| qcode_i18n::tr("gui.transcript.thinking").into_owned())
                 };
                 let step_header = div()
@@ -704,7 +701,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     .gap_1()
                     .px_6()
                     .py_1()
-                    .id(format!("step-toggle-{index}-{step_no}"))
+                    .id(format!("segment-toggle-{index}-{first_block}"))
                     .cursor_pointer()
                     .text_size(sp(SECONDARY_SIZE))
                     .text_color(rgb(0x888888))
@@ -712,7 +709,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                         let entity = entity.clone();
                         move |_, _, cx| {
                             entity.update(cx, |shell, cx| {
-                                shell.toggle_step(index, step_no, cx);
+                                shell.toggle_segment(index, first_block, cx);
                             });
                         }
                     })
@@ -725,7 +722,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     // 容器容量决定，而不是固定字符数或固定像素。
                     .child(div().flex_1().min_w_0().truncate().child(step_title));
                 let mut step_body = div().flex().flex_col().gap_0().w_full().items_start();
-                for block in &step_blocks {
+                for block in blocks {
                     if let Block::Reasoning(entry) = &shell.ui.app.blocks[*block] {
                         // 正在流式的思考块（`streaming_reasoning_block` 指向它）走
                         // `live_reasoning_row`：折叠态显示滚动窗口、可点开看全文；
@@ -749,6 +746,8 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             if turn.running() && !shell.ui.app.streaming.is_empty() {
                 units = units.child(
                     div()
+                        .w_full()
+                        .max_w(relative(0.95))
                         .px_6()
                         .py_2()
                         .text_size(sp(ANSWER_SIZE))
@@ -1120,7 +1119,15 @@ pub(crate) fn markdown_with_folds(
     shell: &Shell,
     entity: &Entity<Shell>,
 ) -> AnyElement {
-    let mut column = div().flex().flex_col().gap_1().px_6().py_2();
+    let mut column = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .w_full()
+        // 结果内容右边界比容器窄 5%：长行在容器内折行，右侧留出呼吸空间。
+        .max_w(relative(0.95))
+        .px_6()
+        .py_2();
     for (segment_index, segment) in markdown_segments(text).into_iter().enumerate() {
         match segment {
             MarkdownSegment::Text(body) => {
