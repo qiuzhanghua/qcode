@@ -1,5 +1,47 @@
 # Changelog
 
+## 未发布
+
+### fix(context): 压缩不再原地打转——保留轮数按预算降档，重复摘要回放时只留最新
+
+现场（2026-12-10 03:30，会话 `01M8AKRC189KZPQ8EAQA8ZTX8Y`，quickjs-rs）：
+
+```text
+03:21:37  compaction  context_78_percent  before=219127  after=220491
+03:30:11  compaction  context_78_percent  before=238980  after=240556
+03:30:12  error       context_overflow    "compacting and retrying once"
+03:30:33  compaction  context_overflow    before=240556  after=241797
+03:30:34  WARN        turn failed         error=上下文窗口已经超出
+```
+
+三轮问题叠在一起。第一轮 176 / 177 各 130 次工具调用，两轮就是 20 万 token，而窗口
+只有 128k。`keep_from(events, 2)` 的边界因此钉死在同一个 seq：**压缩变成了拿「区间
+5..64779 的摘要」换掉「同一区间的旧摘要」**，上下文只增不减。一轮里压了 64 次，`before`
+从 20 万一路涨到 24 万。
+
+第二处是回放：`messages_from_events` 用 `is_replaced(seq)` 判断摘要是否被后来的压缩
+覆盖，而 compaction **事件自己的 seq 在区间之后**，于是同一区间的 64 份摘要**全部**进了
+上下文——每份都是「上次摘要 + 本轮进展」，越压越大。
+
+第三处没有出错，只是没有兜底：压缩后仍超阈值时，引擎下一轮会再压一次，无限重复。
+
+修法：
+
+- `compact::plan` 按预算选档，`KEEP_LADDER = [2, 1, 0]`：两轮放不下留一轮，一轮放不下
+  就只留最后一步（`step`，schema v14 才有；老日志退化成「最后一个 turn」）。摘要本身的
+  预留 token 也计入预算。选档结果带 `over_budget`，最小档位仍放不下时如实说出来。
+- `history` 增加「被后来的压缩覆盖」判定（按区间包含，不只看 seq），同一区间反复压缩时
+  只有最新那份摘要进上下文。
+- `turn` 在压缩后仍超阈值时记一条 `compaction_insufficient` 并关掉本轮剩余压缩，不再
+  每轮白花一次模型调用；provider 的 `context_overflow` 强制压缩 + 重试仍是兜底。
+
+测试：`compact::tests::plan_gives_up_kept_turns_until_the_estimate_fits`（选档）、
+`the_smallest_rung_keeps_only_the_newest_step` / `…_without_steps`（最小档位）、
+`history::tests::a_later_compaction_of_the_same_range_supersedes_the_earlier_summary`
+（重复摘要）、`qcode-providers/tests/compaction.rs` 的
+`a_long_turn_is_compacted_towards_a_smaller_kept_window_instead_of_looping`（端到端：
+一轮里只压一次、边界真的往后走、上下文里只有一份摘要）。后两条都做了先红后绿验证。
+
 ## 0.24.0 — 2026-12-10
 
 分步展示与 goal 长任务：事件 schema `13 → 14`，一次模型调用成为日志里的一等坐标，

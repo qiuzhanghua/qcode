@@ -321,7 +321,14 @@ where
         {
             let forced = std::mem::take(&mut compact_on_overflow);
             events = ctx.store.load(options.session_id)?;
-            if let Some(boundary) = compact::keep_from(&events, compact::KEEP_TURNS) {
+            // 保留轮数不是常量而是个预算：两轮放不下就留一轮，一轮还放不下就只
+            // 剩摘要。按固定两轮切，一个长回合（上百次工具调用）就能把边界钉死，
+            // 压缩变成拿同一区间的摘要换旧摘要 —— 上下文一路涨到 provider 拒收
+            // （2026-12-10 现场，见 `compact::KEEP_LADDER`）。
+            let budget = options.context_window.map(compact::threshold).unwrap_or(0);
+            let plan = compact::plan(&events, budget);
+            if let Some(plan) = plan {
+                let boundary = plan.boundary;
                 let transcript = compact::summary_input(&events, boundary);
                 let summary_request = CompletionRequest {
                     model: options.model.to_string(),
@@ -445,6 +452,32 @@ where
 
                     messages = kept_messages;
                 }
+            }
+            // 压完仍然放不下：不做「同一件事再干一遍」。最小档位已经只剩最后一步，
+            // 下一轮边界最多前移一步，而每压一次要花一次模型调用、写一个 compaction
+            // 事件。2026-12-10 的现场就是这么转的：一轮里压了 64 次，上下文反而从 20
+            // 万涨到 24 万，最后 provider 拒收。选档已经知道「压不动」时直接关掉本轮
+            // 剩余的压缩；估算与实际不符时，上面那次「强制压缩 + 重试一次」仍是兜底。
+            if plan.is_none_or(|plan| plan.over_budget)
+                || options.context_window.is_some_and(|window| {
+                    compact::estimate_tokens(&messages) >= compact::threshold(window)
+                })
+            {
+                let tokens = compact::estimate_tokens(&messages);
+                let window = options.context_window.unwrap_or(0);
+                writer.append(
+                    EventKind::Error(ErrorEvent {
+                        kind: "compaction_insufficient".to_string(),
+                        message: format!(
+                            "compaction kept {tokens} tokens (threshold {}% of {window}); \
+                             not compacting again this turn",
+                            compact::THRESHOLD_PERCENT
+                        ),
+                        retryable: true,
+                    }),
+                    &mut on_event,
+                )?;
+                compaction_disabled = true;
             }
         }
 

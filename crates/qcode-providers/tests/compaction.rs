@@ -455,3 +455,233 @@ async fn a_forced_compaction_without_a_summary_elides_instead_of_failing() {
         "the empty summary should still be reported"
     );
 }
+
+/// 一轮里跑上百次工具调用时，「保留最近两轮」会把压缩变成原地换摘要。
+///
+/// 2026-12-10 现场（会话 01M8AKRC189KZPQ8EAQA8ZTX8Y，quickjs-rs）：turn 176 与
+/// 177 各 130 次工具调用，两轮的体量就有 20 万 token，而窗口是 128k。边界一直停
+/// 在同一个 seq，于是同一轮里压了 64 次，每次都是「区间 5..64779 的摘要」换掉
+/// 「同一区间的旧摘要」，上下文从 20 万涨到 24 万，最后 provider 回
+/// `上下文窗口已经超出`，整轮连同用户的下一条消息一起没了。
+///
+/// 现在保留轮数按预算逐级降档（2 → 1 → 只留最后一步），所以压一次就真的往下走；
+/// 最小档位仍放不下时记一条 `compaction_insufficient` 并关掉本轮剩余的压缩，而
+/// 不是继续每轮白花一次模型调用。
+#[tokio::test]
+async fn a_long_turn_is_compacted_towards_a_smaller_kept_window_instead_of_looping() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("data"));
+    let (session, _) = store.create(&meta()).expect("create session");
+    let mut seq = 1;
+
+    // 前两轮：短。
+    for turn in 1..=2u32 {
+        append(
+            &store,
+            &session,
+            &mut seq,
+            turn,
+            EventKind::TurnStarted(TurnStarted {
+                input: format!("turn {turn}"),
+            }),
+        );
+        append(
+            &store,
+            &session,
+            &mut seq,
+            turn,
+            EventKind::UserMessage(UserMessage {
+                starts_segment: false,
+                queued_id: None,
+                text: format!("turn {turn}"),
+                attachments: Vec::new(),
+                continuation: None,
+                question_reply: None,
+                scheduled: None,
+                goal_round: None,
+            }),
+        );
+        append(
+            &store,
+            &session,
+            &mut seq,
+            turn,
+            EventKind::AssistantMessage(AssistantMessage {
+                blocks: vec![ContentBlock::Text {
+                    text: format!("OLD-{turn}"),
+                }],
+                provider_raw: json!({}),
+                usage: Usage::default(),
+            }),
+        );
+    }
+
+    // 第三轮：一个很长的回合，200 个各 400 汉字的消息 —— 只这一轮就 8 万 token。
+    append(
+        &store,
+        &session,
+        &mut seq,
+        3,
+        EventKind::TurnStarted(TurnStarted {
+            input: "the long one".into(),
+        }),
+    );
+    append(
+        &store,
+        &session,
+        &mut seq,
+        3,
+        EventKind::UserMessage(UserMessage {
+            starts_segment: false,
+            queued_id: None,
+            text: "the long one".into(),
+            attachments: Vec::new(),
+            continuation: None,
+            question_reply: None,
+            scheduled: None,
+            goal_round: None,
+        }),
+    );
+    for step in 1..=200u32 {
+        let mut event = Event::new(
+            {
+                seq += 1;
+                seq
+            },
+            &session,
+            3,
+            EventKind::AssistantMessage(AssistantMessage {
+                blocks: vec![ContentBlock::Text {
+                    text: "汉".repeat(400),
+                }],
+                provider_raw: json!({}),
+                usage: Usage::default(),
+            }),
+        );
+        event.step = step;
+        store.append(&event).expect("append");
+    }
+    append(
+        &store,
+        &session,
+        &mut seq,
+        3,
+        EventKind::TurnEnded(TurnEnded {
+            status: TurnStatus::Completed,
+            usage: Usage::default(),
+            cost_usd: 0.0,
+            pause: None,
+        }),
+    );
+
+    let provider = MockProvider::scripted(vec![
+        vec![
+            qcode_core::provider::StreamEvent::Started,
+            qcode_core::provider::StreamEvent::TextDelta("SUMMARY".to_string()),
+            qcode_core::provider::StreamEvent::Ended {
+                stop_reason: qcode_core::provider::StopReason::EndTurn,
+            },
+        ],
+        vec![
+            qcode_core::provider::StreamEvent::Started,
+            qcode_core::provider::StreamEvent::TextDelta("done".to_string()),
+            qcode_core::provider::StreamEvent::Ended {
+                stop_reason: qcode_core::provider::StopReason::EndTurn,
+            },
+        ],
+    ]);
+
+    let outcome = run_turn(
+        TurnContext {
+            store: &store,
+            provider: &provider,
+            tools: &ToolRegistry::default(),
+            policy: &Policy::default(),
+            approver: &AutoApprove,
+            snapshots: None,
+            scheduler: None,
+            driver: qcode_core::scheduler::DriverStatus::Unknown,
+            questioner: None,
+        },
+        RunOptions {
+            session_id: &session,
+            model: "mock-1",
+            input: "fourth".to_string(),
+            cwd: dir.path().to_path_buf(),
+            max_turns: 4,
+            cancel: CancellationToken::new(),
+            pricing: None,
+            max_cost_usd: None,
+            on_delta: None,
+            // 78% 的阈值是 78 000，而第三轮一个人就 8 万：留两轮放不下、留一轮
+            // 也放不下，只有「只留最后一步」才装得下。
+            context_window: Some(100_000),
+            agents_md: None,
+            skills: None,
+            network: None,
+            attachments: Vec::new(),
+            inbox: None,
+            continuation: None,
+            scheduled: None,
+            goal_round: None,
+        },
+        |_| {},
+    )
+    .await
+    .expect("run turn");
+
+    assert_eq!(outcome.text, "done");
+
+    let events = store.load(&session).unwrap();
+    let compactions: Vec<_> = events
+        .iter()
+        .filter_map(|event| match &event.kind {
+            EventKind::Compaction(compaction) => Some(compaction),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        compactions.len(),
+        1,
+        "一轮里只该压一次：再压就是拿同一区间的摘要换旧摘要"
+    );
+    let compaction = compactions[0];
+    // 第三轮从 seq 7 开始、有 200 条消息。留两轮切在 seq 4（replaced_to = 3），
+    // 只留最后一步才切到第三轮末尾 —— 断言必须能区分这两者。
+    assert!(
+        compaction.replaced_to > 100,
+        "边界必须真的降到「只留最后一步」（replaced_to = {}）",
+        compaction.replaced_to
+    );
+    // 降档成功找到了装得下的档位，就不该有「压完还超」那条事件。
+    assert!(
+        !events.iter().any(|event| matches!(
+            &event.kind,
+            EventKind::Error(error) if error.kind == "compaction_insufficient"
+        )),
+        "降档能找到装得下的边界，不该报 compaction_insufficient：{:?}",
+        events
+            .iter()
+            .filter_map(|event| match &event.kind {
+                EventKind::Error(error) => Some(error.message.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    );
+
+    // 回放只看到一份摘要 —— 现场那种「64 份摘要叠在一起」不能再出现。
+    let rebuilt = history::messages_from_events(&events);
+    let summaries = rebuilt
+        .iter()
+        .filter(|message| {
+            message.blocks.iter().any(|block| {
+                matches!(
+                    block,
+                    ContentBlock::Text { text }
+                        if text.starts_with("Conversation summary (compacted):")
+                )
+            })
+        })
+        .count();
+    assert_eq!(summaries, 1, "上下文里只该有一份摘要");
+}
