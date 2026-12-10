@@ -30,8 +30,22 @@ pub const ELIDED_SUMMARY: &str = "Earlier turns were dropped without a summary: 
 pub const THRESHOLD_PERCENT: u64 = 78;
 /// Recent turns kept verbatim (the spec asks for two).
 pub const KEEP_TURNS: usize = 2;
+/// 保留轮数的降档顺序：两轮放不下就留一轮，一轮还放不下就只剩摘要。
+///
+/// 「最近两轮」是经验值，不是预算保证。一轮可以跑上百次工具调用（2026-12-10
+/// 的 quickjs-rs 现场：turn 176 / 177 各 130 次），两轮的体量能超过整个窗口。
+/// 那时仍按两轮切，压缩就是拿「区间 5..64779 的摘要」换掉「同一区间的旧摘要」：
+/// 上下文既不缩也不减，只是每轮再加一份摘要，一路涨到 24 万 token，最后
+/// provider 拒收、整轮连同用户的下一条消息一起失败。
+pub const KEEP_LADDER: &[usize] = &[KEEP_TURNS, 1, 0];
 /// Cap on the transcript handed to the summarizer.
 const SUMMARY_INPUT_CHARS: usize = 60_000;
+/// 给「摘要本身」预留的输入预算。
+///
+/// 摘要不是免费的：压缩完它作为一条 user 消息留在上下文最前面，之后每次请求都要
+/// 再付一次。挑保留轮数时把它算进去，否则会出现「压完刚好还压在阈值线上」——
+/// 下一轮再压一次，场景原样复现。
+pub const SUMMARY_RESERVE_TOKENS: u64 = 4_096;
 /// Tool results larger than this are elided before summarization (SPEC §4.6).
 const EVICT_TOOL_OUTPUT_CHARS: usize = 4_000;
 
@@ -117,14 +131,37 @@ fn message_tokens(message: &Message) -> u64 {
         .sum()
 }
 
-/// Seq of the first event that must stay verbatim: the start of the last
-/// `keep` turns. `None` when there is nothing older to replace.
+/// Seq of the first event that must stay verbatim for the given rung of
+/// [`KEEP_LADDER`]. `None` when there is nothing older to replace.
+///
+/// `keep == 0` is the last rung: nothing but the newest step stays. It is not
+/// "summarise the whole log" — the step is the round the model is answering
+/// right now, and dropping its results would make it re-run the call it just
+/// made. Logs written before schema v14 have `step == 0` everywhere, so the rung
+/// degrades to "the last turn" there.
 pub fn keep_from(events: &[Event], keep: usize) -> Option<u64> {
     let turn_starts: Vec<u64> = events
         .iter()
         .filter(|event| matches!(event.kind, EventKind::TurnStarted(_)))
         .map(|event| event.seq)
         .collect();
+    if keep == 0 {
+        let last_turn = events.iter().map(|event| event.turn).max()?;
+        let last_step = events
+            .iter()
+            .filter(|event| event.turn == last_turn)
+            .map(|event| event.step)
+            .max()?;
+        let boundary = events
+            .iter()
+            .filter(|event| event.turn == last_turn && event.step == last_step)
+            .map(|event| event.seq)
+            .min()?;
+        let has_old_messages = events
+            .iter()
+            .any(|event| event.seq < boundary && is_message_event(&event.kind));
+        return has_old_messages.then_some(boundary);
+    }
     if turn_starts.len() <= keep {
         return None;
     }
@@ -133,6 +170,54 @@ pub fn keep_from(events: &[Event], keep: usize) -> Option<u64> {
         .iter()
         .any(|event| event.seq < boundary && is_message_event(&event.kind));
     has_old_messages.then_some(boundary)
+}
+
+/// Where to cut, and whether the cut is enough.
+///
+/// `over_budget` means even the smallest rung does not fit: compaction cannot
+/// bring this conversation under the threshold, so the caller must stop trying
+/// rather than summarize the same range again next round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Plan {
+    pub boundary: u64,
+    /// Turns kept verbatim; `KEEP_LADDER` rung that won.
+    pub keep: usize,
+    pub over_budget: bool,
+}
+
+/// Pick the most generous rung of [`KEEP_LADDER`] that fits `budget` tokens.
+///
+/// The ladder is walked from "two turns verbatim" down to "summary only", so a
+/// single huge turn (a hundred tool calls is normal for a long turn) no longer
+/// pins the boundary in place: the estimate is what decides, and the result is
+/// the *smallest* rung still not fitting when nothing fits.
+pub fn plan(events: &[Event], budget: u64) -> Option<Plan> {
+    // 摘要的预留也要跟着预算缩：测试里那点小窗口（几百 token）如果硬扣 4096，
+    // 任何档位都算「超预算」，选档就退化成永远走最小档。
+    let reserve = SUMMARY_RESERVE_TOKENS.min(budget / 4);
+    let mut smallest: Option<Plan> = None;
+    for &keep in KEEP_LADDER {
+        let Some(boundary) = keep_from(events, keep) else {
+            continue;
+        };
+        let kept: Vec<Event> = events
+            .iter()
+            .filter(|event| event.seq >= boundary)
+            .cloned()
+            .collect();
+        let tokens =
+            estimate_tokens(&crate::history::messages_from_events(&kept)).saturating_add(reserve);
+        let candidate = Plan {
+            boundary,
+            keep,
+            over_budget: tokens > budget,
+        };
+        if !candidate.over_budget {
+            return Some(candidate);
+        }
+        smallest = Some(candidate);
+    }
+    smallest
 }
 
 /// First seq before `boundary` that actually contributes a message.
@@ -351,6 +436,137 @@ mod tests {
             user(4, "two"),
         ];
         assert_eq!(keep_from(&events, 2), None);
+    }
+
+    /// 一个长回合（上百次工具调用）钉住「最近两轮」的边界，压缩变成原地换摘要。
+    ///
+    /// 2026-12-10 现场：turn 176/177 各 130 次工具调用，两轮就是 20 万 token，
+    /// 而窗口只有 128k。此时 `keep_from(events, 2)` 的边界一直停在同一个 seq，
+    /// 压缩拿同一区间的摘要换旧摘要，上下文每轮再涨一份摘要。
+    #[test]
+    fn plan_gives_up_kept_turns_until_the_estimate_fits() {
+        let mut events = Vec::new();
+        let mut seq = 1u64;
+        for turn in 1..=3u32 {
+            let mut started = event(
+                seq,
+                EventKind::TurnStarted(TurnStarted {
+                    input: format!("turn {turn}"),
+                }),
+            );
+            started.turn = turn;
+            events.push(started);
+            seq += 1;
+
+            let mut message = user(seq, &format!("turn {turn}"));
+            message.turn = turn;
+            events.push(message);
+            seq += 1;
+
+            // 每一轮都很长：一轮 100 个 400 汉字的消息 ≈ 4 万 token。
+            for step in 1..=100u32 {
+                let mut assistant = event(
+                    seq,
+                    EventKind::AssistantMessage(AssistantMessage {
+                        blocks: vec![ContentBlock::Text {
+                            text: "汉".repeat(400),
+                        }],
+                        provider_raw: json!({}),
+                        usage: Default::default(),
+                    }),
+                );
+                assistant.turn = turn;
+                assistant.step = step;
+                events.push(assistant);
+                seq += 1;
+            }
+        }
+
+        // 预算宽裕：留两轮（最后两轮约 8 万 token）。
+        // 每轮 102 个事件，所以第三轮的 turn_started 在 seq 205，第二轮在 103。
+        let chosen = plan(&events, 1_000_000).expect("还有可压的区间");
+        assert_eq!(chosen.keep, 2);
+        assert_eq!(chosen.boundary, 103, "第二轮 turn_started 的 seq");
+        assert!(!chosen.over_budget);
+
+        // 两轮放不下、一轮放不下、最后一步也放不下：降到底，并标记 over_budget。
+        let chosen = plan(&events, 500).expect("还有可压的区间");
+        assert_eq!(chosen.keep, 0);
+        assert!(chosen.over_budget, "最小档位也超预算时必须说出来");
+        assert!(chosen.boundary > 205, "边界必须往后走，不能原地换摘要");
+    }
+
+    /// 最小档位从「最后一个 turn」改成「最后一步」：一步之内有一百多次调用时，
+    /// 整轮不动等于没压。
+    #[test]
+    fn the_smallest_rung_keeps_only_the_newest_step() {
+        let mut events = vec![
+            event(
+                1,
+                EventKind::TurnStarted(TurnStarted {
+                    input: "one".into(),
+                }),
+            ),
+            user(2, "one"),
+        ];
+        for step in 1..=3u32 {
+            let mut message = event(
+                2 + step as u64,
+                EventKind::AssistantMessage(AssistantMessage {
+                    blocks: vec![ContentBlock::Text {
+                        text: format!("step {step}"),
+                    }],
+                    provider_raw: json!({}),
+                    usage: Default::default(),
+                }),
+            );
+            message.step = step;
+            events.push(message);
+        }
+
+        let boundary = keep_from(&events, 0).expect("有可压的消息");
+        let kept: Vec<&Event> = events
+            .iter()
+            .filter(|event| event.seq >= boundary)
+            .collect();
+        assert_eq!(kept.len(), 1, "只留最后一步的事件");
+        assert_eq!(kept[0].step, 3);
+    }
+
+    /// 老日志（schema v14 之前）没有 step，最小档位退化成「最后一个 turn」。
+    #[test]
+    fn the_smallest_rung_falls_back_to_the_last_turn_without_steps() {
+        let mut events = vec![
+            event(
+                1,
+                EventKind::TurnStarted(TurnStarted {
+                    input: "one".into(),
+                }),
+            ),
+            user(2, "one"),
+            event(
+                3,
+                EventKind::AssistantMessage(AssistantMessage {
+                    blocks: vec![ContentBlock::Text {
+                        text: "汉".repeat(400),
+                    }],
+                    provider_raw: json!({}),
+                    usage: Default::default(),
+                }),
+            ),
+            event(
+                4,
+                EventKind::TurnStarted(TurnStarted {
+                    input: "two".into(),
+                }),
+            ),
+            user(5, "two"),
+        ];
+        for event in events.iter_mut().skip(3) {
+            event.turn = 2;
+        }
+        let boundary = keep_from(&events, 0).expect("有可压的消息");
+        assert_eq!(boundary, 4, "第二个 turn_started（step 全是 0）");
     }
 
     #[test]

@@ -67,17 +67,35 @@ where
     // A compaction event replaces the seq range it names. Older compactions
     // nested inside a newer range are dropped with the rest of that range, so
     // only the newest summary survives.
-    let replaced: Vec<(u64, u64)> = events
+    //
+    // "Newest" has to be judged by range too, not only by seq: compaction
+    // *events* sit at a seq past the range they replace, so the plain
+    // `is_replaced(seq)` test never sees them. Compacting the same range twice —
+    // which the engine did on every round once a growing turn pinned the
+    // boundary in place (2026-12-10) — left every one of the 64 summaries in the
+    // rebuilt context, and each round added another. A compaction is thereby
+    // superseded when a later one replaces a range covering its own.
+    let compactions: Vec<(u64, u64, u64)> = events
         .iter()
         .filter_map(|event| match &event.kind {
             EventKind::Compaction(compaction) => Some((
+                event.seq,
                 compaction.replaced_from as u64,
                 compaction.replaced_to as u64,
             )),
             _ => None,
         })
         .collect();
-    let is_replaced = |seq: u64| replaced.iter().any(|(from, to)| seq >= *from && seq <= *to);
+    let is_replaced = |seq: u64| {
+        compactions
+            .iter()
+            .any(|(_, from, to)| seq >= *from && seq <= *to)
+    };
+    let is_superseded = |seq: u64, from: u64, to: u64| {
+        compactions.iter().any(|(other_seq, other_from, other_to)| {
+            *other_seq > seq && *other_from <= from && *other_to >= to
+        })
+    };
 
     let mut messages = Vec::new();
     // Pictures a tool read (ADR-0081) cannot ride on the tool message — every
@@ -97,6 +115,13 @@ where
         match &event.kind {
             EventKind::Compaction(compaction) => {
                 flush_tool_images(&mut messages, &mut tool_images);
+                if is_superseded(
+                    event.seq,
+                    compaction.replaced_from as u64,
+                    compaction.replaced_to as u64,
+                ) {
+                    continue;
+                }
                 messages.push(Message {
                     role: Role::User,
                     blocks: vec![ContentBlock::Text {
@@ -287,6 +312,22 @@ mod tests {
         Event::new(seq, "s", 1, kind)
     }
 
+    fn user(seq: u64, text: &str) -> Event {
+        event(
+            seq,
+            EventKind::UserMessage(UserMessage {
+                starts_segment: false,
+                queued_id: None,
+                text: text.into(),
+                attachments: vec![],
+                continuation: None,
+                question_reply: None,
+                scheduled: None,
+                goal_round: None,
+            }),
+        )
+    }
+
     /// A PNG header is enough for the store: it never decodes pixels.
     fn png_bytes() -> Vec<u8> {
         let mut bytes = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
@@ -440,6 +481,84 @@ mod tests {
         assert!(!glued.contains("old question"));
         let glued = serde_json::to_string(&messages[1].blocks).unwrap();
         assert!(glued.contains("new question"));
+    }
+
+    #[test]
+    fn a_later_compaction_of_the_same_range_supersedes_the_earlier_summary() {
+        use crate::event::Compaction;
+
+        // 2026-12-10 现场的形状：一轮里对同一区间反复压缩，每次的 replaced_from /
+        // replaced_to 一模一样，只有事件自己的 seq 在长。回放时 64 份摘要全进了
+        // 上下文（每份都是「上次摘要 + 本轮进展」），于是越压越大。
+        let summary = |seq: u64, text: &str, from: u32, to: u32| {
+            event(
+                seq,
+                EventKind::Compaction(Compaction {
+                    trigger: "context_78_percent".into(),
+                    summary: text.into(),
+                    replaced_from: from,
+                    replaced_to: to,
+                    tokens_before: 100,
+                    tokens_after: 10,
+                }),
+            )
+        };
+        let events = vec![
+            user(1, "old question"),
+            summary(2, "first pass", 1, 1),
+            user(3, "new question"),
+            summary(4, "second pass", 1, 1),
+            summary(5, "third pass", 1, 3),
+        ];
+
+        let messages = messages_from_events(&events);
+        let summaries: Vec<String> = messages
+            .iter()
+            .filter_map(|message| match message.blocks.first() {
+                Some(ContentBlock::Text { text }) if text.starts_with("Conversation summary") => {
+                    Some(text.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(summaries.len(), 1, "只有一个摘要能进上下文：{summaries:?}");
+        assert!(summaries[0].contains("third pass"));
+    }
+
+    /// 区间更窄的摘要不被更宽的旧摘要吃掉：判断的是「后来者是否覆盖」，不是
+    /// 「区间是否相交」。
+    #[test]
+    fn a_narrower_later_compaction_does_not_supersede_a_wider_earlier_one() {
+        use crate::event::Compaction;
+
+        let events = vec![
+            event(
+                200,
+                EventKind::Compaction(Compaction {
+                    trigger: "context_78_percent".into(),
+                    summary: "wide".into(),
+                    replaced_from: 1,
+                    replaced_to: 150,
+                    tokens_before: 100,
+                    tokens_after: 10,
+                }),
+            ),
+            event(
+                300,
+                EventKind::Compaction(Compaction {
+                    trigger: "context_78_percent".into(),
+                    summary: "narrow".into(),
+                    replaced_from: 50,
+                    replaced_to: 60,
+                    tokens_before: 100,
+                    tokens_after: 10,
+                }),
+            ),
+        ];
+
+        // 两者都进上下文：narrow 覆盖不到 wide 的区间，不能把它整段吞掉。
+        let messages = messages_from_events(&events);
+        assert_eq!(messages.len(), 2);
     }
 
     #[test]
