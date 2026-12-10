@@ -682,7 +682,7 @@ fn assistant_text_and_usage_reach_the_transcript() {
     assert_eq!(app.blocks[1], Block::Assistant("done".to_string()));
     assert_eq!(app.turns.len(), 1);
     assert_eq!(app.turns[0].process, vec![0]);
-    assert_eq!(app.turns[0].answer_block, Some(1));
+    assert_eq!(app.turns[0].answer_blocks, vec![1]);
 }
 
 #[test]
@@ -763,7 +763,7 @@ fn turns_track_input_process_answer_and_usage() {
     assert_eq!(turn.number, 1);
     assert_eq!(turn.status, Some(TurnStatus::Completed));
     assert!(turn.input_block.is_some());
-    assert!(turn.answer_block.is_some());
+    assert!(!turn.answer_blocks.is_empty());
     assert_eq!(turn.process.len(), 2);
     assert_eq!(turn.usage.output_tokens, Some(3));
     assert_eq!(turn.cost_usd, 0.01);
@@ -1058,8 +1058,8 @@ fn turns_are_closed_and_indexed_independently() {
     assert!(app.turns[1].duration().is_some());
     assert_eq!(app.turns[0].input_block, Some(0));
     assert_eq!(app.turns[1].input_block, Some(2));
-    assert_eq!(app.turns[0].answer_block, Some(1));
-    assert_eq!(app.turns[1].answer_block, Some(3));
+    assert_eq!(app.turns[0].answer_blocks, vec![1]);
+    assert_eq!(app.turns[1].answer_blocks, vec![3]);
 }
 
 #[test]

@@ -61,11 +61,8 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
             if turn_started || ui.app.turns.len() > turns_before {
                 let index = ui.app.turns.len().checked_sub(1);
                 ui.selected_turn = index;
-                // 新 turn 的执行过程默认展开（一键可收起）；清掉上一个 turn
-                // 残留的展开状态。
-                if let Some(index) = index {
-                    ui.process_open_turns.insert(index);
-                }
+                // 执行过程默认折叠（dsh 式：运行中也只显示一行摘要），用户
+                // 点标题行才展开细节；清掉上一个 turn 残留的展开状态。
                 if matches!(ui.expanded_process, Some(ProcessKey::Reasoning(_))) {
                     ui.expanded_process = None;
                 }

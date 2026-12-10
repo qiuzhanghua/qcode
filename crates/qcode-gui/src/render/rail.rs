@@ -150,7 +150,9 @@ impl Shell {
         };
         let (answer_title, answer_body) = match self.ui.app.turns.get(turn_index) {
             Some(turn) => turn
-                .answer_block
+                .answer_blocks
+                .last()
+                .copied()
                 .and_then(|idx| self.ui.app.blocks.get(idx))
                 .and_then(|block| match block {
                     Block::Assistant(text) => Some(head_and_body(text)),

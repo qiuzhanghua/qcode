@@ -112,8 +112,10 @@ pub struct Turn {
     /// Process blocks grouped by `Event::step`; a supplemental view for
     /// step-wise folding. Empty for logs written before schema v14.
     pub steps: Vec<Step>,
-    /// Block index of the final assistant answer.
-    pub answer_block: Option<usize>,
+    /// Final assistant answer blocks, in order. A running turn can settle
+    /// several assistant messages (text between tool batches), so there may
+    /// be more than one; the transcript renders every one linearly.
+    pub answer_blocks: Vec<usize>,
     pub usage: Usage,
     pub cost_usd: f64,
     /// Set when this turn stopped on a budget: what ran out and the hand-off.

@@ -23,7 +23,7 @@ pub(crate) fn display_units(app: &App) -> Vec<DisplayUnit> {
         let start = turn
             .input_block
             .or_else(|| turn.process.first().copied())
-            .or(turn.answer_block)
+            .or(turn.answer_blocks.first().copied())
             .unwrap_or(usize::MAX);
         units.push((start, DisplayUnit::Turn(turn_index)));
     }
@@ -294,7 +294,7 @@ pub(crate) fn reasoning_preview(text: &str) -> String {
         .find(|line| !line.trim().is_empty())
         .unwrap_or("")
         .trim();
-    short_preview(line, 60)
+    short_preview(line, FOLD_SUMMARY_CHARS)
 }
 /// 流式思考的滚动摘要：流式时取「最新已完成段落的第一行」——段落以空行为界，
 /// 段落的第一行之后出现换行（即已有第二行）才算写完；结束后回落显示全文第一
@@ -515,6 +515,9 @@ pub(crate) fn tool_icon_name(name: &str) -> IconName {
         _ => IconName::Wrench,
     }
 }
+/// 折叠行摘要的字符阈值：thinking 与 tool 统一（tool 原 150 缩短 20% 为
+/// 120，thinking 提到同一阈值），避免两种摘要行长短不一。
+const FOLD_SUMMARY_CHARS: usize = 120;
 pub(crate) fn short_preview(text: &str, limit: usize) -> String {
     let mut value: String = text
         .split_whitespace()
@@ -603,23 +606,16 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         // with the existing 200ms waiting_ticker (which already calls
         // cx.notify() while a turn is live). Once the turn ends the duration
         // is sealed from Turn::ended_at and stays fixed.
-        let status_label = match turn.status {
-            Some(qcode_core::event::TurnStatus::Completed) => "done",
-            Some(qcode_core::event::TurnStatus::Failed) => "failed",
-            Some(qcode_core::event::TurnStatus::Cancelled) => "cancelled",
-            // Amber, not "failed": a budget pause is a hand-off (ADR-0060).
-            Some(qcode_core::event::TurnStatus::Paused) => "paused",
-            None if turn.running() => "running",
-            None => "done",
-        };
-        let elapsed_label = if turn.running() {
+        // 整段执行过程（含所有 step）的总用时，显示在过程区顶部：运行中实时
+        // 累计，结束后固定。步骤自身的耗时不再逐行展示（ADR：分步展示）。
+        let total_label = if turn.running() {
             let now = time::OffsetDateTime::now_utc();
             let live = (now - turn.started_at).max(time::Duration::ZERO);
-            qcode_i18n::trp("app.elapsed.took", &[format_elapsed(live)])
+            qcode_i18n::trp("app.elapsed.task_running", &[format_elapsed(live)])
         } else {
             turn.duration()
-                .map(|d| qcode_i18n::trp("app.elapsed.took", &[format_elapsed(d)]))
-                .unwrap_or_default()
+                .map(|d| qcode_i18n::trp("app.elapsed.task_done", &[format_elapsed(d)]))
+                .unwrap_or_else(|| qcode_i18n::tr("app.elapsed.task_done_plain").into_owned())
         };
 
         // 分步渲染：新日志（schema v14+）带 `step` 坐标，把执行过程拆成
@@ -631,7 +627,48 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 0
             };
             let mut units = div().flex().flex_col().gap_0().w_full().items_start();
-            for step in &turn.steps {
+            // 总用时行固定在过程区顶部，位于所有 step 折叠条之上。
+            units = units.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .justify_start()
+                    .gap_1()
+                    .px_6()
+                    .py_1()
+                    .text_size(sp(SECONDARY_SIZE))
+                    .text_color(rgb(0x888888))
+                    .child(total_label),
+            );
+            // 执行过程与结果按真实事件顺序线性穿插：thinking/tool 折叠组 →
+            // 它产生的 content 结果 → 下一个折叠组 → 下一个结果…… 而不是把
+            // 所有结果堆到最后（那样后一段正文会盖住前一段）。序列按块索引
+            // 排序：step 组取它的最小块索引，答案块取自身索引。
+            let mut sequence: Vec<(usize, bool, usize)> = Vec::new();
+            for (step_idx, step) in turn.steps.iter().enumerate() {
+                let min = step
+                    .blocks
+                    .iter()
+                    .copied()
+                    .filter(|block| {
+                        !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_)))
+                    })
+                    .min();
+                if let Some(min) = min {
+                    sequence.push((min, true, step_idx));
+                }
+            }
+            for block in &turn.answer_blocks {
+                sequence.push((*block, false, *block));
+            }
+            sequence.sort_by_key(|(key, _, _)| *key);
+            for (_, is_step, key) in sequence {
+                if !is_step {
+                    units = units.child(block_row(key, shell, entity));
+                    continue;
+                }
+                let step = &turn.steps[key];
                 let step_blocks: Vec<usize> = step
                     .blocks
                     .iter()
@@ -640,23 +677,31 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                         !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_)))
                     })
                     .collect();
-                if step_blocks.is_empty() {
-                    continue;
-                }
                 let is_live = turn.running() && step.step == live_step;
                 let open = shell.step_expanded(index, step.step, is_live);
                 let step_no = step.step;
-                let step_title = process_label(shell, &step_blocks)
-                    .unwrap_or_else(|| qcode_i18n::trp("app.elapsed.step", &[step_no.to_string()]));
-                // 每步显示自己的耗时（该 step 首末 process 事件之差），而不是整个
-                // turn 的时长；起止未知（老日志无 step 坐标 / 子代理块）时留空。
-                let step_elapsed = step_elapsed_label(step, turn.running());
+                // 折叠条摘要：还有工具在跑 → 进行态（「正在运行命令」）；
+                // 工具全部执行完（即使 turn 还在写正文）→ 宏观摘要（「修改了
+                // 文件，执行了命令」）；只有思考块的 step 落回「思考」。
+                let has_running_tool = step_blocks.iter().any(|block| {
+                    matches!(shell.ui.app.blocks.get(*block), Some(Block::Tool(tool)) if tool.status.is_none())
+                });
+                let step_title = if has_running_tool {
+                    running_title(shell, &step_blocks)
+                } else if is_live && !shell.ui.app.reasoning_streaming.is_empty() {
+                    // 这一轮正在思考：标题后面跟上最新的滚动摘要，否则折叠条
+                    // 只剩一个光秃秃的「思考」标识，看不出模型在读什么、想什么。
+                    thinking_live_title(shell)
+                } else {
+                    process_label(shell, &step_blocks)
+                        .unwrap_or_else(|| qcode_i18n::tr("gui.transcript.thinking").into_owned())
+                };
                 let step_header = div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .justify_start()
-                    .gap_2()
+                    .gap_1()
                     .px_6()
                     .py_1()
                     .id(format!("step-toggle-{index}-{step_no}"))
@@ -671,18 +716,14 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                             });
                         }
                     })
-                    .child(qcode_i18n::trp("app.elapsed.step", &[step_no.to_string()]))
-                    .child(step_title)
-                    .children(
-                        (turn.status != Some(qcode_core::event::TurnStatus::Cancelled))
-                            .then_some(status_label),
-                    )
-                    .children(step_elapsed)
                     .child(conversation_icon(if open {
                         IconName::ChevronDown
                     } else {
                         IconName::ChevronRight
-                    }));
+                    }))
+                    // 折叠行标题占满剩余宽度，超长以省略号截断——显示多少由
+                    // 容器容量决定，而不是固定字符数或固定像素。
+                    .child(div().flex_1().min_w_0().truncate().child(step_title));
                 let mut step_body = div().flex().flex_col().gap_0().w_full().items_start();
                 for block in &step_blocks {
                     if let Block::Reasoning(entry) = &shell.ui.app.blocks[*block] {
@@ -704,18 +745,26 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 }
                 units = units.child(step_header).children(open.then_some(step_body));
             }
+            // 流式中的新内容预览显示在序列末尾（紧跟最后一段过程/结果）。
+            if turn.running() && !shell.ui.app.streaming.is_empty() {
+                units = units.child(
+                    div()
+                        .px_6()
+                        .py_2()
+                        .text_size(sp(ANSWER_SIZE))
+                        .line_height(sp(ANSWER_LINE))
+                        .child(
+                            TextView::markdown(
+                                format!("streaming-turn-{index}"),
+                                shell.ui.app.streaming.clone(),
+                            )
+                            .code_block_actions(|_, _, _| div().into_any_element())
+                            .text_size(sp(ANSWER_SIZE))
+                            .line_height(sp(ANSWER_LINE)),
+                        ),
+                );
+            }
             card = card.child(units);
-            // The divider only shows once the turn has finished and its final
-            // answer block renders.
-            let has_answer = !turn.running() && turn.answer_block.is_some();
-            card = card.children(has_answer.then(|| {
-                div()
-                    .mx_6()
-                    .my_1()
-                    .h(px(1.0))
-                    .bg(rgba(0x7f7f7f20))
-                    .into_any_element()
-            }));
         } else {
             // One container for the whole execution process (thinking + tools).
             // It opens with the turn and the header toggles it; once the turn
@@ -737,12 +786,21 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     process = process.child(block_row(*block, shell, entity));
                 }
             }
-            let process_title = process_label(shell, &process_blocks).unwrap_or_else(|| {
-                qcode_i18n::trp(
-                    "app.elapsed.process_steps",
-                    &[process_blocks.len().to_string()],
-                )
+            let has_running_tool = process_blocks.iter().any(|block| {
+                matches!(shell.ui.app.blocks.get(*block), Some(Block::Tool(tool)) if tool.status.is_none())
             });
+            let process_title = if has_running_tool {
+                running_title(shell, &process_blocks)
+            } else if turn.running() && !shell.ui.app.reasoning_streaming.is_empty() {
+                thinking_live_title(shell)
+            } else {
+                process_label(shell, &process_blocks).unwrap_or_else(|| {
+                    qcode_i18n::trp(
+                        "app.elapsed.process_steps",
+                        &[process_blocks.len().to_string()],
+                    )
+                })
+            };
             let header = div()
                 .flex()
                 .flex_row()
@@ -762,13 +820,9 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     }
                 })
                 .child(process_title)
-                // 手动中断/取消不在过程头部挂 "cancelled" 标签（改由执行结果的
-                // 输出块里一行灰字标识）；done/failed/running 等状态照旧显示。
-                .children(
-                    (turn.status != Some(qcode_core::event::TurnStatus::Cancelled))
-                        .then_some(status_label),
-                )
-                .child(elapsed_label)
+                // 顶部总用时行：运行中显示「运行中，用时 X」，结束后固定为
+                // 「运行完成，用时 X」（ADR：分步展示）。
+                .child(total_label)
                 .child(conversation_icon(if process_open {
                     IconName::ChevronDown
                 } else {
@@ -777,9 +831,9 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             // The divider only shows once the turn has finished and its final
             // answer block renders. A streaming preview must not split the
             // process from its result early: the turn may still be executing
-            // tools while the first words arrive, and `answer_block` is set as
+            // tools while the first words arrive, and `answer_blocks` is set as
             // soon as text starts streaming.
-            let has_answer = !turn.running() && turn.answer_block.is_some();
+            let has_answer = !turn.running() && !turn.answer_blocks.is_empty();
             card = card
                 .child(header)
                 .children(process_open.then_some(process))
@@ -800,25 +854,32 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         card = card.child(pause);
     }
 
-    if let Some(block) = turn.answer_block {
-        card = card.child(block_row(block, shell, entity));
-    } else if turn.running() && !shell.ui.app.streaming.is_empty() {
-        card = card.child(
-            div()
-                .px_6()
-                .py_2()
-                .text_size(sp(ANSWER_SIZE))
-                .line_height(sp(ANSWER_LINE))
-                .child(
-                    TextView::markdown(
-                        format!("streaming-turn-{index}"),
-                        shell.ui.app.streaming.clone(),
-                    )
-                    .code_block_actions(|_, _, _| div().into_any_element())
+    // 分步模式的过程区（has_process && show_process）已把答案块编进线性序列
+    // （过程与结果穿插）；其它情况——老日志（steps 空）、没有过程可展示、
+    // 或 Collapse all——答案块按顺序单独渲染。
+    let answers_inline = !turn.steps.is_empty() && has_process && show_process;
+    if !answers_inline {
+        for block in &turn.answer_blocks {
+            card = card.child(block_row(*block, shell, entity));
+        }
+        if turn.running() && !shell.ui.app.streaming.is_empty() {
+            card = card.child(
+                div()
+                    .px_6()
+                    .py_2()
                     .text_size(sp(ANSWER_SIZE))
-                    .line_height(sp(ANSWER_LINE)),
-                ),
-        );
+                    .line_height(sp(ANSWER_LINE))
+                    .child(
+                        TextView::markdown(
+                            format!("streaming-turn-{index}"),
+                            shell.ui.app.streaming.clone(),
+                        )
+                        .code_block_actions(|_, _, _| div().into_any_element())
+                        .text_size(sp(ANSWER_SIZE))
+                        .line_height(sp(ANSWER_LINE)),
+                    ),
+            );
+        }
     }
     // 回合被用户手动中断/取消：在结果位置（答案区下方/空白处）用一行灰字
     // 标识，而不是在过程头部挂 "cancelled" 标签。中途中断（有部分答案或
@@ -1241,7 +1302,7 @@ fn turn_copy_text_for(shell: &Shell, answer_block: usize) -> Option<(usize, Stri
         .app
         .turns
         .iter()
-        .position(|turn| turn.answer_block == Some(answer_block))?;
+        .position(|turn| turn.answer_blocks.contains(&answer_block))?;
     let turn = &shell.ui.app.turns[turn_index];
     let question = turn
         .input_block
@@ -1250,16 +1311,18 @@ fn turn_copy_text_for(shell: &Shell, answer_block: usize) -> Option<(usize, Stri
             Block::User { text, .. } => Some(text.as_str()),
             _ => None,
         });
-    let answer = shell
-        .ui
-        .app
-        .blocks
-        .get(answer_block)
-        .and_then(|block| match block {
-            Block::Assistant(text) => Some(text.as_str()),
+    // 一个 turn 可能定稿了多段答案（文本穿插在工具批次之间），复制整个
+    // turn 时按顺序合并，而不是只带当前这一块。
+    let answer = turn
+        .answer_blocks
+        .iter()
+        .filter_map(|block| match shell.ui.app.blocks.get(*block) {
+            Some(Block::Assistant(text)) => Some(text.as_str()),
             _ => None,
-        });
-    let whole = crate::copy_text::turn_copy_text(question, answer);
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let whole = crate::copy_text::turn_copy_text(question, Some(&answer));
     (!whole.is_empty()).then_some((turn_index, whole))
 }
 
@@ -1430,7 +1493,7 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
         Block::Assistant(text) => markdown_with_folds(index, text, shell, entity),
         Block::Tool(tool) => {
             let label = tool_label(&tool.name);
-            let summary = short_preview(&tool.summary, 150);
+            let summary = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
             let expanded = shell.tool_expanded(&tool.call_id);
             // 手动中断/取消不再在头部挂 "cancelled" 标签：那会混进「执行了命令…」
             // 的摘要行里，改成在执行结果（输出块）里用一行灰字标识（见下）。
@@ -1462,12 +1525,12 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                 })
                 .child(header_lead(expanded, tool_icon_name(&tool.name), label))
                 .children((!summary.is_empty()).then(|| {
-                    // Truncate the detail, never the counts: a long command or
-                    // path must not push the +N −D off the row.
+                    // 折叠摘要占满剩余宽度，超长以省略号截断——显示多少由容器
+                    // 容量决定，而不是固定 420px；+N −D 计数永远留在行尾。
                     div()
-                        .max_w(px(420.0))
-                        .overflow_hidden()
-                        .text_ellipsis()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
                         .text_color(rgb(0x777777))
                         .child(format!("· {summary}"))
                 }))
@@ -1684,22 +1747,39 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
     }
 }
 
-/// A step's own duration label, `耗时 X` — computed from the first and last
-/// process event of that step, not from the whole turn. Returns `None` when the
-/// step has no recorded times (a log written before schema v14, or child-agent
-/// blocks grouped without times), so the header simply omits it.
-fn step_elapsed_label(step: &qcode_ui_state::Step, running: bool) -> Option<String> {
-    let started = step.started_at?;
-    let ended = match step.ended_at {
-        // A live step has no end yet: measure against now so the header ticks.
-        None if running => time::OffsetDateTime::now_utc(),
-        None => return None,
-        Some(ended) => ended,
-    };
-    Some(qcode_i18n::trp(
-        "app.elapsed.took",
-        &[format_elapsed((ended - started).max(time::Duration::ZERO))],
-    ))
+/// 执行过程的进行态摘要（dsh 式折叠条）：取第一个仍在执行（尚无结果）的
+/// 工具，拼成「正在运行命令 · <参数摘要>」；标题后的细节让用户在折叠状态
+/// 也能看到具体在跑什么命令、读哪个文件。分步模式的 step 与老日志的整体
+/// process 都用它。
+fn running_title(shell: &Shell, blocks: &[usize]) -> String {
+    for block in blocks {
+        let Some(Block::Tool(tool)) = shell.ui.app.blocks.get(*block) else {
+            continue;
+        };
+        if tool.status.is_none() {
+            let verb = tool_label(&tool.name);
+            let label = qcode_i18n::trp("gui.transcript.running_doing", &[verb]);
+            let detail = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
+            return if detail.is_empty() {
+                label
+            } else {
+                format!("{label} · {detail}")
+            };
+        }
+    }
+    thinking_live_title(shell)
+}
+
+/// 正在思考时的折叠条标题：「正在思考 · <最新一段已完成段落的第一行>」。
+/// 滚动摘要为空（刚开始、还没写完一段）时只留标识。
+fn thinking_live_title(shell: &Shell) -> String {
+    let label = qcode_i18n::tr("gui.transcript.thinking_live").into_owned();
+    let preview = live_reasoning_scroll(&shell.ui.app.reasoning_streaming, true);
+    if preview.is_empty() {
+        label
+    } else {
+        format!("{label} · {preview}")
+    }
 }
 
 /// What a turn did, the way the reference UI summarises it: "修改了文件，执行了
@@ -1709,6 +1789,8 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
     let mut writes = false;
     let mut shells = false;
     let mut reads = false;
+    let mut web = false;
+    let mut questions = false;
     for block in blocks {
         let Some(Block::Tool(tool)) = shell.ui.app.blocks.get(*block) else {
             continue;
@@ -1717,6 +1799,8 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
             "apply_patch" | "edit_file" | "write_file" => writes = true,
             "run_shell" => shells = true,
             "read_file" | "list_dir" | "grep" | "glob" => reads = true,
+            "web_fetch" | "web_search" => web = true,
+            "ask_user" => questions = true,
             _ => {}
         }
     }
@@ -1729,6 +1813,12 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
     }
     if reads {
         parts.push(qcode_i18n::tr("gui.transcript.did.reads"));
+    }
+    if web {
+        parts.push(qcode_i18n::tr("gui.transcript.did.web"));
+    }
+    if questions {
+        parts.push(qcode_i18n::tr("gui.transcript.did.questions"));
     }
     // 分隔符也是译文的一部分：中文用顿号、英文用逗号加空格。
     let separator = qcode_i18n::tr("gui.transcript.did.separator");

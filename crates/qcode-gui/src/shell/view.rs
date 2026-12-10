@@ -10,7 +10,7 @@ impl Shell {
             DisplayUnit::Turn(t) => {
                 let turn = &self.ui.app.turns[*t];
                 turn.input_block == Some(block)
-                    || turn.answer_block == Some(block)
+                    || turn.answer_blocks.contains(&block)
                     || turn.process.contains(&block)
             }
             DisplayUnit::Pending { .. } => false,
@@ -22,14 +22,15 @@ impl Shell {
     pub(crate) fn process_block(&self, key: &ProcessKey) -> Option<usize> {
         match key {
             ProcessKey::Reasoning(block) => Some(*block),
-            ProcessKey::Tool(call_id) => self.ui
-                .app
-                .blocks
-                .iter()
-                .position(|block| {
-                    matches!(block, Block::Tool(tool) if tool.call_id.as_str() == call_id.as_str())
-                }),
+            ProcessKey::Tool(call_id) => self.block_of_call(call_id),
         }
+    }
+
+    /// Resolve a tool call back to the block that carries it, if any.
+    pub(crate) fn block_of_call(&self, call_id: &str) -> Option<usize> {
+        self.ui.app.blocks.iter().position(
+            |block| matches!(block, Block::Tool(tool) if tool.call_id.as_str() == call_id),
+        )
     }
 
     /// Remeasure the row containing `block`, keeping the current scroll offset
@@ -118,9 +119,11 @@ impl Shell {
     }
 
     pub(crate) fn reasoning_expanded(&self, block: usize) -> bool {
-        !self.ui.collapse_all
-            && !self.ui.collapse_to_list
-            && self.ui.expanded_process == Some(ProcessKey::Reasoning(block))
+        if self.ui.collapse_all || self.ui.collapse_to_list {
+            return false;
+        }
+        // 思考行始终默认折叠：展开 step 只露出它的标题行，正文要单独点开。
+        self.ui.expanded_process == Some(ProcessKey::Reasoning(block))
     }
 
     pub(crate) fn toggle_reasoning(&mut self, block: usize, cx: &mut Context<Self>) {
@@ -143,15 +146,12 @@ impl Shell {
         cx.notify();
     }
 
-    /// Whether one step's process container is expanded. The live step of the
-    /// running turn is always expanded; every other step defaults to folded
-    /// unless the user opened it (or a global view mode forced it open).
-    pub(crate) fn step_expanded(&self, turn: usize, step: u32, live: bool) -> bool {
+    /// Whether one step's process container is expanded. Every step defaults
+    /// to folded — running ones show a one-line summary too, like dsh — unless
+    /// the user opened it (or a global view mode forced it open).
+    pub(crate) fn step_expanded(&self, turn: usize, step: u32, _live: bool) -> bool {
         if self.ui.collapse_all || self.ui.collapse_to_list {
             return false;
-        }
-        if live {
-            return true;
         }
         self.ui.step_open.contains(&(turn, step))
     }
@@ -225,9 +225,11 @@ impl Shell {
     }
 
     pub(crate) fn tool_expanded(&self, call_id: &str) -> bool {
-        !self.ui.collapse_all
-            && !self.ui.collapse_to_list
-            && self.ui.expanded_process == Some(ProcessKey::Tool(call_id.to_string()))
+        if self.ui.collapse_all || self.ui.collapse_to_list {
+            return false;
+        }
+        // 工具行始终默认折叠：展开 step 只露出摘要行，命令/输出要单独点开。
+        self.ui.expanded_process == Some(ProcessKey::Tool(call_id.to_string()))
     }
 
     /// The parsed diff for a call, if it changed any text we could show.

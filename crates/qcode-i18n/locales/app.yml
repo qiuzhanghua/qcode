@@ -56,6 +56,18 @@ app:
     took:
       en: "Took %{0}"
       zh-CN: 耗时 %{0}
+    # 一个问题（Turn）整段执行过程的顶部状态行：运行中实时累计，
+    # 结束后固定显示总用时（ADR：分步展示）。
+    task_running:
+      en: "Running · %{0}"
+      zh-CN: 运行中，用时 %{0}
+    task_done:
+      en: "Finished · %{0}"
+      zh-CN: 运行完成，用时 %{0}
+    # 兜底：拿不到精确时长（老日志无 ended_at）时仍显示完成态。
+    task_done_plain:
+      en: Finished
+      zh-CN: 运行完成
     process_steps:
       en: "Steps · %{0}"
       zh-CN: 执行过程 · %{0} 项
@@ -729,6 +741,14 @@ gui:
     thinking:
       en: Thinking
       zh-CN: 思考
+    # 运行中 step 折叠条摘要的进行态；step 完成后的折叠条回落 `did.*` 宏观
+    # 摘要（dsh 式：执行过程默认只显示摘要行）。
+    running_doing:
+      en: "Doing %{0}"
+      zh-CN: 正在%{0}
+    thinking_live:
+      en: Thinking…
+      zh-CN: 正在思考
     goal:
       en: "Goal · %{0} · rounds %{1}/%{2} · %{3}"
       zh-CN: "目标 · %{0} · 轮次 %{1}/%{2} · %{3}"
@@ -769,6 +789,12 @@ gui:
       reads:
         en: read files
         zh-CN: 已读取文件
+      web:
+        en: fetched the web
+        zh-CN: 联网搜索
+      questions:
+        en: asked you
+        zh-CN: 向你提问
       separator:
         en: ", "
         zh-CN: "，"

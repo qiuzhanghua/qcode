@@ -117,18 +117,23 @@ impl App {
                         ContentBlock::Reasoning { text, .. } => {
                             let elapsed =
                                 (event.ts - self.turns[turn].started_at).max(Duration::ZERO);
-                            let replaced = live_reasoning.take().and_then(|index| {
+                            let reused = live_reasoning.take().and_then(|index| {
                                 match self.blocks.get_mut(index) {
                                     Some(Block::Reasoning(entry)) => {
                                         entry.text = text.clone();
                                         entry.started_at = self.turns[turn].started_at;
                                         entry.elapsed = Some(elapsed);
-                                        Some(())
+                                        Some(index)
                                     }
                                     _ => None,
                                 }
                             });
-                            if replaced.is_none() {
+                            if let Some(index) = reused {
+                                // 流式思考块在 delta 阶段用「上一个事件的 step」仓促
+                                // 归组，此刻真相（`event.step`）才到：把它挪回所属
+                                // step，否则思考与它本轮的 tool 会被拆到两个折叠单元。
+                                self.move_process_to_current_step(turn, index);
+                            } else {
                                 self.push_process(Block::Reasoning(ReasoningEntry {
                                     text: text.clone(),
                                     started_at: self.turns[turn].started_at,
@@ -146,8 +151,11 @@ impl App {
                     }
                 }
                 if !answer.is_empty() {
+                    // 每个定稿的 assistant 消息都是独立答案块：持续运行时模型会
+                    // 多次输出文本（工具批次之间），全部按顺序线性展示，而不是
+                    // 只保留最后一条（否则后一个答案会盖掉前一个）。
                     let index = self.append_block(Block::Assistant(answer));
-                    self.turns[turn].answer_block = Some(index);
+                    self.turns[turn].answer_blocks.push(index);
                 }
             }
             EventKind::ToolCall(call) => {
@@ -478,7 +486,7 @@ impl App {
             input_block: None,
             process: Vec::new(),
             steps: Vec::new(),
-            answer_block: None,
+            answer_blocks: Vec::new(),
             usage: Usage::default(),
             cost_usd: 0.0,
             pause: None,
@@ -504,7 +512,7 @@ impl App {
             input_block: None,
             process: Vec::new(),
             steps: Vec::new(),
-            answer_block: None,
+            answer_blocks: Vec::new(),
             usage: Usage::default(),
             cost_usd: 0.0,
             pause: None,
@@ -552,6 +560,29 @@ impl App {
             None => self.loose_blocks.push(index),
         }
         index
+    }
+
+    /// 把一个已存在于 `process` 的块改挂到当前 step。流式思考块在 delta 阶段
+    /// 用「上一个事件的 step」归组，等它的 `assistant_message` 带着真 step 号
+    /// 到达时用这个办法纠正——否则思考会与它本轮的工具拆到两个折叠单元。
+    pub(crate) fn move_process_to_current_step(&mut self, turn: usize, index: usize) {
+        let step = self.current_step;
+        let steps = &mut self.turns[turn].steps;
+        for group in steps.iter_mut() {
+            group.blocks.retain(|block| *block != index);
+        }
+        // 移出后可能留下空 group（例如暂挂在 step 0 的），清掉避免渲染空折叠条。
+        steps.retain(|group| !group.blocks.is_empty());
+        if let Some(group) = steps.iter_mut().find(|group| group.step == step) {
+            group.blocks.push(index);
+        } else {
+            steps.push(Step {
+                step,
+                blocks: vec![index],
+                started_at: None,
+                ended_at: None,
+            });
+        }
     }
 
     pub(crate) fn push_input(&mut self, block: Block) -> usize {
