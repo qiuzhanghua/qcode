@@ -776,9 +776,6 @@ gui:
     copy:
       en: Copy
       zh-CN: 复制
-    copy_turn:
-      en: Whole turn
-      zh-CN: 整轮
     view_diff:
       en: View
       zh-CN: 查看
@@ -793,17 +790,18 @@ gui:
     paused:
       en: "⏸ Paused · %{0}"
       zh-CN: "⏸ 已暂停 · %{0}"
-    # 「这一轮干了什么」的一句话摘要。
+    # 「这一轮干了什么」的一句话摘要。%{0} 是成功调用的条数；英文沿用
+    # 固定复数形式（与 `files_changed` 一致，不区分单数）。
     did:
       writes:
-        en: changed files
-        zh-CN: 修改了文件
+        en: "edited %{0} files"
+        zh-CN: "已编辑 %{0} 个文件"
       shells:
-        en: ran commands
-        zh-CN: 执行了命令
+        en: "ran %{0} commands"
+        zh-CN: "执行了 %{0} 个命令"
       reads:
-        en: read files
-        zh-CN: 已读取文件
+        en: "read %{0} files"
+        zh-CN: "读取了 %{0} 个文件"
       web:
         en: fetched the web
         zh-CN: 联网搜索

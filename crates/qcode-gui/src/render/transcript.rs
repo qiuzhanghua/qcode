@@ -730,7 +730,12 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     .justify_start()
                     .gap_1()
                     .px_6()
-                    .py_1()
+                    // 每个宏观大折叠与紧随其后的结果之间的留白：底部 padding
+                    // 从 4px 放大 20% 到 6.4px（叠加结果块顶部 8px，总间距
+                    // 12px → 14.4px）。折叠条与自身展开内容之间的间距也随之
+                    // 微增，视觉一致。
+                    .pt(px(4.0))
+                    .pb(px(6.4))
                     .id(format!("segment-toggle-{index}-{first_block}"))
                     .cursor_pointer()
                     .text_size(sp(SECONDARY_SIZE))
@@ -1255,7 +1260,6 @@ pub(crate) fn markdown_with_folds(
             }
         }
     }
-    column = column.child(answer_actions(index, text, shell, entity));
     column.into_any_element()
 }
 
@@ -1303,106 +1307,6 @@ fn code_block_copy_actions(
             ))
             .into_any_element()
     }
-}
-
-/// The copy chips under an answer: plain text, the markdown source, and — when
-/// the answer belongs to a turn — the whole turn (question included).
-///
-/// The plain-text chip is the default because that is what survives a paste
-/// into a chat window or a document; `Markdown` is there for the other errand,
-/// pasting an answer back into something that reads markdown.
-fn answer_actions(index: usize, text: &str, shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
-    if text.trim().is_empty() {
-        return div().into_any_element();
-    }
-    // Converted on every frame the row is rendered. The transcript is
-    // virtualized, so that is a handful of visible answers, not the whole
-    // session — and caching the conversion would have to be invalidated as the
-    // answer streams.
-    let plain = crate::copy_text::plain_text_from_markdown(text);
-    let source = text.trim();
-    let source_differs = plain != source;
-    let plain_flash = format!("answer-{index}");
-    let markdown_flash = format!("answer-md-{index}");
-    let mut row = div()
-        .flex()
-        .flex_row()
-        .items_center()
-        .justify_start()
-        .gap_1()
-        .mb_1();
-    if !plain.is_empty() {
-        row = row.child(copy_chip(
-            SharedString::from(format!("copy-{plain_flash}")),
-            plain_flash.clone(),
-            qcode_i18n::tr("gui.transcript.copy"),
-            plain,
-            shell.copied_recently(&plain_flash),
-            entity.clone(),
-        ));
-    }
-    // `Markdown` only when it differs from the plain text: an answer with no
-    // marks would otherwise offer two buttons that put the same string on the
-    // clipboard.
-    if source_differs {
-        row = row.child(copy_chip(
-            SharedString::from(format!("copy-{markdown_flash}")),
-            markdown_flash.clone(),
-            std::borrow::Cow::Borrowed("Markdown"),
-            source.to_string(),
-            shell.copied_recently(&markdown_flash),
-            entity.clone(),
-        ));
-    }
-    if let Some((turn_index, whole)) = turn_copy_text_for(shell, index) {
-        let flash = format!("turn-{turn_index}");
-        row = row.child(copy_chip(
-            SharedString::from(format!("copy-{flash}")),
-            flash.clone(),
-            qcode_i18n::tr("gui.transcript.copy_turn"),
-            whole,
-            shell.copied_recently(&flash),
-            entity.clone(),
-        ));
-    }
-    row.into_any_element()
-}
-
-/// The turn whose final answer is this block, plus the plain text of the whole
-/// turn (question then answer).
-///
-/// The answer's own block index is the only handle `block_row` has, so the turn
-/// is found by searching for the turn that claims it. That costs one linear
-/// scan per assistant block per frame, which is cheaper than threading a turn
-/// index through `block_row` and every one of its callers.
-fn turn_copy_text_for(shell: &Shell, answer_block: usize) -> Option<(usize, String)> {
-    let turn_index = shell
-        .ui
-        .app
-        .turns
-        .iter()
-        .position(|turn| turn.answer_blocks.contains(&answer_block))?;
-    let turn = &shell.ui.app.turns[turn_index];
-    let question = turn
-        .input_block
-        .and_then(|block| shell.ui.app.blocks.get(block))
-        .and_then(|block| match block {
-            Block::User { text, .. } => Some(text.as_str()),
-            _ => None,
-        });
-    // 一个 turn 可能定稿了多段答案（文本穿插在工具批次之间），复制整个
-    // turn 时按顺序合并，而不是只带当前这一块。
-    let answer = turn
-        .answer_blocks
-        .iter()
-        .filter_map(|block| match shell.ui.app.blocks.get(*block) {
-            Some(Block::Assistant(text)) => Some(text.as_str()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join("\n\n");
-    let whole = crate::copy_text::turn_copy_text(question, Some(&answer));
-    (!whole.is_empty()).then_some((turn_index, whole))
 }
 
 pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
@@ -1861,43 +1765,58 @@ fn thinking_live_title(shell: &Shell) -> String {
     }
 }
 
-/// What a turn did, the way the reference UI summarises it: "修改了文件，执行了
-/// 命令，已读取文件". `None` when nothing falls into one of those buckets, so
-/// the caller can fall back to counting items.
+/// What a turn did, the way the reference UI summarises it: "已编辑 3 个文件，
+/// 执行了 2 个命令，读取了 1 个文件". The counts are of **successful** calls:
+/// a failed tool did not actually write / run / read. `None` when nothing falls
+/// into one of those buckets, so the caller can fall back to counting items.
 fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
-    let mut writes = false;
-    let mut shells = false;
-    let mut reads = false;
+    let mut writes = 0usize;
+    let mut shells = 0usize;
+    let mut reads = 0usize;
     let mut web = false;
     let mut questions = false;
     for block in blocks {
         let Some(Block::Tool(tool)) = shell.ui.app.blocks.get(*block) else {
             continue;
         };
+        // 只统计成功的调用：状态是 `Some(Ok)` 才算（已封口的分组都有确定
+        // 状态；运行中的分组不显示宏观摘要，`None` 在这里自然被跳过）。
+        if tool.status != Some(qcode_core::event::ToolStatus::Ok) {
+            continue;
+        }
         match tool.name.as_str() {
-            "apply_patch" | "edit_file" | "write_file" => writes = true,
-            "run_shell" => shells = true,
-            "read_file" | "list_dir" | "grep" | "glob" => reads = true,
+            "apply_patch" | "edit_file" | "write_file" => writes += 1,
+            "run_shell" => shells += 1,
+            "read_file" | "list_dir" | "grep" | "glob" => reads += 1,
             "web_fetch" | "web_search" => web = true,
             "ask_user" => questions = true,
             _ => {}
         }
     }
     let mut parts = Vec::new();
-    if writes {
-        parts.push(qcode_i18n::tr("gui.transcript.did.writes"));
+    if writes > 0 {
+        parts.push(qcode_i18n::trp(
+            "gui.transcript.did.writes",
+            &[writes.to_string()],
+        ));
     }
-    if shells {
-        parts.push(qcode_i18n::tr("gui.transcript.did.shells"));
+    if shells > 0 {
+        parts.push(qcode_i18n::trp(
+            "gui.transcript.did.shells",
+            &[shells.to_string()],
+        ));
     }
-    if reads {
-        parts.push(qcode_i18n::tr("gui.transcript.did.reads"));
+    if reads > 0 {
+        parts.push(qcode_i18n::trp(
+            "gui.transcript.did.reads",
+            &[reads.to_string()],
+        ));
     }
     if web {
-        parts.push(qcode_i18n::tr("gui.transcript.did.web"));
+        parts.push(qcode_i18n::tr("gui.transcript.did.web").into_owned());
     }
     if questions {
-        parts.push(qcode_i18n::tr("gui.transcript.did.questions"));
+        parts.push(qcode_i18n::tr("gui.transcript.did.questions").into_owned());
     }
     // 分隔符也是译文的一部分：中文用顿号、英文用逗号加空格。
     let separator = qcode_i18n::tr("gui.transcript.did.separator");

@@ -59,6 +59,14 @@ pub(crate) enum UpdateJob {
     Install,
 }
 
+/// 对话展示框右键复制菜单的打开状态：弹出锚点（窗口坐标）。复制动作由
+/// 渲染层直接用 `TextSelection` 取选中文本，不在这里缓存内容。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ContextMenuState {
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
 pub(crate) struct Shell {
     /// 当前任务的那一份视图。任务专属的状态全在这里（ADR-0058 §4）；窗口级
     /// 的东西（任务列表、侧栏、设置窗口、托盘）留在 `Shell` 上。
@@ -214,6 +222,9 @@ pub(crate) struct Shell {
     pub(crate) rename_task: Option<RenameTaskState>,
     /// Task whose … menu is open.
     pub(crate) task_menu: Option<String>,
+    /// 对话展示框的右键复制菜单（`Some` = 打开中）。只在有文本选中时弹出，
+    /// 记录弹出锚点（窗口坐标）；点击菜单外或 Esc 关闭。
+    pub(crate) context_menu: Option<ContextMenuState>,
     /// Last task row the pointer entered; keeps the action overlay alive while
     /// the pointer moves from the row onto the overlay.
     pub(crate) hovered_task: Option<String>,
@@ -482,6 +493,7 @@ impl Shell {
             pending_task_delete: None,
             rename_task: None,
             task_menu: None,
+            context_menu: None,
             hovered_task: None,
             hovered_section: None,
             mono_font,

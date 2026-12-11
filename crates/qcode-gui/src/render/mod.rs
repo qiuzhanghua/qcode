@@ -165,6 +165,26 @@ impl Render for Shell {
             // handling that nothing here can verify, so it is not this ADR's
             // business.
             .on_mouse_down(MouseButton::Left, |_event, _window, _cx| {})
+            // 右键：只在有文本选中时弹复制菜单（执行过程、执行结果都在
+            // transcript 里，是窗口唯一的可选面）。无选中（侧栏/空白区）
+            // 则关闭已有菜单，不误弹。选中文本的快照在按下时取，菜单项
+            // 的复制动作由 `copy_selection` 读同一份选中。
+            .on_mouse_down(MouseButton::Right, {
+                let entity = cx.entity();
+                move |event, window, cx| {
+                    entity.update(cx, |shell, cx| {
+                        if gpui_kit::base::TextSelection::has_selection(window, cx) {
+                            shell.context_menu = Some(crate::shell::ContextMenuState {
+                                x: event.position.x.as_f32(),
+                                y: event.position.y.as_f32(),
+                            });
+                        } else {
+                            shell.context_menu = None;
+                        }
+                        cx.notify();
+                    });
+                }
+            })
             .on_key_down({
                 let entity = cx.entity();
                 move |event, window, cx| {
@@ -183,6 +203,7 @@ impl Render for Shell {
                                 || shell.pending_root_delete.is_some()
                                 || shell.pending_task_delete.is_some()
                                 || shell.task_menu.is_some()
+                                || shell.context_menu.is_some()
                                 || shell.schedule_menu_open
                                 || shell.schedule_form.is_some()
                                 || shell.pending_quit
@@ -199,6 +220,7 @@ impl Render for Shell {
                                 shell.pending_root_delete = None;
                                 shell.pending_task_delete = None;
                                 shell.task_menu = None;
+                                shell.context_menu = None;
                                 shell.schedule_menu_open = false;
                                 shell.schedule_form = None;
                                 shell.pending_quit = false;
@@ -381,10 +403,117 @@ impl Render for Shell {
             .child(self.render_schedule_log_detail(cx))
             // 搜索弹窗放最后：盖在所有弹窗之上。
             .child(self.render_search_dialog(window, cx))
+            // 右键复制菜单放最后：盖在搜索弹窗之上，跟随鼠标位置弹出。
+            .child(self.render_context_menu(window, cx))
     }
 }
 
 impl Shell {
+    /// 对话展示框的右键复制菜单：复制选中文本 / 全选。只在文本选中时弹出
+    /// （右键按下时由 `TextSelection` 快照），点击菜单外或 Esc 关闭。
+    ///
+    /// 菜单在窗口坐标系的 absolute 层里，锚点 = 右键按下时的鼠标位置；靠近
+    /// 右缘时回收到窗口内，避免被边界截断。样式与标题栏下拉菜单同款。
+    fn render_context_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(menu) = self.context_menu else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let variant = |app: &gpui_kit::App| {
+            ButtonCustomVariant::new(app)
+                .color(app.theme().transparent)
+                .hover(rgb(0x888888).opacity(0.2).into())
+                .active(rgb(0x888888).opacity(0.45).into())
+                .foreground(app.theme().popover_foreground)
+        };
+        let muted = theme.muted_foreground;
+        type ContextMenuAction =
+            Box<dyn Fn(&mut Shell, &mut Window, &mut Context<Shell>) + 'static>;
+        let item = |id: &'static str,
+                    label: std::borrow::Cow<'static, str>,
+                    key: std::borrow::Cow<'static, str>,
+                    action: ContextMenuAction| {
+            Button::new(id)
+                .custom(variant(cx))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .min_w_0()
+                                .whitespace_nowrap()
+                                .text_ellipsis()
+                                .text_size(px(MENU_TEXT))
+                                .child(label.into_owned()),
+                        )
+                        .child(
+                            div()
+                                .text_size(sp(CAPTION_SIZE))
+                                .text_color(muted)
+                                .child(key.into_owned()),
+                        ),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.context_menu = None;
+                    action(this, window, cx);
+                    cx.notify();
+                }))
+                .into_any_element()
+        };
+        let width = 150.0_f32;
+        let bounds = window.window_bounds().get_bounds();
+        let x = menu
+            .x
+            .min((bounds.size.width.as_f32() - width - 8.0).max(0.0));
+        div()
+            .id("transcript-context-menu")
+            .absolute()
+            .left(px(x))
+            .top(px(menu.y))
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(8.0))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .p_1()
+            .text_color(theme.popover_foreground)
+            // 弹层拦截自身区域内任意位置的左键点击，避免穿透到下层内容
+            // （菜单项 Button 自身消费点击，这里兜底边距/间隙区域）。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down_out(cx.listener(|this, _, _window, cx| {
+                this.context_menu = None;
+                cx.notify();
+            }))
+            .child(item(
+                "ctx-copy",
+                qcode_i18n::tr("gui.edit.menu.copy"),
+                qcode_i18n::tr("gui.edit.menu.key_copy"),
+                Box::new(|_this, window, cx| copy_selection(window, cx)),
+            ))
+            .child(item(
+                "ctx-select-all",
+                qcode_i18n::tr("gui.edit.menu.select_all"),
+                qcode_i18n::tr("gui.edit.menu.key_select_all"),
+                Box::new(|_this, window, cx| {
+                    gpui_kit::base::TextSelection::select_all(window, cx);
+                }),
+            ))
+            .into_any_element()
+    }
+
     /// 自绘标题栏：全宽灰色工具栏，替代系统标题栏（`appears_transparent`）。
     ///
     /// 左起：折叠侧栏、搜索、应用、编辑、查看（后四个先占位）；中间留白是
