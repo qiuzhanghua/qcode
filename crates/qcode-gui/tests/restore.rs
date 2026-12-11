@@ -16,6 +16,7 @@ fn row(id: &str) -> TaskRow {
         started_at: "2026-01-01T00:00:00Z".to_string(),
         turns: 1,
         last_seq: 1,
+        last_active: "2026-01-01T00:00:01Z".to_string(),
         cost_usd: 0.0,
     };
     let task = summary.legacy_task().expect("task");

@@ -247,6 +247,10 @@ pub struct SessionSummary {
     pub started_at: String,
     pub turns: u32,
     pub last_seq: u64,
+    /// RFC 3339 timestamp of the most recent event. The sidebar orders the
+    /// task list by this (most recently active first); the index keeps it in
+    /// `last_active`, scan_sessions takes it from the log tail.
+    pub last_active: String,
     /// Sum of `turn_ended.cost_usd` in this session.
     pub cost_usd: f64,
 }
@@ -801,7 +805,8 @@ impl SessionStore {
                 turns INTEGER NOT NULL,
                 last_seq INTEGER NOT NULL,
                 cost_usd REAL NOT NULL DEFAULT 0,
-                parent TEXT
+                parent TEXT,
+                last_active TEXT NOT NULL DEFAULT ''
             );",
         )?;
         // Add the cost column to indexes created before it existed.
@@ -813,6 +818,12 @@ impl SessionStore {
         // existed has no parent for any row, which reads back as `None` — the
         // same thing those logs say, so the two agree until the next rebuild.
         let _ = conn.execute("ALTER TABLE sessions ADD COLUMN parent TEXT", []);
+        // Same for the activity column: rows predating it sort as least active
+        // until the index is rebuilt from the logs.
+        let _ = conn.execute(
+            "ALTER TABLE sessions ADD COLUMN last_active TEXT NOT NULL DEFAULT ''",
+            [],
+        );
         // 旧 schema 里的 `schedules` 表（ADR-0059 的配置路径运行状态）已经不再
         // 使用：`[schedules]` 条目现在靠 `reconcile_config` 变成任务，状态记在
         // `tasks.json` 的任务上（ADR-0093）。老库里那张表留着不动，**不必也不
@@ -834,13 +845,13 @@ impl SessionStore {
     }
 
     fn index_event(&self, event: &Event) -> Result<(), StoreError> {
+        let conn = self.open_index()?;
         match &event.kind {
             EventKind::SessionStarted(meta) => {
-                let conn = self.open_index()?;
                 conn.execute(
                     "INSERT OR REPLACE INTO sessions
-                     (id, started_at, model, provider, cwd, version, turns, last_seq, cost_usd, parent)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+                     (id, started_at, model, provider, cwd, version, turns, last_seq, cost_usd, parent, last_active)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9, ?10)",
                     params![
                         event.session,
                         event.ts.to_string(),
@@ -851,25 +862,31 @@ impl SessionStore {
                         event.turn,
                         event.seq,
                         meta.parent,
+                        event.ts.to_string(),
                     ],
                 )?;
             }
             EventKind::TurnEnded(ended) => {
-                let conn = self.open_index()?;
                 conn.execute(
-                    "UPDATE sessions SET turns = ?1, last_seq = ?2,
-                     cost_usd = cost_usd + ?3 WHERE id = ?4",
-                    params![event.turn, event.seq, ended.cost_usd, event.session],
+                    "UPDATE sessions SET turns = ?1, last_seq = ?2, last_active = ?3,
+                     cost_usd = cost_usd + ?4 WHERE id = ?5",
+                    params![
+                        event.turn,
+                        event.seq,
+                        event.ts.to_string(),
+                        ended.cost_usd,
+                        event.session,
+                    ],
                 )?;
             }
-            EventKind::TaskConfigured(_) | EventKind::RootsChanged(_) => {
-                let conn = self.open_index()?;
+            // Any event is activity: a user message, an answer, a tool call or
+            // its result all move the session to the top of the task list.
+            _ => {
                 conn.execute(
-                    "UPDATE sessions SET last_seq = ?1 WHERE id = ?2",
-                    params![event.seq, event.session],
+                    "UPDATE sessions SET last_seq = ?1, last_active = ?2 WHERE id = ?3",
+                    params![event.seq, event.ts.to_string(), event.session],
                 )?;
             }
-            _ => {}
         }
         Ok(())
     }
@@ -896,8 +913,8 @@ impl SessionStore {
         let conn = Connection::open(self.index_path())?;
         conn.busy_timeout(std::time::Duration::from_millis(500))?;
         let mut stmt = conn.prepare(
-            "SELECT id, started_at, model, provider, cwd, version, turns, last_seq, cost_usd, parent
-             FROM sessions ORDER BY id DESC",
+            "SELECT id, started_at, model, provider, cwd, version, turns, last_seq, cost_usd, parent, last_active
+             FROM sessions ORDER BY last_active DESC, id DESC",
         )?;
         let rows = stmt.query_map([], |row| {
             Ok(SessionSummary {
@@ -912,6 +929,7 @@ impl SessionStore {
                 started_at: row.get(1)?,
                 turns: row.get(6)?,
                 last_seq: row.get(7)?,
+                last_active: row.get(10)?,
                 cost_usd: row.get(8)?,
             })
         })?;
@@ -965,11 +983,19 @@ impl SessionStore {
                 started_at: first.ts.to_string(),
                 turns: events.last().map(|event| event.turn).unwrap_or(0),
                 last_seq: events.last().map(|event| event.seq).unwrap_or(0),
+                last_active: events
+                    .last()
+                    .map(|event| event.ts.to_string())
+                    .unwrap_or_else(|| first.ts.to_string()),
                 cost_usd,
             });
         }
 
-        summaries.sort_by(|a, b| b.id.cmp(&a.id));
+        summaries.sort_by(|a, b| {
+            b.last_active
+                .cmp(&a.last_active)
+                .then_with(|| b.id.cmp(&a.id))
+        });
         Ok(summaries)
     }
 
@@ -980,8 +1006,8 @@ impl SessionStore {
         for summary in summaries {
             tx.execute(
                 "INSERT OR REPLACE INTO sessions
-                 (id, started_at, model, provider, cwd, version, turns, last_seq, cost_usd, parent)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                 (id, started_at, model, provider, cwd, version, turns, last_seq, cost_usd, parent, last_active)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
                 params![
                     summary.id,
                     summary.started_at,
@@ -993,6 +1019,7 @@ impl SessionStore {
                     summary.last_seq,
                     summary.cost_usd,
                     summary.started.parent,
+                    summary.last_active,
                 ],
             )?;
         }

@@ -56,6 +56,23 @@ impl Shell {
             cx.notify();
             return;
         }
+        // 当前会话有内容，但列表里可能还留着别的空白新任务（建了没写就切走
+        // 的）：「新建」应该跳到它，而不是再造一个空的堆积在列表里。判定按
+        // 会话是否跑过任何 turn（`summary.turns == 0`），与当前选中哪个无关。
+        self.refresh_tasks();
+        if let Some(blank_id) = self
+            .tasks
+            .iter()
+            .find(|row| row.summary.turns == 0)
+            .map(|row| row.task.id.clone())
+        {
+            // 直接跳过去，不弹提示：行为本身（停在空白任务上）就是反馈。
+            self.resume(blank_id, window, cx);
+            self.enter_task_view(cx);
+            self.focus_composer(window, cx);
+            cx.notify();
+            return;
+        }
         // 屏上就是一份有内容、还没发出去的草稿（启动时没有 `last_session` 就
         // 是这个状态）：`+` 不能把它挤走。换新任务等于把打的字挪进停放视图，
         // 用户看到的是「字没了」。
@@ -329,6 +346,16 @@ impl Shell {
         } else {
             self.backend
                 .prompt(self.active.as_deref(), prompt.clone(), attachments);
+        }
+        // 发送消息后当前会话必然是最活跃的：本地把它的行移到列表最前（引擎
+        // 写入索引是异步的，此刻重读 store 拿不到新排序）。turn 边界那轮完整
+        // 刷新会与它收敛到同一个顺序。
+        if let Some(active) = self.active.clone()
+            && let Some(position) = self.tasks.iter().position(|row| row.task.id == active)
+            && position > 0
+        {
+            let row = self.tasks.remove(position);
+            self.tasks.insert(0, row);
         }
         self.ui.clear_error_banner();
         self.ui.turn_in_flight = true;

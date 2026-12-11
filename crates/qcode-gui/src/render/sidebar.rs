@@ -1,4 +1,6 @@
 use super::*;
+// `overflow_y_scrollbar`（列表的可见纵向滚动条）来自这个 trait。
+use gpui_kit::component::scroll::ScrollableElement as _;
 
 /// The app mark, as bytes. Same file the running row uses: it is already
 /// `currentColor`, so the theme drives it and there is no second copy of the
@@ -907,13 +909,15 @@ impl Shell {
         div()
             .id("task-list")
             .flex_1()
-            .min_h(px(0.0))
+            .min_h_0()
             .w_full()
             .flex()
             .flex_col()
             .gap_0p5()
             .px_2()
-            .overflow_y_scroll()
+            // 纵向滚动：id 让容器成为 stateful 元素（overflow 才可用），
+            // scrollbar 显式显示，条数超出时按可用高度滚动而不是挤压行宽。
+            .overflow_y_scrollbar()
             .children(self.render_task_rows(cx))
     }
 
@@ -1361,13 +1365,14 @@ impl Shell {
         div()
             .id("schedule-list")
             .flex_1()
-            .min_h(px(0.0))
+            .min_h_0()
             .w_full()
             .flex()
             .flex_col()
             // 行距靠行内 min_h 控制（无 gap），行高收紧见行内 min_h(28)。
             .px_2()
-            .overflow_y_scroll()
+            // 同任务列表：id 使滚动可用，scrollbar 显式显示。
+            .overflow_y_scrollbar()
             .when(self.schedule_tasks.is_empty(), |this| {
                 this.child(
                     div()
