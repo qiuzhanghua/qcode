@@ -368,7 +368,7 @@ Windows 上 `window.bounds()` 返回的是「外框原点 + 客户区尺寸」�
 ### 手动中断改在结果位置标注
 
 回合以 `Cancelled` 结束时，在结果位置（答案区 / 空白处）显示一行带中断图标的灰字
-「已手动中断」（新增 `gui.transcript.tool_aborted`），过程容器头部与工具行头部不再
+「手动中断」（新增 `gui.transcript.tool_aborted`），过程容器头部与工具行头部不再
 出现裸英文 `cancelled` 标签（`done` / `failed` / `running` 照旧）。工具输出仍按纯文本
 原样展示。
 
