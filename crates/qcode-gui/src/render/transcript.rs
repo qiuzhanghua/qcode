@@ -520,6 +520,22 @@ pub(crate) fn tool_icon_name(name: &str) -> IconName {
 /// 120，thinking 提到同一阈值），后又统一再缩短两次 20%（120 → 96 → 76），
 /// 避免两种摘要行长短不一，且整体更收敛。
 const FOLD_SUMMARY_CHARS: usize = 76;
+/// 工具输出折叠的字符阈值：行数不多但单行/整体超长的输出（子代理回答、
+/// 压缩日志）同样折叠，避免撑开卡片。与行数阈值（20 行）互为补充。
+const OUTPUT_FOLD_CHARS: usize = 2_000;
+/// 折叠状态下每行输出最多显示的字符数。
+const OUTPUT_LINE_CHARS: usize = 240;
+
+/// 子代理组的内部块：`Block::Subagent` 与 `tool.child` 的工具行。它们只
+/// 在所属子代理容器（父 `subagent` 工具行）展开时渲染；平级遍历一律跳过，
+/// 否则子代理内容会与父会话内容平铺在一起。
+fn child_group(block: &Block) -> Option<&str> {
+    match block {
+        Block::Subagent { group, .. } => Some(group),
+        Block::Tool(tool) if tool.child => tool.group.as_deref(),
+        _ => None,
+    }
+}
 pub(crate) fn short_preview(text: &str, limit: usize) -> String {
     let mut value: String = text
         .split_whitespace()
@@ -758,6 +774,11 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     .child(div().flex_1().min_w_0().truncate().child(step_title));
                 let mut step_body = div().flex().flex_col().gap_0().w_full().items_start();
                 for block in blocks {
+                    // 子代理内部块由父 `subagent` 工具行统一渲染（折叠/展开），
+                    // 这里跳过，避免与父会话内容平级展示。
+                    if child_group(&shell.ui.app.blocks[*block]).is_some() {
+                        continue;
+                    }
                     if let Block::Reasoning(entry) = &shell.ui.app.blocks[*block] {
                         // 正在流式的思考块（`streaming_reasoning_block` 指向它）走
                         // `live_reasoning_row`：折叠态显示滚动窗口、可点开看全文；
@@ -812,6 +833,10 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             }
             let mut process = div().flex().flex_col().gap_0().w_full().items_start();
             for block in &process_blocks {
+                // 与分步模式同规则：子代理内部块由父工具行容器渲染，平级跳过。
+                if child_group(&shell.ui.app.blocks[*block]).is_some() {
+                    continue;
+                }
                 if let Block::Reasoning(entry) = &shell.ui.app.blocks[*block] {
                     if turn.running()
                         && shell.ui.app.streaming_reasoning_block == Some(*block)
@@ -1309,6 +1334,64 @@ fn code_block_copy_actions(
     }
 }
 
+/// 父 `subagent` 工具行的容器形态：持有子代理会话组，内部块（回答文本、
+/// 内部工具行）只在点击后展开显示。折叠态只留任务摘要与内部块数量，避免
+/// 子代理内容与父会话内容平级展示。
+fn subagent_container_row(
+    index: usize,
+    group: &str,
+    tool: &qcode_ui_state::ToolEntry,
+    shell: &Shell,
+    entity: &Entity<Shell>,
+) -> AnyElement {
+    let label = tool_label(&tool.name);
+    let summary = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
+    let folded = shell.ui.app.child_group_folded(group);
+    let count = shell.ui.app.child_block_count(group);
+    let mut row = div().flex().flex_col().w_full().px_6().py_1().items_start();
+    let mut header = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_start()
+        .w_full()
+        .gap_1()
+        .id(format!("subagent-{index}"))
+        .cursor_pointer()
+        .text_size(sp(SECONDARY_SIZE))
+        .text_color(rgb(0x888888))
+        .on_click({
+            let group = group.to_string();
+            let entity = entity.clone();
+            move |_, _, cx| {
+                entity.update(cx, |shell, cx| shell.toggle_child_group(&group, cx));
+            }
+        })
+        .child(header_lead(!folded, tool_icon_name(&tool.name), label))
+        .children((!summary.is_empty()).then(|| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_color(rgb(0x777777))
+                .child(format!("· {summary}"))
+        }));
+    if count > 0 {
+        header = header.child(div().text_color(rgb(0x888888)).child(format!("({count})")));
+    }
+    row = row.child(header);
+    if !folded {
+        let mut body = div().flex().flex_col().gap_0().w_full().pl_8().pr_6();
+        for (child_index, child) in shell.ui.app.blocks.iter().enumerate() {
+            if child_group(child) == Some(group) {
+                body = body.child(block_row(child_index, shell, entity));
+            }
+        }
+        row = row.child(body);
+    }
+    row.into_any_element()
+}
+
 pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
     if index >= shell.ui.app.blocks.len() {
         return div()
@@ -1475,6 +1558,13 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
         }
         Block::Assistant(text) => markdown_with_folds(index, text, shell, entity),
         Block::Tool(tool) => {
+            // 父 `subagent` 工具行是子代理会话组的容器：点击展开/折叠内部
+            // 内容，而不是像普通工具行那样展开输出。
+            if !tool.child
+                && let Some(group) = &tool.group
+            {
+                return subagent_container_row(index, group, tool, shell, entity);
+            }
             let label = tool_label(&tool.name);
             let summary = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
             let expanded = shell.tool_expanded(&tool.call_id);
@@ -1568,13 +1658,22 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     .and_then(|value| value.as_str())
                     .map(str::to_string);
                 let output_line_count = tool.output.lines().count();
-                let foldable = output_line_count > 20;
+                // 长输出按行数折叠；单行超长的输出（子代理的回答、压缩的日志）
+                // 行数不多也要折叠，否则一行就把整个卡片撑开。
+                let foldable =
+                    output_line_count > 20 || tool.output.chars().count() > OUTPUT_FOLD_CHARS;
                 let output_key = format!("{index}:output");
                 let output_expanded = shell.ui.expanded_code.contains(&output_key);
                 let output_visible = if output_expanded || !foldable {
                     tool.output.clone()
                 } else {
-                    tool.output.lines().take(12).collect::<Vec<_>>().join("\n")
+                    // 行折叠后每行再截断，避免某一行特别长（无换行的命令输出）。
+                    tool.output
+                        .lines()
+                        .take(12)
+                        .map(|line| short_preview(line, OUTPUT_LINE_CHARS))
+                        .collect::<Vec<_>>()
+                        .join("\n")
                 };
                 // The command gets its own card so the block reads like a
                 // shell transcript: light background, a status dot on the
@@ -1772,6 +1871,7 @@ fn thinking_live_title(shell: &Shell) -> String {
 fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
     let mut writes = 0usize;
     let mut shells = 0usize;
+    let mut subagents = 0usize;
     let mut reads = 0usize;
     let mut web = false;
     let mut questions = false;
@@ -1787,6 +1887,7 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
         match tool.name.as_str() {
             "apply_patch" | "edit_file" | "write_file" => writes += 1,
             "run_shell" => shells += 1,
+            "subagent" => subagents += 1,
             "read_file" | "list_dir" | "grep" | "glob" => reads += 1,
             "web_fetch" | "web_search" => web = true,
             "ask_user" => questions = true,
@@ -1804,6 +1905,12 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
         parts.push(qcode_i18n::trp(
             "gui.transcript.did.shells",
             &[shells.to_string()],
+        ));
+    }
+    if subagents > 0 {
+        parts.push(qcode_i18n::trp(
+            "gui.transcript.did.subagents",
+            &[subagents.to_string()],
         ));
     }
     if reads > 0 {

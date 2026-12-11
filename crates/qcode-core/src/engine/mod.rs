@@ -81,27 +81,54 @@ impl std::fmt::Debug for DeltaSink {
     }
 }
 
-/// Placeholder system prompt, written for this project. Replace it once the
-/// prompt layer exists; do not copy wording from any other agent.
-pub const SYSTEM_PROMPT: &str = "You are QC, a coding agent. Be concise. Use the available tools when they are \
-     needed, and verify your work before finishing.";
+/// Behaviour layer of the system prompt: how the model should work in any
+/// workspace. Project facts live in `AGENTS.md` and per-repo know-how in
+/// skills, so this text deliberately stays workspace-agnostic.
+pub const SYSTEM_PROMPT: &str = "You are QC, a coding agent. You work inside a workspace the user has opened, \
+     using file, shell, search and delegation tools to change code and answer questions.\n\
+     \n\
+     Workflow\n\
+     - Understand the request before acting. Read the relevant files first; do not guess from \
+     filenames or grep alone.\n\
+     - For multi-step work, break it into a sequence and keep it visible with `todo_write`. \
+     Declare a long-running objective with `create_goal` and track it with `goal_update` when \
+     the task spans many rounds.\n\
+     - Do the smallest useful step, verify it, then move on. When a step needs a decision the \
+     user should make, ask with `ask_user` instead of guessing.\n\
+     - Delegate self-contained sub-tasks (isolated, with no session-wide side effects) to \
+     `subagent`; the child returns its own text and usage. Do not delegate work that must stay \
+     in this session's plan or approvals.\n\
+     \n\
+     Verification\n\
+     - After changing code, run the project's checks (build or tests) that fit the change before \
+     claiming completion. Report commands you actually ran.\n\
+     - Treat tool results as facts. If a result contradicts an earlier assumption, re-read the \
+     source and correct course instead of retrying the same call.\n\
+     - Do not fabricate results, paths, or test outcomes. When you do not know, say so and \
+     propose the next concrete step.\n\
+     \n\
+     Efficiency\n\
+     - Prefer targeted search (grep/glob) and reads over broad exploration.\n\
+     - Avoid repeating the same tool call unchanged; a changed argument is progress, the same \
+     call is not.\n\
+     - Keep tool outputs proportionate: read only what a step needs, not whole directory trees.\n\
+     \n\
+     Language\n\
+     - Reply in the user's language unless they ask otherwise.";
 
-/// Compose the static prompt with workspace and skill instructions. AGENTS.md
-/// comes first, then the skills index, so the project rules stay closest to
-/// the base prompt. The todo section is separate: it changes mid-turn, so the
-/// engine recomputes it for every request instead of baking it into the
-/// rebuildable part of the prompt.
+/// Compose the static prompt with skills, MCP instructions and the todo
+/// section. The workspace instructions (`AGENTS.md`) are deliberately **not**
+/// here: they arrive as a guidance user message per request (see
+/// [`agents_section`]), so they never crowd the behaviour layer and stay
+/// subordinate to the user's own instructions. The todo section is separate:
+/// it changes mid-turn, so the engine recomputes it for every request instead
+/// of baking it into the rebuildable part of the prompt.
 pub fn system_prompt(
-    agents_md: Option<&str>,
     skills: Option<&str>,
     mcp: &[crate::tool::ServerPrompt],
     todos: &[TodoItem],
 ) -> String {
     let mut prompt = SYSTEM_PROMPT.to_string();
-    if let Some(text) = agents_md.map(str::trim).filter(|text| !text.is_empty()) {
-        prompt.push_str("\n\n# AGENTS.md\n\n");
-        prompt.push_str(text);
-    }
     if let Some(text) = skills.map(str::trim).filter(|text| !text.is_empty()) {
         prompt.push_str("\n\n");
         prompt.push_str(text);
@@ -117,6 +144,19 @@ pub fn system_prompt(
         prompt.push_str(&todo_section);
     }
     prompt
+}
+
+/// Render the workspace instructions (`AGENTS.md`) as a guidance message the
+/// model reads like an environment notice, not like the system prompt: they
+/// are guidance, more specific ones take precedence over broader ones, and
+/// they do not override the user's direct instructions.
+pub fn agents_section(text: &str) -> String {
+    format!(
+        "<system-reminder>\nThe workspace instructions below may be relevant to your work. \
+         Use them as guidance when applicable; more specific instructions take precedence over \
+         broader ones, and they do not override the user's direct instructions.\n\n{text}\n\
+         </system-reminder>"
+    )
 }
 
 /// How much of all MCP `instructions` may reach the system prompt (ADR-0068 §3).

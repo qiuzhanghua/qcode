@@ -331,6 +331,13 @@ impl Shell {
         cx.notify();
     }
 
+    /// 展开 / 折叠一个子代理会话组：父 `subagent` 工具行持有它，内部块只在
+    /// 展开后渲染。
+    pub(crate) fn toggle_child_group(&mut self, group: &str, cx: &mut Context<Self>) {
+        self.ui.app.toggle_child_group(group);
+        cx.notify();
+    }
+
     pub(crate) fn toggle_code(&mut self, key: String, cx: &mut Context<Self>) {
         let block = key
             .split(':')

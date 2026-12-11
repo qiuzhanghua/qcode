@@ -88,23 +88,30 @@ fn roots_prompt_lists_aliases_and_access() {
 }
 
 #[test]
-fn agents_md_and_skills_are_appended_to_the_system_prompt() {
-    assert_eq!(system_prompt(None, None, &[], &[]), SYSTEM_PROMPT);
-    assert_eq!(system_prompt(Some("   "), None, &[], &[]), SYSTEM_PROMPT);
+fn system_prompt_carries_the_behaviour_guidance() {
+    // 防退化：行为准则层必须保留规划/验证/效率引导，不能退回占位符。
+    assert!(SYSTEM_PROMPT.len() > 500);
+    for section in ["Workflow", "Verification", "Efficiency", "Language"] {
+        assert!(SYSTEM_PROMPT.contains(section), "missing {section}");
+    }
+}
 
-    let with_rules = system_prompt(Some("  use tabs  "), None, &[], &[]);
-    assert!(with_rules.starts_with(SYSTEM_PROMPT));
-    assert!(with_rules.contains("# AGENTS.md"));
-    assert!(with_rules.ends_with("use tabs"));
+#[test]
+fn skills_and_mcp_are_appended_to_the_system_prompt() {
+    assert_eq!(system_prompt(None, &[], &[]), SYSTEM_PROMPT);
 
-    let with_skills = system_prompt(
-        Some("use tabs"),
-        Some("# Skills\n\n- `x` (user): y"),
-        &[],
-        &[],
-    );
-    assert!(with_skills.contains("# AGENTS.md"));
+    let with_skills = system_prompt(Some("# Skills\n\n- `x` (user): y"), &[], &[]);
+    assert!(with_skills.starts_with(SYSTEM_PROMPT));
     assert!(with_skills.ends_with("- `x` (user): y"));
+}
+
+#[test]
+fn agents_instructions_render_as_a_guidance_user_message() {
+    let section = agents_section("use tabs; no TODOs");
+    assert!(section.starts_with("<system-reminder>"), "{section}");
+    assert!(section.ends_with("</system-reminder>"), "{section}");
+    assert!(section.contains("use tabs; no TODOs"));
+    assert!(section.contains("do not override the user's direct instructions"));
 }
 
 /// ADR-0068 §3.1: 8 KiB across all servers, truncation noted, and the note is
@@ -206,7 +213,6 @@ fn mcp_sections_sit_between_skills_and_todos() {
         status: crate::todo::TodoStatus::InProgress,
     }];
     let prompt = system_prompt(
-        Some("use tabs"),
         Some("# Skills\n\n- `x` (user): y"),
         &[crate::tool::ServerPrompt {
             server: "stub".to_string(),
@@ -227,12 +233,7 @@ fn todo_section_is_appended_after_skills() {
         content: "write tests".to_string(),
         status: crate::todo::TodoStatus::InProgress,
     }];
-    let prompt = system_prompt(
-        Some("use tabs"),
-        Some("# Skills\n\n- `x` (user): y"),
-        &[],
-        &todos,
-    );
+    let prompt = system_prompt(Some("# Skills\n\n- `x` (user): y"), &[], &todos);
     assert!(prompt.contains("# Skills"));
     assert!(prompt.contains("# Todo"));
     assert!(prompt.contains("[~] write tests"));

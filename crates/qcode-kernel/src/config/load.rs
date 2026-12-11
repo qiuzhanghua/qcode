@@ -375,6 +375,14 @@ pub fn default_path() -> Result<PathBuf, ConfigError> {
     Ok(home.join(DEFAULT_CONFIG_RELATIVE))
 }
 
+/// The user's config directory, where `config.toml` lives — and where the
+/// user-global `AGENTS.md` is discovered (core `agents::load`).
+pub fn config_dir() -> Option<PathBuf> {
+    default_path()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+}
+
 /// The file `qc config edit` / `qc mcp add|remove` should modify.
 pub fn edit_path(explicit: Option<PathBuf>) -> Result<PathBuf, ConfigError> {
     discover(explicit).map(|found| found.path)

@@ -452,6 +452,8 @@ pub async fn run(options: TuiOptions<'_>) -> Result<(), Box<dyn std::error::Erro
         options.pricing,
         options.network.clone(),
         Some(snapshots.clone()),
+        options.agents_md.clone(),
+        options.skill_index.prompt_section(),
         Some(on_child),
     );
     tools.extend([Arc::new(SubagentTool::new(runner)) as Arc<dyn Tool>]);

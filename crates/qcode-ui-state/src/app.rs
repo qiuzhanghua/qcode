@@ -43,8 +43,10 @@ pub struct App {
     pub context_display: ContextDisplay,
     /// Child groups in order, one per `subagent` call (child session ids).
     pub child_groups: Vec<String>,
-    /// Child groups whose nested blocks are folded.
-    pub collapsed_children: HashSet<String>,
+    /// Child groups whose nested blocks are shown. Groups default to **folded**;
+    /// a group lands here only after the user (or `/subagents`) explicitly
+    /// expands it.
+    pub expanded_children: HashSet<String>,
     pub approval: Option<ApprovalPrompt>,
     pub question: Option<QuestionPrompt>,
     /// Ctrl-C has been pressed once; the next one quits.
@@ -117,7 +119,7 @@ impl App {
             context_window: None,
             context_display: ContextDisplay::default(),
             child_groups: Vec::new(),
-            collapsed_children: HashSet::new(),
+            expanded_children: HashSet::new(),
             approval: None,
             question: None,
             quit_armed: false,
@@ -165,7 +167,7 @@ impl App {
         self.status.last = None;
         self.context_tokens = 0;
         self.child_groups.clear();
-        self.collapsed_children.clear();
+        self.expanded_children.clear();
         self.approval = None;
         self.restoring = false;
     }
@@ -296,15 +298,16 @@ impl App {
         self.push_process(Block::Notice(text.into()));
     }
 
-    /// Fold or unfold one sub-agent group.
+    /// Fold or unfold one sub-agent group. Groups default to folded, so the
+    /// first call expands.
     pub fn toggle_child_group(&mut self, group: &str) {
-        if !self.collapsed_children.remove(group) {
-            self.collapsed_children.insert(group.to_string());
+        if !self.expanded_children.remove(group) {
+            self.expanded_children.insert(group.to_string());
         }
     }
 
     pub fn child_group_folded(&self, group: &str) -> bool {
-        self.collapsed_children.contains(group)
+        !self.expanded_children.contains(group)
     }
 
     /// Number of nested blocks belonging to a group (parent row label).

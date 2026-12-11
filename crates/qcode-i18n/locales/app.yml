@@ -799,6 +799,9 @@ gui:
       shells:
         en: "ran %{0} commands"
         zh-CN: "执行了 %{0} 个命令"
+      subagents:
+        en: "ran %{0} subagents"
+        zh-CN: "运行了 %{0} 个子代理"
       reads:
         en: "read %{0} files"
         zh-CN: "读取了 %{0} 个文件"
@@ -3118,6 +3121,9 @@ core:
       too_large:
         en: "%{0} is %{1} bytes; the limit is %{2} bytes"
         zh-CN: "%{0} 有 %{1} 字节；上限是 %{2} 字节"
+      truncated:
+        en: "\n… [truncated: workspace instructions exceeded the %{0}-byte budget]"
+        zh-CN: "\n… [截断：工作区指令超过 %{0} 字节预算]"
     policy:
       tool_pattern:
         en: "rule '%{0}' has an invalid `tool` pattern %{1}: %{2}"

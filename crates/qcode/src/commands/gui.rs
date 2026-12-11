@@ -94,7 +94,13 @@ pub(crate) fn gui_rebuild_hook(
             // handed over, not a rendered string, so each turn sees the current
             // skills (ADR-0108 §2).
             let skill_index = kernel.skills.clone();
-            let agents_md = qcode_core::agents::load(&workspace).ok().flatten();
+            let agents_md = qcode_core::agents::load(
+                qcode_kernel::config::config_dir().as_deref(),
+                &workspace,
+                &workspace,
+            )
+            .ok()
+            .flatten();
             let engine = qcode_gui::Engine {
                 store: kernel.store,
                 provider: kernel.provider.into(),
@@ -481,7 +487,11 @@ pub(crate) async fn cmd_gui(
         snapshots: Some(snapshots),
         // ADR-0087: same two inputs `qc run` and the TUI inject.
         skill_index: kernel.skills.clone(),
-        agents_md: qcode_core::agents::load(&workspace)?,
+        agents_md: qcode_core::agents::load(
+            qcode_kernel::config::config_dir().as_deref(),
+            &workspace,
+            &workspace,
+        )?,
         shell_env: kernel.shell_env.clone(),
         schedules: qcode_kernel::config::resolve_schedules(&kernel.config.schedules).0,
         schedule_declared: kernel.config.schedules.keys().cloned().collect(),
@@ -538,7 +548,11 @@ pub(crate) async fn cmd_tui(
         "starting TUI"
     );
 
-    let agents_md = qcode_core::agents::load(&workspace)?;
+    let agents_md = qcode_core::agents::load(
+        qcode_kernel::config::config_dir().as_deref(),
+        &workspace,
+        &workspace,
+    )?;
     let skills = kernel.skills.clone();
     let skill_views = skill_views(&skills);
     let policy = kernel.policy;

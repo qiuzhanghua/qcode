@@ -835,6 +835,8 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                 pricing,
                                 network.clone(),
                                 snapshots.clone(),
+                                turn_agents_md.clone(),
+                                turn_skills.clone(),
                                 Some(on_child),
                             );
                             tools.extend([std::sync::Arc::new(

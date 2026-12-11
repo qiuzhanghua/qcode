@@ -1282,12 +1282,13 @@ fn ctrl_b_folds_the_newest_child_group() {
         }),
     ));
     assert_eq!(app.child_groups, vec!["child-1"]);
-    assert!(!app.child_group_folded("child-1"));
+    // 默认折叠：新组不在展开集合里。
+    assert!(app.child_group_folded("child-1"));
 
     press(&mut app, "ctrl-b");
-    assert!(app.child_group_folded("child-1"));
-    press(&mut app, "ctrl-b");
     assert!(!app.child_group_folded("child-1"));
+    press(&mut app, "ctrl-b");
+    assert!(app.child_group_folded("child-1"));
 }
 
 #[test]
@@ -1323,7 +1324,7 @@ fn subagents_command_lists_and_toggles_groups() {
 
     type_text(&mut app, "/subagents 1");
     assert_eq!(press(&mut app, "enter"), None);
-    assert!(app.child_group_folded("child-1"));
+    assert!(!app.child_group_folded("child-1"));
 }
 
 #[test]

@@ -209,10 +209,10 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(Color::Cyan),
         ));
     }
-    if !app.collapsed_children.is_empty() {
+    if !app.expanded_children.is_empty() {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(
-            "child folded",
+            "child shown",
             Style::default().fg(Color::Yellow),
         ));
     }

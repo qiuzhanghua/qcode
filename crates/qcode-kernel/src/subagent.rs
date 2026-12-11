@@ -38,11 +38,19 @@ pub struct EngineSubagent {
     network: Option<SharedNetwork>,
     snapshots: Option<SnapshotStore>,
     on_event: Option<ChildEventSink>,
+    /// Parent `AGENTS.md` snapshot, handed to the child so it works under the
+    /// same project rules as the parent.
+    agents_md: Option<String>,
+    /// Parent `# Skills` index snapshot; the child's `skill` tool loads bodies
+    /// on demand from the same registry it already has.
+    skills: Option<String>,
 }
 
 /// Build the runner used by the `subagent` tool. The caller extends the parent
 /// registry with `SubagentTool::new(runner)`; `tools` here is the *child*
-/// registry (no subagent tool). `on_event` forwards child progress to the
+/// registry (no subagent tool). `agents_md` / `skills` are the parent's
+/// instruction snapshots, copied into the child's system prompt so a delegation
+/// works under the same rules. `on_event` forwards child progress to the
 /// frontend; headless runs pass `None`.
 #[allow(clippy::too_many_arguments)]
 pub fn build(
@@ -57,6 +65,8 @@ pub fn build(
     pricing: Option<Pricing>,
     network: Option<SharedNetwork>,
     snapshots: Option<SnapshotStore>,
+    agents_md: Option<String>,
+    skills: Option<String>,
     on_event: Option<ChildEventSink>,
 ) -> Arc<dyn SubagentRunner> {
     Arc::new(EngineSubagent {
@@ -72,6 +82,8 @@ pub fn build(
         network,
         snapshots,
         on_event,
+        agents_md,
+        skills,
     })
 }
 
@@ -131,9 +143,10 @@ impl SubagentRunner for EngineSubagent {
             max_cost_usd: None,
             on_delta: None,
             context_window: self.context_window,
-            // Isolation: the child gets neither AGENTS.md nor the skills index.
-            agents_md: None,
-            skills: None,
+            // The child works under the parent's rules: the `AGENTS.md` and
+            // skills-index snapshots taken when the parent's turn started.
+            agents_md: self.agents_md.clone(),
+            skills: self.skills.clone(),
             network: self.network.clone(),
             // The child never receives images: its task is text.
             attachments: Vec::new(),

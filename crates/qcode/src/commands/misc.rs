@@ -68,7 +68,11 @@ pub(crate) async fn cmd_acp(
         &kernel.resolved.model,
         kernel.config.agent.max_cost_usd,
     )?;
-    let agents_md = qcode_core::agents::load(&workspace)?;
+    let agents_md = qcode_core::agents::load(
+        qcode_kernel::config::config_dir().as_deref(),
+        &workspace,
+        &workspace,
+    )?;
 
     tracing::info!(
         provider = %kernel.resolved.name,

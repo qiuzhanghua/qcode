@@ -179,7 +179,13 @@ impl Daemon {
         // 「文件系统根换成家目录」的规则，再读一次会得到没经过它的原值（见
         // [`launch_workspace`]）。
         let workspace = assembled.workspace.clone();
-        let agents_md = qcode_core::agents::load(&workspace).ok().flatten();
+        let agents_md = qcode_core::agents::load(
+            qcode_kernel::config::config_dir().as_deref(),
+            &workspace,
+            &workspace,
+        )
+        .ok()
+        .flatten();
         Self {
             assembled,
             driver: ScheduleDriver::new(qcode_driver::runtime::Clock::new(beat)),
@@ -209,7 +215,13 @@ impl Daemon {
     /// 安全的。这一点由调用点保证，不在这里猜。
     pub fn reload(&mut self, assembled: Assembled) {
         self.workspace = assembled.workspace.clone();
-        self.agents_md = qcode_core::agents::load(&self.workspace).ok().flatten();
+        self.agents_md = qcode_core::agents::load(
+            qcode_kernel::config::config_dir().as_deref(),
+            &self.workspace,
+            &self.workspace,
+        )
+        .ok()
+        .flatten();
         self.assembled = assembled;
     }
 

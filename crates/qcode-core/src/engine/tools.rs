@@ -456,6 +456,21 @@ pub(crate) fn summarize_call(name: &str, args: &Value) -> String {
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string(),
+        // 与 UI 侧同规则：任务描述单独收紧到提示性长度（见 ui-state 的
+        // `SUBAGENT_TASK_CHARS`），审批弹窗不显示一大段任务文本。
+        "subagent" => {
+            const SUBAGENT_TASK_CHARS: usize = 48;
+            let task = args
+                .get("task")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let clipped = task.chars().take(SUBAGENT_TASK_CHARS).collect::<String>();
+            if task.chars().count() > SUBAGENT_TASK_CHARS {
+                format!("{clipped}…")
+            } else {
+                clipped
+            }
+        }
         "read_file" | "write_file" | "edit_file" | "list_dir" => args
             .get("path")
             .and_then(|value| value.as_str())

@@ -144,7 +144,11 @@ pub(crate) async fn cmd_run(
         "provider resolved"
     );
 
-    let agents_md = qcode_core::agents::load(&workspace)?;
+    let agents_md = qcode_core::agents::load(
+        qcode_kernel::config::config_dir().as_deref(),
+        &workspace,
+        &workspace,
+    )?;
     if agents_md.is_some() {
         tracing::info!("loaded AGENTS.md from the workspace root");
     }
@@ -273,6 +277,8 @@ pub(crate) async fn cmd_run(
         pricing,
         network.clone(),
         Some(snapshots.clone()),
+        agents_md.clone(),
+        skills.prompt_section(),
         None,
     );
     tools.extend([Arc::new(SubagentTool::new(runner)) as Arc<dyn Tool>]);

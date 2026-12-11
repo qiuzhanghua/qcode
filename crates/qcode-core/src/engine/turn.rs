@@ -527,7 +527,6 @@ where
         // Read from the registry rather than from `RunOptions` so every
         // frontend and every sub-agent gets them without extra wiring.
         let mut system = system_prompt(
-            options.agents_md.as_deref(),
             options.skills.as_deref(),
             &mcp_prompts,
             todos.as_deref().unwrap_or(&[]),
@@ -544,11 +543,29 @@ where
             system.push_str(SCHEDULED_HEADLESS_NOTICE);
         }
         // Measured before the request takes ownership of the string.
-        let system_tokens = compact::estimate_text_tokens(&system);
+        let mut system_tokens = compact::estimate_text_tokens(&system);
+
+        // 工作区指令（AGENTS.md）以指导性 user 消息注入，每次请求现注入：
+        // 压缩与续轮重建的 messages 不受影响，也不污染消息本体（否则下一轮
+        // 会再插一条、越积越多）。它排在对话最前，但声明不覆盖用户指令；
+        // 注入成本与 MCP `instructions` 一样计入状态栏。
+        let mut request_messages = messages.clone();
+        if let Some(text) = options.agents_md.as_deref() {
+            let section = super::agents_section(text);
+            system_tokens += compact::estimate_text_tokens(&section);
+            request_messages.insert(
+                0,
+                Message {
+                    role: Role::User,
+                    blocks: vec![ContentBlock::Text { text: section }],
+                    tool_call_id: None,
+                },
+            );
+        }
         let request = CompletionRequest {
             model: options.model.to_string(),
             system,
-            messages: messages.clone(),
+            messages: request_messages,
             tools: ctx.tools.specs(),
             max_output_tokens: None,
         };

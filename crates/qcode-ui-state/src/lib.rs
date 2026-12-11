@@ -380,6 +380,11 @@ fn activated_skill(text: &str) -> Option<&str> {
     Some(&rest[..end])
 }
 
+/// 子代理任务描述在折叠行里的截断上限。任务描述是自然语言长句，其他
+/// 工具的摘要（命令、路径）通常只有几十字符；同一 76 字符阈值下子代理
+/// 几乎总是顶满，观感比其它工具长得多。这里单独收紧到提示性长度。
+const SUBAGENT_TASK_CHARS: usize = 48;
+
 pub fn summarize_call(name: &str, arguments: &serde_json::Value) -> String {
     let raw = match name {
         "run_shell" => arguments
@@ -387,6 +392,20 @@ pub fn summarize_call(name: &str, arguments: &serde_json::Value) -> String {
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string(),
+        // 子代理的任务描述就是它的摘要；整个参数 JSON（含 max_turns 等）只会
+        // 让折叠行显示一段不读的机器文本。
+        "subagent" => {
+            let task = arguments
+                .get("task")
+                .and_then(|value| value.as_str())
+                .unwrap_or_default();
+            let clipped = task.chars().take(SUBAGENT_TASK_CHARS).collect::<String>();
+            if task.chars().count() > SUBAGENT_TASK_CHARS {
+                format!("{clipped}…")
+            } else {
+                clipped
+            }
+        }
         "read_file" | "write_file" | "edit_file" | "list_dir" => arguments
             .get("path")
             .and_then(|value| value.as_str())
