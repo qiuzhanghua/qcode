@@ -605,40 +605,64 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
     let show_process = !shell.ui.collapse_all;
 
     if has_process && show_process {
-        // Build the running-time label *at render time* so it ticks in sync
-        // with the existing 200ms waiting_ticker (which already calls
-        // cx.notify() while a turn is live). Once the turn ends the duration
-        // is sealed from Turn::ended_at and stays fixed.
-        // 整段执行过程（含所有 step）的总用时，显示在过程区顶部：运行中实时
-        // 累计，结束后固定。步骤自身的耗时不再逐行展示（ADR：分步展示）。
-        let total_label = if turn.running() {
-            let now = time::OffsetDateTime::now_utc();
-            let live = (now - turn.started_at).max(time::Duration::ZERO);
-            qcode_i18n::trp("app.elapsed.task_running", &[format_elapsed(live)])
-        } else {
+        // 整段执行过程（含所有 step）的总用时，显示在过程区顶部。运行中
+        // 不渲染这一行：对话流尾部的「工作中，用时」实时指示已足够，两处
+        // 重复反而冗赘；Turn 结束后这里固定显示终态状态与用时（ADR：分步
+        // 展示）——完成/已停止/异常中断/预算暂停各自成文。
+        let status_label = |key: &'static str, plain: &'static str| -> String {
             turn.duration()
-                .map(|d| qcode_i18n::trp("app.elapsed.task_done", &[format_elapsed(d)]))
-                .unwrap_or_else(|| qcode_i18n::tr("app.elapsed.task_done_plain").into_owned())
+                .map(|d| qcode_i18n::trp(key, &[format_elapsed(d)]))
+                .unwrap_or_else(|| qcode_i18n::tr(plain).into_owned())
+        };
+        let total_label: Option<String> = if turn.running() {
+            None
+        } else {
+            // 老日志（schema v14 前）无 status 时兜底为完成态。
+            match turn.status {
+                Some(qcode_core::event::TurnStatus::Completed) => Some(status_label(
+                    "app.elapsed.task_done",
+                    "app.elapsed.task_done_plain",
+                )),
+                Some(qcode_core::event::TurnStatus::Cancelled) => Some(status_label(
+                    "app.elapsed.task_stopped",
+                    "app.elapsed.task_stopped_plain",
+                )),
+                Some(qcode_core::event::TurnStatus::Failed) => Some(status_label(
+                    "app.elapsed.task_failed",
+                    "app.elapsed.task_failed_plain",
+                )),
+                Some(qcode_core::event::TurnStatus::Paused) => Some(status_label(
+                    "app.elapsed.task_paused",
+                    "app.elapsed.task_paused_plain",
+                )),
+                None => Some(status_label(
+                    "app.elapsed.task_done",
+                    "app.elapsed.task_done_plain",
+                )),
+            }
         };
 
         // 分步渲染：新日志（schema v14+）带 `step` 坐标，把执行过程拆成
         // 每个 step 一个子折叠单元；老日志（`steps` 空）退回单个大容器。
         if !turn.steps.is_empty() {
             let mut units = div().flex().flex_col().gap_0().w_full().items_start();
-            // 总用时行固定在过程区顶部，位于所有 step 折叠条之上。
-            units = units.child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .justify_start()
-                    .gap_1()
-                    .px_6()
-                    .py_1()
-                    .text_size(sp(SECONDARY_SIZE))
-                    .text_color(rgb(0x888888))
-                    .child(total_label),
-            );
+            // 总用时行固定在过程区顶部，位于所有 step 折叠条之上；仅 Turn
+            // 结束后显示（运行中的实时用时由对话流尾部的「工作中」指示承担）。
+            if let Some(total_label) = &total_label {
+                units = units.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .justify_start()
+                        .gap_1()
+                        .px_6()
+                        .py_1()
+                        .text_size(sp(SECONDARY_SIZE))
+                        .text_color(rgb(0x888888))
+                        .child(total_label.clone()),
+                );
+            }
             // 重试指示行与总用时行同级：引擎在第一个 token 前失败并正在退避
             // 重试时显示（倒计时每秒重算，turn 收口后随 retry 状态一起消失）。
             if turn.running() && shell.ui.app.retry.is_some() {
@@ -830,9 +854,10 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     }
                 })
                 .child(process_title)
-                // 顶部总用时行：运行中显示「运行中，用时 X」，结束后固定为
-                // 「运行完成，用时 X」（ADR：分步展示）。
-                .child(total_label)
+                // 顶部总用时行：仅 Turn 结束后固定显示「运行完成，用时 X」
+                // （ADR：分步展示）；运行中的实时用时由对话流尾部的「工作中」
+                // 指示承担，这里不重复渲染。
+                .children(total_label)
                 .child(conversation_icon(if process_open {
                     IconName::ChevronDown
                 } else {
