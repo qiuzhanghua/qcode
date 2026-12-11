@@ -212,22 +212,26 @@ fn child_agent_progress_is_rendered_nested() {
     ));
 
     let screen = draw(&app, 100, 20);
-    assert!(screen.contains("↳"), "nested marker missing:\n{screen}");
+    // 子代理默认折叠：父行带「N nested (folded)」，子内容不占屏。
+    assert!(
+        screen.contains("3 nested (folded)"),
+        "parent row lacks the folded count:\n{screen}"
+    );
+    assert!(!screen.contains("child says hi"), "{screen}");
+
+    // Ctrl-B (or /subagents N) 展开**只这一组**，此时才看得见子事件。
+    app.toggle_child_group("child-1");
+    let screen = draw(&app, 100, 20);
     assert!(screen.contains("child says hi"), "{screen}");
     assert!(screen.contains("read_file"), "{screen}");
     assert!(screen.contains("a.txt"), "{screen}");
-    assert!(
-        screen.contains("3 nested"),
-        "parent row lacks count:\n{screen}"
-    );
+    assert!(screen.contains("child shown"), "{screen}");
 
-    // Ctrl-B (or /subagents N) folds only this group.
+    // 再按一次收回折叠：默认态与 toggle 是一次对合。
     app.toggle_child_group("child-1");
     let screen = draw(&app, 100, 20);
     assert!(!screen.contains("child says hi"), "{screen}");
-    assert!(!screen.contains("read_file"), "{screen}");
     assert!(screen.contains("3 nested (folded)"), "{screen}");
-    assert!(screen.contains("child folded"), "{screen}");
 }
 
 #[test]
