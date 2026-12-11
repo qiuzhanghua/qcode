@@ -50,7 +50,7 @@ xim-ctext = { path = "vendor/xim-ctext" }
 # 此前 fork 的两个补丁（IsWindow 守卫 / HLSL 门控）已由上游修复。参见 README 历史。
 
 [workspace.package]
-version = "0.24.1"
+version = "0.25.0"
 edition = "2024"
 license = "MIT"
 # The floor is deliberately the version every entry point already uses: the

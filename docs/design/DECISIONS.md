@@ -14700,3 +14700,120 @@ goal 继续（`goal_update(edit, max_goal_rounds)`），如果配置是天花板
 - 不做跨会话继承 goal：新会话从空开始。
 - 不把 goal 写进暂停恢复（`PauseInfo`）的路径：goal 是横向贯穿 turn 的，不是一次暂停。
 - 不动 `CONFIG_VERSION`：`[goal]` 整段可选，老文件照读。
+
+## ADR-0113：引导分三层，`AGENTS.md` 走消息不进系统提示词，子代理继承快照（2026-12-11）
+
+**状态**：已实施（2026-12-11）。实现规格见 [AGENT-GUIDANCE.md](./AGENT-GUIDANCE.md)。
+
+### 背景：系统提示词原本是一句占位符
+
+`engine/mod.rs` 的 `SYSTEM_PROMPT` 原文只有一句 "You are QC, a coding agent. Be concise.
+Use the available tools when they are needed, and verify your work before finishing."，
+注释自述「Replace it once the prompt layer exists」。模型除工具 schema 外拿不到任何行为
+引导：不知道何时用 `subagent` / `create_goal` / `ask_user`，不知道先读文件再动手，不知道
+改完要跑验证。同时 `agents.rs` 的 `AGENTS.md` 加载机制早已就绪，但本仓库根目录没有这个
+文件，内置技能目录也是空的——三层机制齐了壳，没有内容。
+
+症状不是「答得不好」，而是**耗时长**：模型在不了解仓库的情况下反复 grep / 读文件试错，
+或者改完不验证就宣称完成。
+
+### §1 三层各司其职，合并会两边都坏
+
+| 层 | 内容 | 生命周期 | 落地位置 |
+|---|---|---|---|
+| 行为准则 | 「怎么工作」：规划 / 验证 / 效率 / 语言 | 随产品发布，所有会话 | `SYSTEM_PROMPT` 常量 |
+| 项目指令 | 本仓库「怎么工作」：命令 / 布局 / 约定 | 按 workspace 注入 | `AGENTS.md` |
+| 仓库技能 | 诀窍：何时用、怎么做，按需加载 | `<workspace>/.qcode/skills/` | SKILL.md |
+
+合并成一个巨大系统提示词的坏处是**双份**的：通用提示词被项目事实污染（换个仓库就错），
+项目事实被通用文本稀释（模型抓不住重点）。分开之后每一层都能单独演进——改行为准则不动
+任何仓库，加技能不动一行代码。
+
+### §2 `AGENTS.md` 作为一条 user 消息注入，而不是拼进 system prompt
+
+这是本次与原型最大的偏离，也是最值得记下的一条。
+
+`system_prompt()` 原本把 `AGENTS.md` 拼在 `SYSTEM_PROMPT` 之后。改成**每请求一条带标记的
+user 消息**（`agents_section`）之后：
+
+- **权威层级正确**：系统提示词说「怎么工作」，用户消息说「本仓库怎么工作」。模型对 user
+  消息的服从度高，但 user 消息**低于**系统提示词——所以仓库里的 `AGENTS.md` 无法越过行为
+  准则（例如「不要伪造结果」）去指挥模型。拼进 system prompt 时两者同级，仓库文件就有
+  机会覆盖产品准则。
+- **缓存友好**：`SYSTEM_PROMPT` + 技能索引是稳定前缀，`AGENTS.md` 随 workspace 变。
+  分成两段后，换仓库不使稳定前缀失效。
+- **预算独立**：`AGENTS.md` 有 32KiB 上限，不够时可以截断并附注（§4），不会挤掉行为准则。
+
+代价是每次请求多一条消息。可接受：它本来就每次请求都在。
+
+### §3 三级发现，总预算仍是 32KiB
+
+`agents::load(config_dir, workspace, cwd)` 按顺序合并：
+
+1. `<config_dir>/AGENTS.md` —— 用户的个人规则，跨所有仓库
+2. `<workspace>/AGENTS.md` —— 工程规则
+3. `<workspace>/…/<cwd>/AGENTS.md` —— 从工程根到当前目录之间每一层的子工程规则
+
+**顺序即权威**：后面的更贴近当下工作，`load` 把靠后的放在合并文本后面（贴近对话尾部）。
+
+这条**超出了 `AGENT-GUIDANCE.md` §5.4 的原计划**（原文把嵌套 / 全局发现列为「后续，本期
+不做」）。实施时提前做了，理由是：单文件模型下「用户在 `~/.config/qcode/AGENTS.md` 写的
+规则」无处存放，而这是最自然的诉求。提前做的前提是安全边界不退化——见 §4。
+
+总预算是**合并后**的 32KiB，不是每个文件 32KiB：否则三级各 32KiB 就是 96KiB。超额时从头
+截断并追加一条 `core.err.agents.truncated` 说明，**不静默**——静默截断会让用户以为规则
+生效了。
+
+### §4 安全边界逐层适用，不因为层级多就放松
+
+每个文件独立过 `read_checked`：必须是常规文件、**拒 symlink**（`symlink_metadata` 判
+`file_type().is_symlink()`）、单文件 ≤32KiB。嵌套目录由 `cwd.strip_prefix(workspace)` 推出，
+**cwd 在 workspace 之外时返回空**——不能让 `../` 把工程外的文件拉进来。
+
+为什么拒 symlink：`AGENTS.md` 会直接进模型上下文，一个指向 `/etc/shadow` 或远程挂载的
+符号链接就是把任意文件读进提示词的通道。逐层检查是必要的，因为「根目录不是 symlink」不
+蕴含「子目录里的不是」。
+
+### §5 子代理继承父会话的指令快照
+
+`kernel/subagent.rs::build()` 新增 `agents_md` / `skills` 两个参数，`EngineSubagent` 把它们
+拷进子会话的 `build` 调用。**继承的是父会话 turn 开始时的快照，不是实时重读**——与父会话
+同语义，也避免「子代理跑着跑着规则变了」。
+
+为什么值得花这几 KiB：委托的整个前提是子代理在**同一套规则**下工作。父代理带着「本仓库
+用 `make check` 验证」干活，子代理却在盲跑、拿 `cargo build` 当验证，产出的结果父代理还得
+再检查一遍——省下的上下文又赔回去了。
+
+子代理**仍然**没有 `subagent` / `schedule` / `ask_user` / `goal` 工具（ADR-0059 / ADR-0112
+的理由不变）：`skill` 工具保留，子代理可以自行激活技能，因为读技能正文是纯增量。
+
+### §6 内置技能进 `qcode-kernel/template/`，不进 `.qcode/skills/`
+
+`qcode-conventions` 与 `qcode-verify` 是**产品自带的**技能，用 `rust-embed` 打进二进制
+（`template/skill/<name>/SKILL.md`），与 Provider / MCP 模板同一套机制。放在 workspace 的
+`.qcode/skills/` 里是错的：那是**用户**放自己技能的地方，产品升级不该往里写文件。
+
+技能正文用中文，`description` 进索引。理由同 ADR-0112 §4 的分工：索引与正文是给人读的
+诀窍，不是跨模型的行为准则。
+
+### §7 验证
+
+- 提示词防退化：`engine/tests.rs` 断言 `SYSTEM_PROMPT` 含 Workflow / Verification /
+  Efficiency / Language 四段且长度过下限。 → `engine::tests::system_prompt_carries_the_behaviour_guidance`
+- `AGENTS.md` 不再拼进 system prompt：无参数时 `system_prompt()` 逐字节等于
+  `SYSTEM_PROMPT`。 → `engine::tests::skills_and_mcp_are_appended_to_the_system_prompt`
+- 三级发现顺序： → `agents::tests::global_comes_first_then_project`、
+  `nested_file_lands_between_workspace_and_cwd`
+- 安全边界： → `agents::tests::*`（symlink / 超限 / 缺失 / 空白）
+- 子代理继承： → `qcode-kernel/tests/subagent_inherits.rs`
+  `child_session_carries_the_parent_instructions`（断言子会话请求里的 system prompt 含
+  父会话的 `AGENTS.md` 与技能索引）
+- 内置技能可发现： → `template::tests::builtin_skill_packages_materialise`（断言
+  `template/skill/` 下每个包都能落出文件）
+
+### 本 ADR 不做
+
+- 不做 `AGENTS.md` 的目录级豁免 / 忽略文件：要排除就改内容，不加第二套发现规则。
+- 不做嵌套深度上限：由 32KiB 总预算自然封顶。
+- 不把技能正文也继承给子代理（只继承索引）：正文按需加载，继承全文等于每次委托都付一遍。
+- 不动 `CONFIG_VERSION`、事件 schema、工具契约：这层全是提示词与配置发现。
