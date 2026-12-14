@@ -12,7 +12,7 @@ use qcode_core::scheduler::DriverStatus;
 use qcode_core::store::SessionStore;
 use qcode_core::tool::{ToolContext, ToolRegistry};
 use qcode_providers::MockProvider;
-use qcode_tools::subagent::{SubagentRequest, SubagentRunner};
+use qcode_tools::subagent::SubagentRequest;
 use tokio_util::sync::CancellationToken;
 
 #[tokio::test]

@@ -1,5 +1,121 @@
 # Changelog
 
+## 0.25.0 — 2026-12-11
+
+**引导层从占位符变成三层**：系统提示词重写成行为准则、`AGENTS.md` 扩成三级发现并改为按
+请求注入、子代理继承父会话指令、附两个内置技能模板。另有三处界面改动（执行过程顶部按终态
+显示状态、答案复制改选中右键菜单、任务列表按活跃度排序）。**没有破坏性变更**：
+`CONFIG_VERSION` 仍是 2，事件 schema 仍是 14，工具契约与配置键都没动。
+
+### 为什么是 minor 而不是 patch
+
+- **重写了 `SYSTEM_PROMPT`**：从一句占位符（"You are QC, a coding agent. Be concise…"）
+  换成约 30 行的行为准则，分 Workflow / Verification / Efficiency / Language 四段。
+  这改变**每一次会话**的模型行为——0.23.0 把「新增系统级能力」定为 minor，判据就是它。
+- **`AGENTS.md` 从「只读工程根单文件」扩成三级发现**：用户级 → 工程级 → 嵌套，总预算
+  仍是 32KiB。这是新增的用户可见入口，不是修错。
+- 新增两个内置技能模板、子代理指令继承、GUI 子代理折叠——都是新能力而非修缺陷。
+- 决策记录：[ADR-0113](./docs/design/DECISIONS.md)。
+
+### 系统提示词：从占位符到行为准则
+
+原文只有一句，注释自述「Replace it once the prompt layer exists」。模型除工具 schema 外
+拿不到任何引导：不知道何时用 `subagent` / `create_goal` / `ask_user`，不知道先读文件再
+动手，不知道改完要验证。症状不是「答得不好」而是**耗时长**——在不了解仓库的情况下反复
+grep / 读文件试错。
+
+新提示词只写「怎么工作」，不写项目事实（那是 `AGENTS.md` 的活）：
+
+| 段 | 约束 |
+|---|---|
+| Workflow | 先读文件再动手；多步任务用 `todo_write` 摆出来；长任务用 `create_goal`；要人决策时 `ask_user` 而不是猜 |
+| Verification | 改完跑对应检查再宣称完成；报告真正跑过的命令；工具结果与假设冲突时重读源码而不是重试同一调用 |
+| Efficiency | 定向搜索优于广扫；不要重复同一个未变的调用；输出量与步骤相称 |
+| Language | 用用户的语言回复 |
+
+### `AGENTS.md`：三级发现，且**不进**系统提示词
+
+`agents::load(config_dir, workspace, cwd)` 按顺序合并三级，总预算 32KiB（不是每级各 32KiB）：
+
+1. `<config_dir>/AGENTS.md` —— 用户的个人规则，跨所有仓库
+2. `<workspace>/AGENTS.md` —— 工程规则
+3. `<workspace>/…/<cwd>/AGENTS.md` —— 工程根到当前目录之间每一层的子工程规则
+
+两个关键决定（ADR-0113 §2 / §4）：
+
+- **按请求注入一条 user 消息，而不是拼进 system prompt。** 拼进 system prompt 时仓库
+  文件与产品准则同级，就有机会覆盖「不要伪造结果」这类准则；作为 user 消息则**低于**
+  系统提示词。附带好处是稳定前缀（`SYSTEM_PROMPT` + 技能索引）不随 workspace 变，
+  换仓库不失效。
+- **安全边界逐层适用**：每个文件独立检查常规文件、**拒 symlink**、≤32KiB；cwd 在
+  workspace 之外时嵌套发现返回空（不让 `../` 把工程外的文件拉进来）。超额时从头截断
+  并附一条 `core.err.agents.truncated` 说明，**不静默**——静默截断会让人以为规则生效了。
+
+### 子代理继承父会话的指令
+
+`kernel/subagent.rs::build()` 新增 `agents_md` / `skills` 两个参数，`EngineSubagent` 把父
+会话 turn 开始时的快照拷进子会话。委托的前提是子代理在**同一套规则**下工作：父代理带着
+「本仓库用 `make check` 验证」干活、子代理却拿 `cargo build` 当验证，产出的结果还得再检查
+一遍，省下的上下文又赔回去了。
+
+继承的是**快照**不是实时重读（与父会话同语义）。子代理仍没有 `subagent` / `schedule` /
+`ask_user` / `goal` 工具；`skill` 保留——读技能正文是纯增量。
+
+### 两个内置技能
+
+`qcode-conventions`（本仓库编码约定）与 `qcode-verify`（完成前验证清单），用 `rust-embed`
+打进二进制（`qcode-kernel/template/skill/<name>/SKILL.md`），与 Provider / MCP 模板同一套
+机制。**不放** `.qcode/skills/`：那是用户放自己技能的地方，产品升级不该往里写文件。
+
+### 执行过程顶部按终态显示状态与用时
+
+运行中隐藏（避免抖动），结束后固定显示：运行完成 / 已停止 / 异常中断 / 预算暂停，各带
+总用时与无时长的兜底文案（`gui.transcript.stopped*` / `failed*` / `paused*`）。
+
+### 答案复制改选中右键菜单
+
+以前是「复制整轮答案（markdown 转纯文本）」，但用户实际想复制的是**选中那一句**。改为：
+执行过程与执行结果构成窗口唯一的可选面，右键只在有文本选中时弹菜单（复制选中 / 全选），
+无选中则不误弹。菜单放最后、跟随鼠标位置、靠右缘回收。
+
+**这删掉了 `copy_text` 模块的两个纯函数**（`plain_text_from_markdown`、`turn_copy_text`），
+原本由 `tests/copy_text.rs` 覆盖。新路径依赖 `TextSelection` + 真实窗口，而 `qcode-gui`
+的测试拉不起窗口（`spike.rs` 的注释记着 gpui-kit 会撑爆 rustc 栈），所以这块**现在没有
+自动化覆盖**，靠 `docs/design/DECISIONS.md` 里的手工清单。记在这里是为了记下这个空洞。
+
+### 任务列表按活跃度排序
+
+侧栏任务列表从「按 id」改成「最近活跃在前」：索引表加 `last_active` 列（RFC 3339，来自
+日志尾事件），`ORDER BY last_active DESC, id DESC`。老索引带 `ALTER TABLE … DEFAULT ''`
+迁移照用，缺列的历史行排序时靠后，直到索引从日志重建。另外「新建任务」直接跳到空白任务、
+侧栏滚动条可见。
+
+### 这批提交又只推了 gitee（第三次）
+
+这 5 个提交（`c1bbb8a` / `3663717` / `df48fff` / `3c97ee3` / `d8fab4e`）有一段时间只推了
+gitee，GitHub 的 `main` 停在 `22a6e61`（0.24.1），CI 一次没跑过——结果三处破损，两处
+**直接编译不过**：
+
+- `qcode-kernel/src/subagent.rs` 两个单测没跟 `build()` 的新签名（加了 `agents_md` /
+  `skills`）：12 个参数传给要 14 个的函数（E0061），其中一处还把 `Some(sink)` 塞进了
+  `agents_md` 的位置（E0308）
+- `tests/subagent_inherits.rs` 的 `SubagentRunner` 是未使用 import，`-D warnings` 直接红
+- `tests/copy_text.rs` 整条失效（模块已删，函数不存在）
+- `qcode-tui` 的 `child_agent_progress_is_rendered_nested` 按旧行为写的：语义反转了
+  （`collapsed_children` → `expanded_children`，子代理改为**默认折叠**、状态栏 `child
+  folded` → `child shown`）
+
+0.24.1 刚为同一件事写过一次，这是第三次。已经推两端让 CI 补跑。要根治得靠流程而不是
+记性：**tag 之前确认两端 `main` 指同一 commit**，别只看 gitee。
+
+### 验证
+
+- workspace 全量：**1735** 项通过
+- `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources / advisories 四项全过
+- 双语 golden 92 项通过
+- **空洞**：`copy_text` 的纯函数覆盖随模块一起消失，新复制路径无自动化测试（见上）
+
 ## 0.24.1 — 2026-12-10
 
 五处 `fix` 加一处界面新增：**点「停止」不再崩溃**、**上下文压缩不再原地打转到把回合

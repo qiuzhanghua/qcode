@@ -1,6 +1,7 @@
 # Agent 行为引导（Agent Guidance）
 
-> 状态：草稿，待评审
+> 状态：**已实施**（2026-12-11）。决策记录见 [DECISIONS.md](./DECISIONS.md) ADR-0113。
+> 本文件保留为实现规格与背景论证；与代码不一致处以 ADR-0113 与代码为准。
 > 范围：三层引导落地——系统提示词升级、仓库 `AGENTS.md`、内置项目技能；外加子代理继承指令。
 > 关联：[SKILLS.md](./SKILLS.md)、[STEP-AND-GOAL.md](./STEP-AND-GOAL.md)、[DECISIONS.md](./DECISIONS.md) §1（Clean room）、[TEMPLATES.md](./TEMPLATES.md)
 
@@ -48,14 +49,20 @@
 
 ## 3. 现状与已有机制
 
+> 本节记录**动手前**的现状（2026-12-11 早），保留以说明改动的出发点。现行为见 §5 与
+> ADR-0113，尤其是 §5.1 之后的一条：`AGENTS.md` 最终**没有**拼进 `system_prompt()`。
+
 - **提示词组合**：`engine/mod.rs::system_prompt()` 按固定顺序拼接
-  `SYSTEM_PROMPT` → `# AGENTS.md` → skills 索引 → MCP instructions → todo 段；
+  `SYSTEM_PROMPT` → skills 索引 → MCP instructions → todo 段；
   todo 每轮重算。改 `SYSTEM_PROMPT` 不动拼接逻辑。
-- **指令加载**：`agents.rs::load(workspace)` 返回 `Option<String>`，缺失/空白为 `None`。
+  （实施时 `# AGENTS.md` 段被移出这里，改为每请求一条 user 消息——见 ADR-0113 §2。）
+- **指令加载**：`agents.rs::load(config_dir, workspace, cwd)` 合并三级 `AGENTS.md`，
+  缺失/空白跳过，全空时返回 `None`。
 - **技能**：SKILLS.md §2 发现根（含 project `.qcode/skills/`）、§4 渐进披露
   （`# Skills` 索引 16KiB → `skill` 工具激活）、§7 技能不改变审批。
 - **子代理**：`kernel/subagent.rs` 构造子会话，注册表剔除 `subagent`（单层嵌套）、
-  `schedule` / `ask_user` / `goal`；子会话目前不继承任何指令。
+  `schedule` / `ask_user` / `goal`；子会话~~目前不继承任何指令~~现在继承父会话的
+  `AGENTS.md` 与技能索引快照（ADR-0113 §5）。
 
 ## 4. 设计决策
 
@@ -150,9 +157,11 @@ Language
 
 - **子代理继承（本期做，见 D4）**：`kernel/subagent.rs` 将 `agents_md: None, skills: None`
   改为复制父会话的快照；剔除 `schedule` / `ask_user` / `goal` 的逻辑不变。
-- **嵌套 / 全局 `AGENTS.md`（后续）**：现 `agents.rs` 只读根目录单文件。扩展为
-  「全局 + 嵌套发现」需重新设计发现顺序、预算分摊与安全边界（嵌套文件同样不可信，
-  symlink 拒绝须覆盖每一层）。本期不做——先在单文件模型上验证价值，避免提前叠加复杂度。
+- **嵌套 / 全局 `AGENTS.md`（已提前实施，见 ADR-0113 §3）**：原计划「本期不做」，实施时
+  做了，因为单文件模型下「用户级规则」无处存放。现 `agents.rs::load(config_dir, workspace,
+  cwd)` 按「用户级 → 工程级 → 嵌套（工程根到 cwd，逐层）」合并，**总**预算仍 32KiB（不是
+  每个文件 32KiB），超额截断并附注。安全边界逐层适用：每个文件独立检查常规文件、拒
+  symlink、≤32KiB；cwd 在 workspace 之外时嵌套发现返回空。
 
 ## 6. 边界与安全
 

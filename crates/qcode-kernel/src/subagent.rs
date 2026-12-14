@@ -252,6 +252,10 @@ mod tests {
             }),
             None,
             None,
+            // 继承行为由 `tests/subagent_inherits.rs` 端到端覆盖；这里用的是
+            // 「什么都没有」那一路，与改动前的盲跑语义一致。
+            None,
+            None,
             Some(sink),
         );
 
@@ -328,6 +332,8 @@ mod tests {
             workspace.path(),
             "mock-1",
             Some(128_000),
+            None,
+            None,
             None,
             None,
             None,
