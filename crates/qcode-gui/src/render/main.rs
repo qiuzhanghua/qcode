@@ -741,16 +741,66 @@ impl Shell {
         }
     }
 
-    /// 预算/轮次超限提示的可见条件：引擎写入了 `budget_hint`、回合在跑、
-    /// 未暂停、且这个任务没被用户忽略过。
+    /// The value the limit card shows. Two sources, one card:
+    /// 撞上限暂停（配多少就是多少，pause 补上「已用 N/M 轮」），以及长对话
+    /// 轮数超过配置的 `max_turns`（用户消息条数，原「对话超过 N 轮」提示）。
+    fn round_hint_value(&self) -> Option<qcode_core::event::BudgetHint> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|id| self.round_hint_dismissed_tasks.contains(id))
+        {
+            return None;
+        }
+        // 撞上限暂停才显示暂停数值。仅当暂停的 turn 仍是最后一个 turn 时显示——
+        // 其后已有新回合（续跑/新消息）的话，旧暂停卡不该在后续回合结束后
+        // 又冒出来。
+        let index = self.ui.app.paused_turn_index();
+        if let Some(index) = index {
+            if index + 1 != self.ui.app.turns.len() {
+                // 暂停回合已被后续回合盖过，回落到下面的长对话判断。
+            } else if let Some(pause) = &self.ui.app.turns[index].pause {
+                return match pause.limit {
+                    qcode_core::event::PauseLimit::Turns(max) => {
+                        Some(qcode_core::event::BudgetHint {
+                            turns: pause.used.turns,
+                            max_turns: max,
+                            cost_usd: pause.used.cost_usd,
+                            max_cost_usd: None,
+                            window: pause.window,
+                        })
+                    }
+                    qcode_core::event::PauseLimit::Usd(max) => {
+                        Some(qcode_core::event::BudgetHint {
+                            turns: pause.used.turns,
+                            // 纯成本上限没有「轮」可数：`limit_line` 对 0 跳过轮数段。
+                            max_turns: 0,
+                            cost_usd: pause.used.cost_usd,
+                            max_cost_usd: Some(max),
+                            window: pause.window,
+                        })
+                    }
+                };
+            }
+        }
+        // 长对话提示：对话轮数（用户消息条数）超过配置的 max_turns。
+        let turns = self.ui.app.turns.len() as u32;
+        if turns > self.round_hint_threshold {
+            return Some(qcode_core::event::BudgetHint {
+                turns,
+                max_turns: self.round_hint_threshold,
+                cost_usd: self.ui.app.status.cost_usd,
+                max_cost_usd: None,
+                window: 1,
+            });
+        }
+        None
+    }
+
+    /// 超限提示的可见条件：撞上限暂停时有提示值，且这个任务没被
+    /// 用户忽略过（只在撞上限时提示，没有提前预告）。
     fn round_hint_visible(&self) -> bool {
-        self.ui.app.budget_hint.is_some()
-            && self.ui.app.status.running
-            && self.ui.app.paused_turn().is_none()
-            && !self
-                .active
-                .as_ref()
-                .is_some_and(|id| self.round_hint_dismissed_tasks.contains(id))
+        self.round_hint_value().is_some()
     }
 
     /// 当前应显示哪张提醒卡片：六类卡片各报「现在有没有内容」，仲裁器挑出
@@ -795,23 +845,18 @@ impl Shell {
                 .flatten()
             })
             .sum();
-        // 预算提示由引擎在跨过 75% 时写出的 `budget_hint` 驱动，不再自己数
-        // turn 卡（那是用户消息条数，与 `max_turns` 的「单条消息内的模型调用
-        // 数」不是同一件事，ADR-0060 §1.3）。暂停后由对话流里的暂停卡片接管，
-        // 两处不重复提示。
-        //
-        // 只在回合跑着的时候显示：提示的语义是「这一轮快撞上限了」，回合结束后
-        // 它就不再成立（撞上了有暂停卡片）。少了这个条件，回放一个几天前暂停过
-        // 的会话会把当时的 `已用 N/M 轮` 一直挂在界面上，哪怕 `[agent] max_turns`
-        // 早已改过、当前这一轮一次工具都没调。
-        let round_hint = self.ui.app.budget_hint.clone().filter(|_| {
-            self.ui.app.status.running
-                && self.ui.app.paused_turn().is_none()
-                && !self
-                    .active
-                    .as_ref()
-                    .is_some_and(|id| self.round_hint_dismissed_tasks.contains(id))
-        });
+        // 撞上限暂停时提示（配多少就是多少）。此时数值来自暂停信息
+        // （已用 64/64 轮）；长对话超过配置 max_turns 时提示「已用 N/M 轮」
+        // （N = 用户消息条数，M = max_turns）。回放一个几天前暂停过的会话会
+        // 把这时的 `已用 N/M 轮` 挂在界面上，哪怕 `[agent] max_turns` 早已改过、
+        // 当前这一轮一次工具都没调。
+        let round_hint = self.round_hint_value();
+        // 数值来自暂停还是长对话：第三行「暂停行为」的说明只在真的暂停时显示。
+        let pause_hint = self
+            .ui
+            .app
+            .paused_turn_index()
+            .is_some_and(|index| index + 1 == self.ui.app.turns.len());
         // 六类提醒卡片一次只显示一张、其余按到达顺序排队：仲裁器给出当前应
         // 显示的那张，下面的五段卡片都按它门控。
         let front = self.front_card();
@@ -1063,7 +1108,7 @@ impl Shell {
                     .children(
                         // 六类卡片按仲裁器前端门控：只有序号最小的那张渲染。
                         (front == Some(crate::arbiter::AlertSlot::RoundHint)).then(|| {
-                                // 和权限问询同款卡片：黄色 title「预算接近上限」，
+                                // 和权限问询同款卡片：黄色 title「已达上限」，
                                 // 内容区为当前用量，两个按钮：新建任务 / 忽略。
                                 // 与提问 / 报错框统一宽度（比满宽窄 1/10）。
                                 div()
@@ -1091,7 +1136,7 @@ impl Shell {
                                                     .line_height(sp(26.0))
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(rgb(0x000000))
-                                                    .child(qcode_i18n::tr("gui.main.budget_title")),
+                                                    .child(qcode_i18n::tr("gui.main.limit_title")),
                                             ),
                                     )
                                     .child(
@@ -1107,7 +1152,7 @@ impl Shell {
                                                     .text_size(sp(15.0))
                                                     .line_height(sp(24.0))
                                                     .text_color(rgb(0x000000))
-                                                    .child(budget_hint_line(
+                                                    .child(limit_line(
                                                         round_hint.as_ref(),
                                                     )),
                                             )
@@ -1117,18 +1162,18 @@ impl Shell {
                                                     .line_height(sp(24.0))
                                                     .text_color(rgb(0x000000))
                                                     .child(qcode_i18n::tr(
-                                                        "gui.main.budget_body_more",
+                                                        "gui.main.limit_body_more",
                                                     )),
                                             )
-                                            .child(
+                                            .children(pause_hint.then(|| {
                                                 div()
                                                     .text_size(sp(15.0))
                                                     .line_height(sp(24.0))
                                                     .text_color(rgb(0x666666))
                                                     .child(qcode_i18n::tr(
-                                                        "gui.main.budget_body_pauses",
-                                                    )),
-                                            )
+                                                        "gui.main.limit_body_pauses",
+                                                    ))
+                                            }))
                                             .child(
                                                 div()
                                                     .pt_1()
@@ -1152,19 +1197,45 @@ impl Shell {
                                                                 |this, _, _window, cx| {
                                                                     // 每个任务各自记住
                                                                     // 忽略状态，切走再切回
-                                                                    // 也不会再次提示。
+                                                                    // 也不会再次提示；
+                                                                    // 并持久化到
+                                                                    // `sessions/<id>/state.json`，
+                                                                    // 重启后同一会话也不再弹。
                                                                     if let Some(id) =
                                                                         this.active.clone()
                                                                     {
                                                                         this.round_hint_dismissed_tasks
-                                                                            .insert(id);
+                                                                            .insert(id.clone());
+                                                                        let _ = this
+                                                                            .backend
+                                                                            .set_session_state(
+                                                                                &id,
+                                                                                qcode_core::store::SessionState {
+                                                                                    dismissed_round_hint: true,
+                                                                                },
+                                                                            );
                                                                     }
                                                                     // 已永久隐藏：清号，防
                                                                     // 旧序号被复用。
                                                                     this.ui.arbiter.clear(
                                                                         crate::arbiter::AlertSlot::RoundHint,
                                                                     );
-                                                                    cx.notify();
+                                                                    // 这张卡有两个来源：撞上限
+                                                                    // 暂停（忽略 = 收起提示并继续
+                                                                    // 运行），长对话超限（只是提醒，
+                                                                    // 没有暂停回合可继续）。
+                                                                    if this
+                                                                        .ui
+                                                                        .app
+                                                                        .paused_turn()
+                                                                        .is_some()
+                                                                    {
+                                                                        this.continue_paused_turn(
+                                                                            cx,
+                                                                        );
+                                                                    } else {
+                                                                        cx.notify();
+                                                                    }
                                                                 },
                                                             )),
                                                     ),
@@ -2076,25 +2147,28 @@ fn sandbox_status(sandbox: &str) -> String {
     }
 }
 
-/// `已用 48/64 轮 · $0.83 / $5.00 · 第 2 个预算窗口` — the engine's own count, so
-/// the card can never disagree with the limit that will pause the turn.
-fn budget_hint_line(hint: Option<&qcode_core::event::BudgetHint>) -> String {
+/// `已用 64/64 轮 · $0.83 / $5.00 · 第 2 个窗口` — the limit that paused the
+/// turn, filled in from the pause itself.
+fn limit_line(hint: Option<&qcode_core::event::BudgetHint>) -> String {
     let Some(hint) = hint else {
         return String::new();
     };
-    let mut line = qcode_i18n::trp(
-        "ui.pause.turns_used",
-        &[hint.turns.to_string(), hint.max_turns.to_string()],
-    );
+    let mut segments: Vec<String> = Vec::new();
+    // 纯成本上限（撞钱用尽暂停）没有「轮」可数：跳过轮数段。
+    if hint.max_turns > 0 {
+        segments.push(qcode_i18n::trp(
+            "ui.pause.turns_used",
+            &[hint.turns.to_string(), hint.max_turns.to_string()],
+        ));
+    }
     if let Some(max_cost) = hint.max_cost_usd {
-        line.push_str(&format!(" · ${:.2} / ${max_cost:.2}", hint.cost_usd));
+        segments.push(format!("${:.2} / ${max_cost:.2}", hint.cost_usd));
     }
     if hint.window > 1 {
-        line.push_str(" · ");
-        line.push_str(&qcode_i18n::trp(
+        segments.push(qcode_i18n::trp(
             "ui.pause.window",
             &[hint.window.to_string()],
         ));
     }
-    line
+    segments.join(" · ")
 }

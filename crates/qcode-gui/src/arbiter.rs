@@ -1,7 +1,7 @@
 //! 六类提醒卡片的显示仲裁器（一次只显示一张、其余按到达顺序排队）。
 //!
 //! 保留各卡片现有数据结构（`ApprovalQueue`/`QuestionQueue`/`error_banner`/
-//! `command_output`/`restoring`/`budget_hint`）不动，这里只负责给每张"变为待
+//! `command_output`/`restoring`）不动，这里只负责给每张"变为待
 //! 显示"的卡分配一个单调递增的到达序号；渲染时显示序号最小的那张，关闭后
 //! 自然露出下一张。队列型槽（approval/question）按项镜像分配序号，保证同一
 //! 类型多个在队时前端序号随队列前端走，不破坏跨类型到达顺序。

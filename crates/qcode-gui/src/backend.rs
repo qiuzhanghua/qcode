@@ -8,7 +8,7 @@ use crate::runtime;
 use qcode_core::event::{Event, EventKind};
 use qcode_core::question::AnswerItem;
 use qcode_core::schedule::ScheduledTask;
-use qcode_core::store::{SessionStore, SessionSummary};
+use qcode_core::store::{SessionState, SessionStore, SessionSummary};
 use qcode_core::task::{Root, Task};
 use qcode_ui_bridge::{QueueOp, RaiseLimit, ScheduleOp, SessionEvent, UiCommand, channels};
 use std::path::{Path, PathBuf};
@@ -176,6 +176,14 @@ pub trait Backend {
     fn rename_task(&mut self, id: &str, title: String) -> Result<(), String>;
     /// Delete a task and its local session log/side outputs.
     fn delete_task(&mut self, id: &str) -> Result<(), String>;
+    /// 会话级 GUI 状态（如「忽略超限提示」）。默认实现返回空态：非本地后端
+    /// 没有会话旁挂文件可读写。
+    fn session_state(&self, _id: &str) -> SessionState {
+        SessionState::default()
+    }
+    fn set_session_state(&mut self, _id: &str, _state: SessionState) -> Result<(), String> {
+        Ok(())
+    }
     /// Start a draft. The first prompt creates the session log.
     fn new_session(&mut self);
     /// Load the transcript, then point the engine at the session.
@@ -619,6 +627,16 @@ impl Backend for LocalBackend {
     fn delete_task(&mut self, id: &str) -> Result<(), String> {
         self.store
             .delete_session(id)
+            .map_err(|error| error.to_string())
+    }
+
+    fn session_state(&self, id: &str) -> SessionState {
+        self.store.read_session_state(id)
+    }
+
+    fn set_session_state(&mut self, id: &str, state: SessionState) -> Result<(), String> {
+        self.store
+            .write_session_state(id, &state)
             .map_err(|error| error.to_string())
     }
 

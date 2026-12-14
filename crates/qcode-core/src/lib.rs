@@ -76,7 +76,7 @@ pub use scheduler::{
     driver_footer,
 };
 pub use state::{TransitionError, Trigger, TurnState};
-pub use store::{SessionStore, SessionSummary, StoreError};
+pub use store::{SessionState, SessionStore, SessionSummary, StoreError};
 pub use task::{MAX_ROOTS, Root, RootAccess, Task, TaskError};
 pub use todo::{TodoItem, TodoStatus};
 pub use tool::{ApprovalClass, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};

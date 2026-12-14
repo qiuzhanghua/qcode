@@ -17,7 +17,7 @@ use crate::task::Root;
 /// `ToolResult::diff`, which is additive — a v5 reader still reads v4 logs, and
 /// the missing diff only costs the inline diff view. v6 makes running out of
 /// budget a pause instead of a failure (`TurnEnded::pause`,
-/// `TurnStatus::Paused`, `budget_hint`, `UserMessage::continuation`); all of it
+/// `TurnStatus::Paused`, `UserMessage::continuation`); all of it
 /// is additive too, so a v5 log replays unchanged.
 ///
 /// v7 turns `UserMessage::attachments` into references into the attachment
@@ -540,7 +540,8 @@ pub struct PauseUsage {
     pub cost_usd: f64,
 }
 
-/// Emitted once, when the turn first crosses 75% of a budget.
+/// Legacy: written by old engines as an approaching-limit notice. Kept so old
+/// logs still replay; new engines never write it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetHint {
     pub turns: u32,

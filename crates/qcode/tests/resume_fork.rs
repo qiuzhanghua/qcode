@@ -21,7 +21,8 @@ fn session_id(stdout: &str) -> String {
 }
 
 fn events(data: &Path, id: &str) -> Vec<serde_json::Value> {
-    let path = data.join("sessions").join(format!("{id}.jsonl"));
+    // 新结构：会话日志在 `sessions/<id>/session.jsonl`。
+    let path = data.join("sessions").join(id).join("session.jsonl");
     std::fs::read_to_string(path)
         .expect("session file")
         .lines()

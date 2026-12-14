@@ -59,8 +59,6 @@ pub struct App {
     /// `[ui] busy_delivery = "steer"`: sending while a turn runs steers the
     /// draft into it instead of queueing a follow-up.
     pub steer_on_send: bool,
-    /// Latest `budget_hint` of the session, for the status line (ADR-0060 §2.3).
-    pub budget_hint: Option<BudgetHint>,
     /// The step number of the event being applied; process blocks are grouped
     /// under it into `Turn::steps`. Zero for turn/session-level events.
     pub current_step: u32,
@@ -126,7 +124,6 @@ impl App {
             skills: Vec::new(),
             restoring: false,
             steer_on_send: false,
-            budget_hint: None,
             current_step: 0,
             goal: None,
             pending_goal: None,

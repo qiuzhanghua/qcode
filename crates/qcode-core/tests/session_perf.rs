@@ -114,7 +114,7 @@ fn hundred_thousand_events_load_and_list() {
     assert_eq!(events.len(), EVENTS);
 
     let path = store.session_path(id);
-    std::fs::create_dir_all(store.sessions_dir()).expect("sessions dir");
+    std::fs::create_dir_all(path.parent().expect("per-session dir")).expect("session dir");
     {
         let file = std::fs::File::create(&path).expect("session file");
         let mut writer = BufWriter::new(file);

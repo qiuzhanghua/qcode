@@ -14,8 +14,8 @@ pub use composer::{Composer, InputEvent};
 
 use qcode_core::engine::Delta;
 use qcode_core::event::{
-    BudgetHint, ContentBlock, Continuation, Event, EventKind, PauseInfo, ToolDiff, ToolStatus,
-    TurnStatus, Usage,
+    ContentBlock, Continuation, Event, EventKind, PauseInfo, ToolDiff, ToolStatus, TurnStatus,
+    Usage,
 };
 use qcode_core::todo::{self, TodoItem};
 use time::{Duration, OffsetDateTime};
@@ -133,9 +133,6 @@ pub struct Turn {
     pub cost_usd: f64,
     /// Set when this turn stopped on a budget: what ran out and the hand-off.
     pub pause: Option<PauseInfo>,
-    /// Set when the turn crossed 75% of a budget, so the status line can show
-    /// `已用 51/64 轮` without guessing (ADR-0060 §2.3).
-    pub budget: Option<BudgetHint>,
     /// Set when the user continued a paused turn: this turn is a continuation,
     /// not something the user typed.
     pub continuation: Option<Continuation>,

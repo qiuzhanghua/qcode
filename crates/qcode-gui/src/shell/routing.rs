@@ -17,7 +17,7 @@ use crate::dormant::Applied;
 /// The `resetting` gate is per view: while a view waits for its own
 /// `SessionChanged` it drops everything else, so the tail of the session it is
 /// leaving cannot be painted into the one it is entering.
-pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
+pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent, round_hint_threshold: u32) -> Applied {
     let mut applied = Applied::default();
     if ui.resetting && !matches!(&event, UiEvent::SessionChanged { .. }) {
         return applied;
@@ -33,9 +33,6 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
             let turn_started = matches!(event.kind, EventKind::TurnStarted(_));
             let turn_ended = matches!(event.kind, EventKind::TurnEnded(_));
             let turns_before = ui.app.turns.len();
-            // 预算提示由引擎的 `budget_hint` 状态驱动：apply 前后对比才能
-            // 精确捕捉 None→Some 的转变（同一回合内重复写入不重新排队）。
-            let had_hint = ui.app.budget_hint.is_some();
             // 排队追加的问题被拆成独立 turn 时不会有 TurnStarted 事件，但
             // turn 数会增加；TurnEnded 属于整个 run，先把此刻仍开着的
             // turn 记下来，结束时（含拆出的 B）一起折叠执行过程。
@@ -48,12 +45,8 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
                 .map(|(index, _)| index)
                 .collect();
             ui.app.apply(&event);
-            // 预算提示出现：给 round_hint 槽打号，让它在队列里按到达顺序排队。
-            if !had_hint && ui.app.budget_hint.is_some() {
-                ui.arbiter.stamp(crate::arbiter::AlertSlot::RoundHint);
-            }
-            // TurnStarted 清空 `budget_hint`（ui-state apply.rs）：这里同步清
-            // 序号，否则下一轮的 BudgetHint 会伪装成「最老」的卡。
+            // TurnStarted 清序号：防残留号被后续回合复用（没有提前预告，
+            // 序号只来自撞上限暂停的重新打号）。
             if turn_started {
                 ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
             }
@@ -88,9 +81,24 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
                 for index in open_before {
                     ui.process_open_turns.remove(&index);
                 }
-                // TurnEnded 后 `budget_hint` 不再成立（撞上限有暂停卡片），
-                // 同步清 round_hint 序号，防旧号被下一轮 BudgetHint 复用。
+                // 正常收尾清掉 round_hint 序号，防旧号被复用。撞上限暂停则
+                // 重新打号——超限卡在暂停时仍显示（数值由 `round_hint_value`
+                // 从暂停信息合成）；对话轮数超过配置的 max_turns 也一样重新
+                // 打号（长对话提示），没有序号仲裁器不会选它。
                 ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
+                let paused_on_limit = matches!(
+                    &event.kind,
+                    EventKind::TurnEnded(ended)
+                        if ended.pause.as_ref().is_some_and(|pause| matches!(
+                            pause.limit,
+                            qcode_core::event::PauseLimit::Turns(_)
+                                | qcode_core::event::PauseLimit::Usd(_)
+                        ))
+                );
+                let over_round_threshold = ui.app.turns.len() as u32 > round_hint_threshold;
+                if paused_on_limit || over_round_threshold {
+                    ui.arbiter.stamp(crate::arbiter::AlertSlot::RoundHint);
+                }
                 applied.turn_ended = true;
                 applied.repaint = true;
             }

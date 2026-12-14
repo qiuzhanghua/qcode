@@ -39,7 +39,9 @@ fn new_session(data: &Path, prompt: &str) -> String {
 }
 
 fn log(data: &Path, id: &str) -> std::path::PathBuf {
-    data.join("sessions").join(format!("{id}.jsonl"))
+    // 新结构：会话日志在 `sessions/<id>/session.jsonl`（旧平文件已由 store
+    // 惰性迁移进目录）。
+    data.join("sessions").join(id).join("session.jsonl")
 }
 
 /// `gc` can only drop by age. Cleaning a store that a batch of test runs

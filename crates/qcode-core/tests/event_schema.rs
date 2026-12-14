@@ -540,7 +540,7 @@ fn a_v5_turn_ended_still_loads() {
     }
 }
 
-/// The 75% notice is its own event so a replay shows it too.
+/// The legacy `budget_hint` event keeps its schema so old logs still replay.
 #[test]
 fn budget_hint_snapshot() {
     assert_snapshot(

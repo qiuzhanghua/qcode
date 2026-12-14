@@ -33,6 +33,10 @@ pub enum SidebarSection {
     Schedule,
 }
 
+/// 长对话提示的默认轮数阈值：配置读不到 `[agent] max_turns` 时用它
+/// （与 `qcode_kernel` 的默认一致）。
+pub(crate) const DEFAULT_MAX_TURNS: u32 = 100;
+
 /// 关于弹窗的展示数据：打开时读一次 config 缓存（渲染时不再做文件系统调用）。
 pub(crate) struct AboutSummary {
     pub(crate) version: String,
@@ -252,9 +256,12 @@ pub(crate) struct Shell {
     pub(crate) active: Option<String>,
     pub(crate) cwd: String,
     pub(crate) config_path: PathBuf,
-    /// 预算提示已被用户「忽略」的任务 id 集合：每个任务各自记住自己的
+    /// 超限提示已被用户「忽略」的任务 id 集合：每个任务各自记住自己的
     /// 忽略状态，切换任务再切回也不会再次提示。
     pub(crate) round_hint_dismissed_tasks: std::collections::HashSet<String>,
+    /// 长对话提示的轮数阈值：来自配置 `[agent] max_turns`（「对话超过配置的
+    /// 最大轮数」的提示），配置变更时同步更新。
+    pub(crate) round_hint_threshold: u32,
     /// Last seen config mtime: a change means Settings was saved, and the
     /// backend has to be rebuilt so the new provider takes effect.
     pub(crate) config_mtime: Option<std::time::SystemTime>,
@@ -337,6 +344,11 @@ impl Shell {
             .as_ref()
             .map(|config| config.ui.busy_delivery)
             .unwrap_or_default();
+        // 长对话提示的阈值跟随 `[agent] max_turns`（对话轮数超过它就提示）。
+        let round_hint_threshold = loaded_config
+            .as_ref()
+            .map(|config| config.agent.max_turns)
+            .unwrap_or(DEFAULT_MAX_TURNS);
         let send_hint = crate::send_hint(&send_mode);
         FONT_SIZE_PX.store(prefs.font_size, std::sync::atomic::Ordering::Relaxed);
         prefs.record_workspace(Path::new(&cwd));
@@ -345,6 +357,10 @@ impl Shell {
             .unwrap_or_else(|| app.status.provider.clone());
         let configured_model = backend.model().unwrap_or_else(|| app.status.model.clone());
         let mut active = None;
+        // 被忽略过超限提示的任务（持久化在 `sessions/<id>/state.json`）：启动恢复
+        // 时先读进来，避免恢复出的会话再次弹卡。
+        let mut round_hint_dismissed_tasks: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
         // 重启后回到上次结束前所在的任务。`last_session` 缺失（旧版 gui.json、
         // 被其它窗口覆盖）或指向已删除的任务时，退回最近创建的任务，而不是留
         // 在空的草稿上——那样用户发的第一条消息又会落地成一个新任务。
@@ -358,6 +374,9 @@ impl Shell {
                     // 重放只回放历史；恢复的会话里可能没有 TurnEnded。
                     app.finish_replay();
                     active = Some(id.clone());
+                    if backend.session_state(&id).dismissed_round_hint {
+                        round_hint_dismissed_tasks.insert(id.clone());
+                    }
                     if prefs.last_session.as_deref() != Some(id.as_str()) {
                         // 自愈：把退回选中的任务写回去，下次启动不必再猜。
                         prefs.last_session = Some(id);
@@ -393,6 +412,19 @@ impl Shell {
         let mut ui = TaskUi::fresh(app, window, cx, &send_mode, &send_hint);
         ui.notice = (!backend_is_configured)
             .then(|| qcode_i18n::tr("gui.notice.not_configured").to_string());
+        // 恢复的会话若已撞上限暂停、或对话轮数已超配置的 max_turns，启动时也要
+        // 给超限卡补打号——重放直接 `app.apply`，没走 routing，仲裁器不会自己
+        // 有号，没号 `front_card` 就不选它（重启后卡片要能再次出现）。被该任务
+        // 忽略过（持久化在 `sessions/<id>/state.json`）就不再补打。
+        if !active
+            .as_deref()
+            .is_some_and(|id| round_hint_dismissed_tasks.contains(id))
+            && (ui.app.paused_turn_index().is_some_and(|index| {
+                index + 1 == ui.app.turns.len() && ui.app.turns[index].pause.is_some()
+            }) || ui.app.turns.len() as u32 > round_hint_threshold)
+        {
+            ui.arbiter.stamp(crate::arbiter::AlertSlot::RoundHint);
+        }
         // Provider/Model 菜单的搜索框：Change 事件写入搜索词并重置高亮。
         let model_search_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -506,7 +538,8 @@ impl Shell {
             titles,
             active,
             cwd,
-            round_hint_dismissed_tasks: std::collections::HashSet::new(),
+            round_hint_dismissed_tasks,
+            round_hint_threshold,
             config_mtime: config_mtime_of(&config_path),
             config_watch_armed: false,
             pending_backend: None,
@@ -798,13 +831,16 @@ impl Shell {
                     repaint = true;
                     continue;
                 }
-                task_ops::Destination::OnScreen => routing::apply_to_ui(&mut self.ui, event),
+                task_ops::Destination::OnScreen => {
+                    routing::apply_to_ui(&mut self.ui, event, self.round_hint_threshold)
+                }
                 // A session the user has visited: its own parked view (§4).
                 task_ops::Destination::Parked => {
+                    let threshold = self.round_hint_threshold;
                     let Some(ui) = target_id.as_deref().and_then(|id| self.parked_mut(id)) else {
                         continue;
                     };
-                    routing::apply_to_ui(ui, event)
+                    routing::apply_to_ui(ui, event, threshold)
                 }
                 // Nothing but status: building a view needs a `Window` this
                 // drain does not have.
@@ -1207,6 +1243,8 @@ impl Shell {
         // [ui] busy_delivery is a shell field, not part of the kernel rebuild.
         if let Ok(config) = qcode_kernel::config::load(&self.config_path) {
             self.busy_delivery = config.ui.busy_delivery;
+            // 长对话提示的阈值跟随 `[agent] max_turns` 配置变化。
+            self.round_hint_threshold = config.agent.max_turns;
         }
         if self.backend.rebuild_hook().is_none() {
             self.ui

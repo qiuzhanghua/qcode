@@ -17,7 +17,7 @@ use qcode_ui_state::{App, ApprovalPrompt, Block, ContextDisplay, QuestionPrompt,
 const TOOL_OUTPUT_LINES: usize = 400;
 /// Hard bound on the block window even when every block is a single line.
 const MAX_WINDOW_BLOCKS: usize = 2_000;
-use qcode_core::event::{BudgetHint, ToolStatus, TurnStatus};
+use qcode_core::event::{ToolStatus, TurnStatus};
 use qcode_core::todo::{TodoItem, TodoStatus};
 use qcode_ui_state::PauseCard;
 
@@ -138,22 +138,6 @@ fn status_label(app: &App) -> (&'static str, Color) {
     }
 }
 
-/// `64/64 turns · $0.12 of $5.00 · window 2` — why the turn stopped, without
-/// opening the transcript.
-fn budget_line(hint: &BudgetHint) -> String {
-    let mut line = format!("{}/{} turns", hint.turns, hint.max_turns);
-    if let Some(max_cost) = hint.max_cost_usd {
-        line.push_str(&format!(" · ${:.2}/${:.2}", hint.cost_usd, max_cost));
-    }
-    if hint.window > 1 {
-        line.push_str(&qcode_i18n::trp(
-            "tui.status.window",
-            &[hint.window.to_string()],
-        ));
-    }
-    line
-}
-
 fn render_status(frame: &mut Frame, app: &App, area: Rect) {
     let (label, color) = status_label(app);
     let muted = Style::default().fg(Color::Gray);
@@ -186,15 +170,6 @@ fn render_status(frame: &mut Frame, app: &App, area: Rect) {
             Style::default().fg(color).add_modifier(Modifier::BOLD),
         ),
     ];
-    if app.status.last == Some(TurnStatus::Paused)
-        && let Some(hint) = &app.budget_hint
-    {
-        spans.push(Span::raw("  "));
-        spans.push(Span::styled(
-            budget_line(hint),
-            Style::default().fg(Color::Yellow),
-        ));
-    }
     if app.status.queued > 0 {
         spans.push(Span::raw("  "));
         spans.push(Span::styled(

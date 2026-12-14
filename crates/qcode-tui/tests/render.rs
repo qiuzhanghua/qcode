@@ -794,10 +794,7 @@ fn renders_the_pause_card() {
         "{screen}"
     );
     assert!(screen.contains("64/64"), "budget missing:\n{screen}");
-    assert!(
-        screen.contains("第 2 个预算窗口"),
-        "window missing:\n{screen}"
-    );
+    assert!(screen.contains("第 2 个窗口"), "window missing:\n{screen}");
     assert!(
         screen.contains("修改了 1 个文件"),
         "files missing:\n{screen}"

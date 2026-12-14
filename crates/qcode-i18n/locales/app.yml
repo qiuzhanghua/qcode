@@ -74,7 +74,7 @@ app:
     task_failed_plain:
       en: Failed
       zh-CN: 异常中断
-    # Turn 预算用尽暂停（ADR-0060），等用户决定继续/收尾时的顶部状态行。
+    # Turn 达到上限暂停（ADR-0060），等用户决定继续/收尾时的顶部状态行。
     task_paused:
       en: "Paused · %{0}"
       zh-CN: 已暂停，用时 %{0}
@@ -133,7 +133,7 @@ ui:
     search_model:
       en: Search models
       zh-CN: 搜索模型
-  # 暂停卡片与预算提示的行。**跨 crate 共享**：`qcode-ui-state` 与 `qcode-gui`
+  # 暂停卡片与超限提示的行。**跨 crate 共享**：`qcode-ui-state` 与 `qcode-gui`
   # 都在拼这些行，而它们是同一条信息，两种写法迟早对不上。
   progress:
     files_changed:
@@ -148,11 +148,11 @@ ui:
       en: "%{0}/%{1} turns used"
       zh-CN: "已用 %{0}/%{1} 轮"
     cost_ceiling:
-      en: "Cost reached 95% of the $%{0} budget ($%{1} used)"
-      zh-CN: "成本已达预算 $%{0} 的 95%（已用 $%{1}）"
+      en: "Cost reached the ceiling of $%{0} ($%{1} used)"
+      zh-CN: "已达成本上限 $%{0}（已用 $%{1}）"
     window:
-      en: "budget window %{0}"
-      zh-CN: "第 %{0} 个预算窗口"
+      en: "window %{0}"
+      zh-CN: "第 %{0} 个窗口"
     # 引擎给的「继续」不是用户打的字，读成一条通知而不是提问。
     resume_notice:
       en: Continuing the paused task
@@ -243,7 +243,7 @@ gui:
       en: "cannot apply settings: %{0} (still using the previous kernel)"
       zh-CN: "应用设置失败：%{0}（仍在用上一个内核）"
 
-  # 主区（`render/main.rs`）：状态栏、审批/提问面板、预算提示、覆盖层。
+  # 主区（`render/main.rs`）：状态栏、审批/提问面板、超限提示、覆盖层。
   main:
     # 模型下拉里的一行：`使用「provider」（model）`。
     use_model:
@@ -285,16 +285,16 @@ gui:
     upload:
       en: Choose file
       zh-CN: 选择文件
-    # 预算接近上限的提示卡。
-    budget_title:
-      en: Budget almost used up
-      zh-CN: 预算接近上限
-    budget_body_more:
-      en: Continuing will spend more budget; for more room, raise [agent] max_turns / max_cost_usd, or start a new task.
-      zh-CN: 继续跑会消耗更多预算；需要更多空间可以调大 [agent] max_turns / max_cost_usd，或者在新任务里重开。
-    budget_body_pauses:
-      en: When the budget runs out this turn pauses rather than failing — you can continue, wrap up, or leave it.
-      zh-CN: 预算用完时这一轮会「暂停」而不是报错：可以直接继续、收尾，或者先这样。
+    # 达到上限（轮数/成本）后的提示卡。
+    limit_title:
+      en: Limit reached
+      zh-CN: 已达上限
+    limit_body_more:
+      en: Continuing will spend more resources; for more room, raise [agent] max_turns / max_cost_usd, or start a new task.
+      zh-CN: 继续跑会消耗更多资源；需要更多空间可以调大 [agent] max_turns / max_cost_usd，或者在新任务里重开。
+    limit_body_pauses:
+      en: When the limit is reached this turn pauses rather than failing — you can continue, wrap up, or leave it.
+      zh-CN: 轮数用完时这一轮会「暂停」而不是报错：可以直接继续、收尾，或者先这样。
     new_task:
       en: New task
       zh-CN: 新建任务
@@ -787,9 +787,6 @@ gui:
     scheduled:
       en: "⏱ Scheduled · %{0}"
       zh-CN: "⏱ 定时任务 · %{0}"
-    paused:
-      en: "⏸ Paused · %{0}"
-      zh-CN: "⏸ 已暂停 · %{0}"
     # 「这一轮干了什么」的一句话摘要。%{0} 是成功调用的条数；英文沿用
     # 固定复数形式（与 `files_changed` 一致，不区分单数）。
     did:
@@ -814,16 +811,6 @@ gui:
       separator:
         en: ", "
         zh-CN: "，"
-    # 暂停卡片的三个出口。三个都要短：并排放在一张卡片里。
-    resume:
-      en: Continue
-      zh-CN: 继续
-    wrap_up:
-      en: Wrap up
-      zh-CN: 收尾
-    dismiss:
-      en: Leave it for now
-      zh-CN: 先这样
     image_unavailable:
       en: "[image no longer available]"
       zh-CN: "[图片已不可用]"
@@ -2040,8 +2027,8 @@ gui:
         en: Default model and provider setup
         zh-CN: 配置默认模型与各模型供应商
       agent:
-        en: Context, turn budgets and message behaviour
-        zh-CN: 上下文、回合预算与消息行为
+        en: Context, turn limits and message behaviour
+        zh-CN: 上下文、回合上限与消息行为
       network_sandbox:
         en: Sandbox and network egress policy
         zh-CN: 沙箱与网络出口策略
@@ -2937,8 +2924,8 @@ core:
       en: "a turn is already running; Esc cancels it before activating a skill"
       zh-CN: "已经有一个回合在跑；先按 Esc 取消它，再激活技能"
     nothing_paused:
-      en: "nothing is paused; /continue needs a turn that ran out of budget"
-      zh-CN: "没有暂停的回合；`/continue` 需要有一个用完预算的回合"
+      en: "nothing is paused; /continue needs a turn that hit its limit"
+      zh-CN: "没有暂停的回合；`/continue` 需要有一个达到上限暂停的回合"
     rollback_usage:
       en: "usage: /rollback <turn> (see /checkpoint)"
       zh-CN: "用法：/rollback <turn>（见 /checkpoint）"
@@ -5177,8 +5164,8 @@ tui:
       en: "daemon: was not running"
       zh-CN: "daemon：本来就没有在跑"
     nothing_paused:
-      en: "nothing is paused; /continue needs a turn that ran out of budget"
-      zh-CN: "没有暂停的回合；`/continue` 需要有一个用完预算的回合"
+      en: "nothing is paused; /continue needs a turn that hit its limit"
+      zh-CN: "没有暂停的回合；`/continue` 需要有一个达到上限暂停的回合"
     no_checkpoints:
       en: "no checkpoints yet: they are recorded when the agent writes a file"
       zh-CN: "还没有检查点：agent 写文件时才会记录"
@@ -5192,8 +5179,8 @@ tui:
       zh-CN: " 等 %{0} 条"
     # 整行提示：三个斜杠命令之间的说明。命令本身原样。
     continue_hint:
-      en: "  /continue continue (new budget window)  ·  a plain message also continues  ·  /wrap wrap up"
-      zh-CN: "  /continue 继续（新预算窗口）  ·  直接发消息也继续  ·  /wrap 收尾"
+      en: "  /continue continue (new window)  ·  a plain message also continues  ·  /wrap wrap up"
+      zh-CN: "  /continue 继续（新窗口）  ·  直接发消息也继续  ·  /wrap 收尾"
   ask:
     progress:
       en: "— question %{0} of %{1} —"

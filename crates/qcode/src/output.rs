@@ -315,11 +315,8 @@ pub(crate) fn progress(event: &Event) {
             }
             eprintln!("[mcp] {} tools: {}", refreshed.server, parts.join(" "));
         }
-        EventKind::BudgetHint(hint) => {
-            eprintln!(
-                "[budget] {}/{} turns used; one message away from pausing",
-                hint.turns, hint.max_turns
-            );
+        EventKind::BudgetHint(_) => {
+            // 旧引擎才会写 `budget_hint`；新引擎不再写，忽略即可。
         }
         EventKind::TurnEnded(ended) => {
             eprintln!("[turn] {:?}", ended.status);

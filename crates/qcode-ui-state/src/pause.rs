@@ -37,7 +37,7 @@ pub struct PauseCard {
     pub failures: Vec<String>,
     /// `已用 64/64 轮` / `成本 $5.00/$5.00`.
     pub headline: String,
-    /// `第 2 个预算窗口`, when this is not the first window.
+    /// `第 2 个窗口`, when this is not the first window.
     pub window_note: Option<String>,
 }
 
@@ -288,7 +288,7 @@ mod tests {
         ]);
         let card = PauseCard::of(&app, 0).expect("paused turn");
         assert_eq!(card.headline, "已用 64/64 轮");
-        assert_eq!(card.window_note.as_deref(), Some("第 2 个预算窗口"));
+        assert_eq!(card.window_note.as_deref(), Some("第 2 个窗口"));
         // Same path twice is one file, counts summed.
         assert_eq!(card.files.as_deref(), Some("修改了 1 个文件（+15 −3）"));
         assert_eq!(card.commands.len(), 1);

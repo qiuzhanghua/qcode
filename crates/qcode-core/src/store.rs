@@ -1,7 +1,10 @@
 //! Append-only JSONL session store.
 //!
-//! One file per session under `<root>/sessions/<id>.jsonl`. Writes are appends;
-//! a torn final line is discarded on load, which is the crash-recovery contract.
+//! One session directory under `<root>/sessions/<id>/`, holding the log
+//! (`session.jsonl`, append-only), GUI state (`state.json`) and tool outputs
+//! (`outputs/`). Older flat logs (`sessions/<id>.jsonl`) are migrated into the
+//! directory lazily on first touch. A torn final log line is discarded on load,
+//! which is the crash-recovery contract.
 
 use std::collections::HashSet;
 use std::fs::{self, OpenOptions};
@@ -264,6 +267,17 @@ pub struct CreatedTask {
     pub configured: Event,
 }
 
+/// 会话级 GUI 状态，存 `sessions/<id>/state.json`。
+///
+/// 与 transcript 日志分开：日志是权威对话记录（全前端重放），这里是 GUI 自己的
+/// 会话级偏好。未知字段容忍（serde 缺省），以后加字段不用动 schema。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct SessionState {
+    /// 用户「忽略」过本会话的超限提示（已达上限卡），重启后不再弹。
+    pub dismissed_round_hint: bool,
+}
+
 impl SessionSummary {
     /// Legacy migration view for a session that has no loaded log.
     ///
@@ -287,12 +301,97 @@ impl SessionStore {
         self.root.join("sessions")
     }
 
+    /// 会话日志的规范路径（目录结构）：`sessions/<id>/session.jsonl`。
+    ///
+    /// 旧版平文件 `sessions/<id>.jsonl` 由 [`Self::resolve_log_path`] 惰性迁移
+    /// 到这里；此方法本身只表达「新结构下日志在哪」，不负责迁移。
     pub fn session_path(&self, id: &str) -> PathBuf {
+        self.sessions_dir().join(id).join("session.jsonl")
+    }
+
+    /// 旧版平文件日志路径：`sessions/<id>.jsonl`，仅迁移前的旧数据存在。
+    fn legacy_session_path(&self, id: &str) -> PathBuf {
         self.sessions_dir().join(format!("{id}.jsonl"))
+    }
+
+    /// 会话级 GUI 状态文件（忽略超限提示等）：`sessions/<id>/state.json`。
+    ///
+    /// 与日志（transcript 权威）分开，随会话目录一起被删除。由 GUI 读写，
+    /// 引擎不碰。
+    pub fn session_state_path(&self, id: &str) -> PathBuf {
+        self.sessions_dir().join(id).join("state.json")
+    }
+
+    /// 读会话级 GUI 状态；文件缺失或损坏返回默认（不影响会话使用）。
+    pub fn read_session_state(&self, id: &str) -> SessionState {
+        let path = self.session_state_path(id);
+        let Ok(text) = fs::read_to_string(&path) else {
+            return SessionState::default();
+        };
+        serde_json::from_str::<SessionState>(&text).unwrap_or_default()
+    }
+
+    /// 写会话级 GUI 状态。原子写：临时名带 pid，两个窗口并发写时「最后写者胜」
+    /// 而不是互相踩（同 `tasks.json` 的规矩，store.rs `save_schedule_tasks`）。
+    pub fn write_session_state(&self, id: &str, state: &SessionState) -> Result<(), StoreError> {
+        self.validate_id(id)?;
+        let path = self.session_state_path(id);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let temp = path.with_extension(format!("json.tmp-{}", std::process::id()));
+        fs::write(&temp, serde_json::to_vec_pretty(state)?)?;
+        fs::rename(&temp, &path)?;
+        Ok(())
     }
 
     pub fn outputs_dir(&self, id: &str) -> PathBuf {
         self.sessions_dir().join(id).join("outputs")
+    }
+
+    /// 实际使用的日志路径：新会话写目录内 `session.jsonl`；旧平文件会话在
+    /// 第一次触碰时惰性迁移进目录（原子 rename）。迁移失败（罕见）回退旧路径，
+    /// 读写不中断。
+    ///
+    /// 幂等且对并发安全：rename 是原子点，两个进程同时迁时后到者重查即回
+    /// 「已迁移」。Windows 上 rename 打开中的文件可行（Rust std 默认
+    /// `FILE_SHARE_DELETE`，且引擎按 append 一次开一次，不持续持有）。
+    pub(crate) fn resolve_log_path(&self, id: &str) -> PathBuf {
+        self.migrate_if_needed(id);
+        let new = self.session_path(id);
+        if new.exists() {
+            return new;
+        }
+        let old = self.legacy_session_path(id);
+        if old.exists() {
+            return old;
+        }
+        new
+    }
+
+    fn migrate_if_needed(&self, id: &str) {
+        loop {
+            let new = self.session_path(id);
+            let old = self.legacy_session_path(id);
+            if new.exists() {
+                return;
+            }
+            if !old.exists() {
+                return;
+            }
+            let Some(parent) = new.parent() else {
+                return;
+            };
+            if fs::create_dir_all(parent).is_err() {
+                return;
+            }
+            match fs::rename(&old, &new) {
+                Ok(_) => return,
+                // 别的进程先迁走了：重查一次即回到「已迁移」分支。
+                Err(_) if !old.exists() => continue,
+                Err(_) => return,
+            }
+        }
     }
 
     /// Persist an untruncated tool output and return its path.
@@ -486,7 +585,7 @@ impl SessionStore {
 
     pub fn append(&self, event: &Event) -> Result<(), StoreError> {
         self.validate_id(&event.session)?;
-        let path = self.session_path(&event.session);
+        let path = self.resolve_log_path(&event.session);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
@@ -663,7 +762,7 @@ impl SessionStore {
 
     pub fn load(&self, id: &str) -> Result<Vec<Event>, StoreError> {
         self.validate_id(id)?;
-        let path = self.session_path(id);
+        let path = self.resolve_log_path(id);
         let file = match fs::File::open(&path) {
             Ok(file) => file,
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
@@ -891,19 +990,33 @@ impl SessionStore {
         Ok(())
     }
 
-    fn count_session_files(&self) -> Result<usize, StoreError> {
+    /// 枚举 `sessions/` 下的所有会话 id：既认旧平文件（`<id>.jsonl`）也认新目录
+    /// （`<id>/session.jsonl`）。迁移用 rename，两者不会同时存在，按 id 去重兜底
+    /// （只含 outputs/state 而无日志的目录不算会话）。
+    fn session_ids(&self) -> Result<Vec<String>, StoreError> {
         let dir = self.sessions_dir();
         if !dir.exists() {
-            return Ok(0);
+            return Ok(Vec::new());
         }
-        let mut count = 0;
+        let mut ids = std::collections::BTreeSet::new();
         for entry in fs::read_dir(dir)? {
             let path = entry?.path();
-            if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
-                count += 1;
+            if path.is_dir()
+                && path.join("session.jsonl").exists()
+                && let Some(name) = path.file_name().and_then(|name| name.to_str())
+            {
+                ids.insert(name.to_string());
+            } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl")
+                && let Some(id) = path.file_stem().and_then(|stem| stem.to_str())
+            {
+                ids.insert(id.to_string());
             }
         }
-        Ok(count)
+        Ok(ids.into_iter().collect())
+    }
+
+    fn count_session_files(&self) -> Result<usize, StoreError> {
+        Ok(self.session_ids()?.len())
     }
 
     fn list_indexed(&self) -> Result<Option<Vec<SessionSummary>>, StoreError> {
@@ -946,22 +1059,9 @@ impl SessionStore {
     }
 
     fn scan_sessions(&self) -> Result<Vec<SessionSummary>, StoreError> {
-        let dir = self.sessions_dir();
-        if !dir.exists() {
-            return Ok(Vec::new());
-        }
-
         let mut summaries = Vec::new();
-        for entry in fs::read_dir(dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let Ok(events) = self.load(id) else {
+        for id in self.session_ids()? {
+            let Ok(events) = self.load(&id) else {
                 continue;
             };
             let Some(first) = events.first() else {
@@ -1053,6 +1153,7 @@ impl SessionStore {
             if let Err(err) = self.append(&copy) {
                 // Do not leave a half-written fork behind.
                 let _ = fs::remove_file(self.session_path(&id));
+                let _ = fs::remove_dir(self.sessions_dir().join(&id));
                 return Err(err);
             }
         }
@@ -1062,39 +1163,31 @@ impl SessionStore {
     /// Sessions whose last event is older than `cutoff`.
     fn expired_sessions(&self, cutoff: OffsetDateTime) -> Result<Vec<String>, StoreError> {
         let mut ids = Vec::new();
-        let dir = self.sessions_dir();
-        if !dir.exists() {
-            return Ok(ids);
-        }
-        for entry in fs::read_dir(dir)? {
-            let path = entry?.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
-                continue;
-            }
-            let Some(id) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
-            };
-            let Ok(events) = self.load(id) else {
+        for id in self.session_ids()? {
+            let Ok(events) = self.load(&id) else {
                 continue;
             };
             let Some(last) = events.last() else {
                 continue;
             };
             if last.ts < cutoff {
-                ids.push(id.to_string());
+                ids.push(id);
             }
         }
         ids.sort();
         Ok(ids)
     }
 
-    /// Delete one session: log, per-session outputs directory and lock file.
+    /// Delete one session: log (目录内与旧平文件两种形态都删)、每会话目录
+    /// （outputs/state.json 随目录一起）、锁文件。
     pub fn delete_session(&self, id: &str) -> Result<(), StoreError> {
         self.validate_id(id)?;
-        let path = self.session_path(id);
-        if path.exists() {
-            fs::remove_file(&path)?;
+        // 旧版平文件日志：迁移前的老数据可能还在。
+        let legacy = self.legacy_session_path(id);
+        if legacy.exists() {
+            fs::remove_file(&legacy)?;
         }
+        // 新结构：日志、outputs、state.json 全在目录里，整目录删掉。
         let dir = self.sessions_dir().join(id);
         if dir.exists() {
             fs::remove_dir_all(dir)?;
@@ -1424,6 +1517,98 @@ mod tests {
             store.fork(&source, Some(99)),
             Err(StoreError::InvalidFork { .. })
         ));
+    }
+
+    /// state.json 是会话级 GUI 状态：读写往返、缺省为「未忽略」。
+    #[test]
+    fn session_state_round_trips_the_ignore_flag() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let (id, _) = store.create(&meta()).expect("create");
+
+        assert!(
+            !store.read_session_state(&id).dismissed_round_hint,
+            "defaults to open"
+        );
+        store
+            .write_session_state(
+                &id,
+                &SessionState {
+                    dismissed_round_hint: true,
+                },
+            )
+            .expect("write state");
+        assert!(
+            store.read_session_state(&id).dismissed_round_hint,
+            "the flag comes back after a write"
+        );
+        assert!(
+            store.session_state_path(&id).exists(),
+            "state.json lives next to the session log"
+        );
+    }
+
+    /// 旧版平文件日志（`sessions/<id>.jsonl`）在第一次触碰时惰性迁进
+    /// `sessions/<id>/session.jsonl`；之后的 append、计数、加载都走新路径。
+    #[test]
+    fn a_legacy_flat_log_migrates_into_the_session_directory() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let id = "01LEGACY00000000000000000";
+        std::fs::create_dir_all(store.sessions_dir()).expect("sessions dir");
+        let legacy = store.legacy_session_path(id);
+        let event = Event::new(1, id, 0, EventKind::SessionStarted(meta()));
+        std::fs::write(
+            &legacy,
+            format!("{}\n", serde_json::to_string(&event).expect("serialize")),
+        )
+        .expect("legacy log");
+
+        // 第一次 load 即迁移：旧平文件消失、日志进了目录。
+        assert_eq!(store.load(id).expect("load").len(), 1);
+        assert!(!legacy.exists(), "the flat file must be moved away");
+        assert!(
+            store.session_path(id).exists(),
+            "the log lives in the session directory"
+        );
+
+        // 之后的 append 落在目录内；枚举（计数）只认到一个会话。
+        store
+            .append(&Event::new(
+                2,
+                id,
+                1,
+                EventKind::TurnStarted(TurnStarted {
+                    input: "hi".to_string(),
+                }),
+            ))
+            .expect("append after migration");
+        assert_eq!(store.load(id).expect("load").len(), 2);
+        assert_eq!(store.count_session_files().expect("count"), 1);
+    }
+
+    /// 删除会话时 state.json 随整个会话目录一起清掉。
+    #[test]
+    fn deleting_a_session_removes_state_and_log_together() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let (id, _) = store.create(&meta()).expect("create");
+        store
+            .write_session_state(
+                &id,
+                &SessionState {
+                    dismissed_round_hint: true,
+                },
+            )
+            .expect("write state");
+        assert!(store.session_state_path(&id).exists());
+
+        store.delete_session(&id).expect("delete");
+        assert!(
+            !store.session_state_path(&id).exists(),
+            "state.json must go with the session"
+        );
+        assert!(!store.session_path(&id).exists(), "the log must go too");
     }
 
     #[cfg(unix)]
