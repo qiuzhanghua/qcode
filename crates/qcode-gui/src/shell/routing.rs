@@ -161,7 +161,14 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent) -> Applied {
             ui.restoring = None;
             ui.arbiter.clear(crate::arbiter::AlertSlot::Restoring);
             // 引擎没发 TurnEnded 就退出了：收口当前 turn，否则卡片会一直
-            // 显示 running、耗时不停增长。
+            // 显示 running、耗时不停增长。同时折叠执行过程——正常收尾走上面
+            // `turn_ended` 分支折叠，这里引擎不发 TurnEnded，手动清掉运行中
+            // turn 的展开态，避免失败后过程区仍摊开着。
+            for (index, turn) in ui.app.turns.iter().enumerate() {
+                if turn.running() {
+                    ui.process_open_turns.remove(&index);
+                }
+            }
             ui.app.abort_turn(qcode_core::event::TurnStatus::Failed);
             ui.app.status.last = None;
             ui.approvals = ApprovalQueue::default();

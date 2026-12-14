@@ -661,9 +661,12 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         // 分步渲染：新日志（schema v14+）带 `step` 坐标，把执行过程拆成
         // 每个 step 一个子折叠单元；老日志（`steps` 空）退回单个大容器。
         if !turn.steps.is_empty() {
+            let process_open = shell.ui.process_open_turns.contains(&index);
             let mut units = div().flex().flex_col().gap_0().w_full().items_start();
-            // 总用时行固定在过程区顶部，位于所有 step 折叠条之上；仅 Turn
-            // 结束后显示（运行中的实时用时由对话流尾部的「工作中」指示承担）。
+            // 终态状态行（运行完成/已停止/异常中断/预算暂停，含用时）：固定在
+            // 过程区顶部，仅 Turn 结束后显示。行尾箭头是整段执行过程的折叠开关
+            // ——结束后默认折叠，只留这一行；点开才显示各 step 折叠条。运行中
+            // 的实时用时由对话流尾部的「工作中」指示承担，这里不重复渲染。
             if let Some(total_label) = &total_label {
                 units = units.child(
                     div()
@@ -674,9 +677,22 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                         .gap_1()
                         .px_6()
                         .py_1()
+                        .id(format!("process-toggle-{index}"))
+                        .cursor_pointer()
                         .text_size(sp(SECONDARY_SIZE))
                         .text_color(rgb(0x888888))
-                        .child(total_label.clone()),
+                        .on_click({
+                            let entity = entity.clone();
+                            move |_, _, cx| {
+                                entity.update(cx, |shell, cx| shell.toggle_process(index, cx));
+                            }
+                        })
+                        .child(total_label.clone())
+                        .child(conversation_icon(if process_open {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })),
                 );
             }
             // 重试指示行与总用时行同级：引擎在第一个 token 前失败并正在退避
@@ -708,7 +724,13 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             let seq_len = units_seq.len();
             for (i, (is_process, blocks)) in units_seq.iter().enumerate() {
                 if !is_process {
+                    // 答案块不受折叠影响：整段执行过程折起时结果仍展示。
                     units = units.child(block_row(blocks[0], shell, entity));
+                    continue;
+                }
+                // 结束后默认折叠整段执行过程：跳过所有 step 折叠条，只留上方
+                // 终态状态行（带箭头）；点开箭头或 turn 还在跑才渲染。
+                if !process_open && !turn.running() {
                     continue;
                 }
                 let first_block = blocks[0];

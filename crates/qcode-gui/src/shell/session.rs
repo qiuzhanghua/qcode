@@ -486,6 +486,13 @@ impl Shell {
         let clear = |ui: &mut TaskUi| {
             ui.app.status.running = false;
             ui.app.status.last = None;
+            // 停止立即折叠执行过程：TurnEnded 确认前先给视觉反馈（正常收尾
+            // 还会在 `turn_ended` 分支再折一次，幂等）。
+            for (index, turn) in ui.app.turns.iter().enumerate() {
+                if turn.running() {
+                    ui.process_open_turns.remove(&index);
+                }
+            }
             ui.approvals = ApprovalQueue::default();
             ui.questions = QuestionQueue::default();
             ui.question = None;

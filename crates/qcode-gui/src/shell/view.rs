@@ -137,11 +137,17 @@ impl Shell {
     }
 
     /// Fold / unfold one turn's execution-process container, tracked per-turn
-    /// in `process_open_turns`. While the turn runs the container is forced
-    /// open, so this only matters afterwards.
+    /// in `process_open_turns`. Step-mode rendering keeps the process visible
+    /// while the turn runs, so this toggle only matters after it ends.
     pub(crate) fn toggle_process(&mut self, index: usize, cx: &mut Context<Self>) {
         if !self.ui.process_open_turns.insert(index) {
             self.ui.process_open_turns.remove(&index);
+        }
+        // 折叠/展开改变整个 turn 行的高度：重测该行，保持当前滚动锚点。
+        if let Some(unit) = self.turn_unit_index(index) {
+            self.ui.scroller.update(cx, |state, cx| {
+                state.remeasure_items(unit..unit + 1, cx);
+            });
         }
         cx.notify();
     }
