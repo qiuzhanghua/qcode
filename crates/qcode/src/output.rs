@@ -104,7 +104,7 @@ pub(crate) fn print_config(config: &config::Config) {
         config.network.unknown,
         config.network.audit
     );
-    println!("context.window_tokens = {}", config.context.window_tokens);
+    println!("context.window_tokens = {:?}", config.context.window_tokens);
     println!("agent.max_turns = {}", config.agent.max_turns);
     println!("agent.max_cost_usd = {:?}", config.agent.max_cost_usd);
     println!("agent.snapshot_shell = {}", config.agent.snapshot_shell);

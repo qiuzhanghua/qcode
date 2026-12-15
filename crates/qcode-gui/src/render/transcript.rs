@@ -555,7 +555,11 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
     // 最终答案块 = 该轮最后一个 answer block，中间的结果块不挂按钮。最近
     // 的一轮（turns 末尾）按钮显式展示，更早的轮次默认隐藏、悬浮到最终
     // 结果上才出现（见 `final_answer_with_actions`）。
-    let final_answer = turn.answer_blocks.last().copied();
+    // 回合**运行中**没有最终结果：运行中的最后一个答案块（例如 ask_user
+    // 提问前的过渡文本）仍是中间结果，等回合收口才认定 final_answer。
+    let final_answer = (!turn.running())
+        .then(|| turn.answer_blocks.last().copied())
+        .flatten();
     let is_latest_turn = index + 1 == shell.ui.app.turns.len();
     let mut card = div().flex().flex_col().gap_1().w_full();
 
@@ -1518,7 +1522,26 @@ fn turn_copy_text_for(shell: &Shell, turn_index: usize) -> Option<(usize, String
         .input_block
         .and_then(|block| shell.ui.app.blocks.get(block))
         .and_then(|block| match block {
-            Block::User { text, .. } => Some(text.as_str()),
+            Block::User {
+                text,
+                question_reply,
+                ..
+            } => {
+                // 迟到回答：复制整轮时用解析后的「问题 → 答案」配对文本，
+                // 而不是把原始 JSON 复制进剪贴板。
+                if question_reply.is_some()
+                    && let Some(payload) =
+                        qcode_ui_state::question_reply::parse_question_reply(text)
+                {
+                    let skipped = qcode_i18n::tr("gui.transcript.question_reply.skipped");
+                    Some(qcode_ui_state::question_reply::reply_readable(
+                        &payload,
+                        skipped.as_ref(),
+                    ))
+                } else {
+                    Some(text.clone())
+                }
+            }
             _ => None,
         });
     // 一个 turn 可能定稿了多段答案（文本穿插在工具批次之间），复制整个
@@ -1532,7 +1555,7 @@ fn turn_copy_text_for(shell: &Shell, turn_index: usize) -> Option<(usize, String
         })
         .collect::<Vec<_>>()
         .join("\n\n");
-    let whole = crate::copy_text::turn_copy_text(question, Some(&answer));
+    let whole = crate::copy_text::turn_copy_text(question.as_deref(), Some(&answer));
     (!whole.is_empty()).then_some((turn_index, whole))
 }
 
@@ -1594,6 +1617,125 @@ fn subagent_container_row(
     row.into_any_element()
 }
 
+/// 迟到回答（超时后用户提交的 `ask_user` 答案）的问答配对卡片：右对齐用户
+/// 气泡，每题一行「问题 → 答案」，跳过的题显示专门文案；payload 不可解析
+/// 时回退展示原始文本（现状兜底）。
+fn question_reply_bubble(
+    index: usize,
+    text: &str,
+    reply: Option<qcode_ui_state::question_reply::QuestionReplyPayload>,
+    shell: &Shell,
+    images: &[qcode_ui_state::ImageBlock],
+    files: &[qcode_ui_state::FileBlock],
+) -> AnyElement {
+    let skipped = qcode_i18n::tr("gui.transcript.question_reply.skipped").into_owned();
+    let mut column = div().flex().flex_col().items_end().gap_2();
+    let body = match reply {
+        Some(payload) => {
+            // 每题：问题（可带眉题）在上，答案行在下；跳过的问题显示专门
+            // 文案而不是空行。
+            let mut questions = div().flex().flex_col().gap_1();
+            for question in &payload.questions {
+                let values =
+                    qcode_ui_state::question_reply::reply_answer_values(&payload, &question.id);
+                let heading = match (&question.header, question.header.as_ref()) {
+                    (Some(header), Some(header_text)) if header_text != &question.question => {
+                        Some((header.clone(), question.question.clone()))
+                    }
+                    _ => None,
+                };
+                let mut pair = div().flex().flex_col().gap_0p5();
+                if let Some((header, question)) = heading {
+                    pair = pair.child(
+                        div()
+                            .text_size(sp(CAPTION_SIZE))
+                            .text_color(rgb(0x999999))
+                            .child(header),
+                    );
+                    pair = pair.child(
+                        div()
+                            .text_size(sp(ANSWER_SIZE))
+                            .line_height(sp(ANSWER_LINE))
+                            .text_color(rgb(0x1a1a1a))
+                            .child(question),
+                    );
+                } else {
+                    pair = pair.child(
+                        div()
+                            .text_size(sp(ANSWER_SIZE))
+                            .line_height(sp(ANSWER_LINE))
+                            .text_color(rgb(0x1a1a1a))
+                            .child(question.question.clone()),
+                    );
+                }
+                let answer = if values.is_empty() {
+                    div()
+                        .text_size(sp(ANSWER_SIZE))
+                        .line_height(sp(ANSWER_LINE))
+                        .text_color(rgb(0x999999))
+                        .child(skipped.clone())
+                } else {
+                    div()
+                        .text_size(sp(ANSWER_SIZE))
+                        .line_height(sp(ANSWER_LINE))
+                        .child(values.join(", "))
+                };
+                questions = questions.child(pair.child(answer));
+            }
+            questions.into_any_element()
+        }
+        None => TextView::markdown(format!("user-{index}"), text.to_string())
+            .code_block_actions(|_, _, _| div().into_any_element())
+            .text_size(sp(ANSWER_SIZE))
+            .line_height(sp(ANSWER_LINE))
+            .into_any_element(),
+    };
+    column = column.child(
+        div()
+            .max_w(px(560.0))
+            .bg(rgba(0x7f7f7f18))
+            .rounded(px(12.0))
+            .px_4()
+            .py_2()
+            .flex()
+            .flex_col()
+            .child(body),
+    );
+    // 附件与普通用户消息同款：图片在气泡下方，文件显示为名字 + 大小的 chip。
+    for image in images {
+        column = column.child(image_tile(image, shell, index));
+    }
+    for (slot, file) in files.iter().enumerate() {
+        column = column.child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_1()
+                .rounded(px(6.0))
+                .bg(rgba(0x7f7f7f14))
+                .px_2()
+                .py_1()
+                .child(div().text_size(sp(CAPTION_SIZE)).child(file.name.clone()))
+                .child(
+                    div()
+                        .text_size(sp(CAPTION_SIZE))
+                        .text_color(rgb(0x999999))
+                        .child(human_bytes(file.bytes)),
+                )
+                .id(("user-file", index * 32 + slot)),
+        );
+    }
+    div()
+        .flex()
+        .w_full()
+        .justify_end()
+        .px_6()
+        .py_2()
+        .child(column)
+        .into_any_element()
+}
+
 pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
     if index >= shell.ui.app.blocks.len() {
         return div()
@@ -1612,6 +1754,7 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
             images,
             files,
             scheduled,
+            question_reply,
         } => {
             // A scheduled-task delivery renders as its own card instead of a
             // typed-message bubble (ADR-0059): a clickable title strip holding
@@ -1702,6 +1845,15 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                                 )
                             }),
                     )
+                    .into_any_element();
+            }
+            // 迟到回答（超时后用户提交的 `ask_user` 答案）渲染成问答配对
+            // 卡片，而不是把 `reply_text` 的原始 JSON 当正文展示。结构化
+            // `question_reply` 标记与 text 探测双保险：v9 前的日志没有标记，
+            // 但 payload 仍在 text 里（event.rs v9 注释），一样走配对渲染。
+            let reply = qcode_ui_state::question_reply::parse_question_reply(text);
+            if question_reply.is_some() || reply.is_some() {
+                return question_reply_bubble(index, text, reply, shell, images, files)
                     .into_any_element();
             }
             let mut column = div().flex().flex_col().items_end().gap_2();

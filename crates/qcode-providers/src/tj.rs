@@ -445,6 +445,7 @@ impl Provider for TjProvider {
                 extra_body: self.config.extra_body.clone(),
                 headers: self.config.headers.clone(),
                 images: self.config.images,
+                max_output_tokens: None,
             })?;
             match inner.stream(request.clone(), cancel.clone()).await {
                 Err(ProviderError::Auth(_)) => match self.refresh_or_reauth().await {

@@ -47,6 +47,10 @@ pub struct AnthropicConfig {
     /// models do; a gateway fronting something else may not, which is why this
     /// is configuration instead of a constant.
     pub images: bool,
+    /// Default `max_tokens` for requests whose caller did not specify one. The
+    /// model catalog's `max_tokens` feeds this, so a model that advertises a
+    /// large output budget is not truncated at [`DEFAULT_MAX_TOKENS`].
+    pub max_output_tokens: Option<u64>,
 }
 
 impl std::fmt::Debug for AnthropicConfig {
@@ -57,6 +61,7 @@ impl std::fmt::Debug for AnthropicConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("proxy_url", &self.proxy_url)
             .field("images", &self.images)
+            .field("max_output_tokens", &self.max_output_tokens)
             // Header *names* only: values may carry gateway secrets.
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
@@ -121,7 +126,7 @@ impl Provider for AnthropicProvider {
         request: CompletionRequest,
         cancel: CancellationToken,
     ) -> Result<EventStream, ProviderError> {
-        let body = build_body(&request)?;
+        let body = build_body(&request, self.config.max_output_tokens)?;
         let mut builder = self.client.post(self.endpoint());
         // Deployment-level headers first; the mandatory headers below are
         // applied with replace semantics, so reserved names (authorization,
@@ -264,10 +269,16 @@ struct ToolAccum {
     arguments: String,
 }
 
-fn build_body(request: &CompletionRequest) -> Result<Value, ProviderError> {
+fn build_body(
+    request: &CompletionRequest,
+    default_max_tokens: Option<u64>,
+) -> Result<Value, ProviderError> {
     let mut body = json!({
         "model": request.model,
-        "max_tokens": request.max_output_tokens.unwrap_or(DEFAULT_MAX_TOKENS),
+        "max_tokens": request
+            .max_output_tokens
+            .or(default_max_tokens)
+            .unwrap_or(DEFAULT_MAX_TOKENS),
         "messages": convert_messages(&request.messages)?,
         "stream": true,
     });
@@ -834,6 +845,7 @@ mod tests {
             proxy_url: None,
             headers: Default::default(),
             images: true,
+            max_output_tokens: None,
         };
         let provider = AnthropicProvider::new(config).expect("provider");
         assert_eq!(provider.endpoint(), "https://api.anthropic.com/v1/messages");
@@ -848,6 +860,7 @@ mod tests {
             proxy_url: None,
             headers: Default::default(),
             images: true,
+            max_output_tokens: None,
         };
         let debug = format!("{config:?}");
         assert!(!debug.contains("sk-ant-secret"));

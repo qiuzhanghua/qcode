@@ -51,6 +51,14 @@ pub struct Resolved {
     pub images: bool,
     /// Deployment-level request headers (gateway auth, custom headers).
     pub headers: std::collections::BTreeMap<String, String>,
+    /// The current model's declared context window (model catalog). The engine
+    /// treats it as the hard ceiling: a run window larger than the model's own
+    /// capacity would be rejected by the provider, so compaction caps at it.
+    pub model_context_window: Option<u64>,
+    /// The current model's declared maximum output tokens (model catalog).
+    /// Adapters use it as the default `max_tokens` for the request, so a model
+    /// that advertises 393216 outputs is not truncated at a hard-coded 8192.
+    pub model_max_output_tokens: Option<u64>,
 }
 
 /// Default models of the builtin providers, for forms that need to tell a
@@ -311,6 +319,8 @@ pub fn resolve(
             extra_body: serde_json::Map::new(),
             images: false,
             headers: std::collections::BTreeMap::new(),
+            model_context_window: None,
+            model_max_output_tokens: None,
         });
     }
 
@@ -442,6 +452,16 @@ pub fn resolve(
             provider: name.clone(),
         })?;
 
+    // 模型能力（context_window / max_tokens）来自模型目录：`providers.<route>.
+    // models` 覆盖 catalog。引擎把 context_window 当硬上限、把 max_tokens 当
+    // 输出默认上限，所以这里解析一次、随 Resolved 带下去。
+    let model_catalog = if entry.models.is_empty() {
+        crate::config::catalog_models(&name)
+    } else {
+        entry.models.clone()
+    };
+    let model_cap = model_catalog.iter().find(|m| m.id == model);
+
     Ok(Resolved {
         name,
         api_key_source,
@@ -457,5 +477,7 @@ pub fn resolve(
         images,
         extra_body,
         headers: entry.headers.clone(),
+        model_context_window: model_cap.and_then(|m| m.context_window),
+        model_max_output_tokens: model_cap.and_then(|m| m.max_tokens),
     })
 }

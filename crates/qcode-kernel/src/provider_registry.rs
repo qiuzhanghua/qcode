@@ -113,6 +113,7 @@ impl ProviderRegistry {
                 proxy_url: self.proxy_url.clone(),
                 headers: resolved.headers.clone(),
                 images: resolved.images,
+                max_output_tokens: resolved.model_max_output_tokens,
             })?),
             // 太极统一认证：public client + PKCE，token 生命周期在 TjProvider
             // 内部闭环（ensure/refresh/401 重试）。
@@ -182,6 +183,7 @@ impl ProviderRegistry {
                 extra_body: resolved.extra_body.clone(),
                 headers: resolved.headers.clone(),
                 images: resolved.images,
+                max_output_tokens: resolved.model_max_output_tokens,
             })?),
         })
     }

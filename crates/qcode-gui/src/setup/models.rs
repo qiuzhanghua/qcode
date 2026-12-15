@@ -1785,13 +1785,34 @@ impl SetupView {
                     select = select.child(
                         Button::new(format!("table-{key}-{}-{column_key}-{option}", row.id))
                             .label(format!("{marker} {option}"))
-                            .on_click(move |_, _, cx| {
+                            .on_click(move |_, window, cx| {
                                 entity.update(cx, |view, cx| {
+                                    // 协议列切换时联动 base_url：当前 base_url
+                                    // 仍是旧协议对应的包默认端点（火山 coding 的
+                                    // `/v3` / 不带 `/v3`）就同步到新协议默认端点；
+                                    // 用户自定义过的端点不动。
+                                    let mut link = None;
                                     if let Some(table) = view.tables.get_mut(&table_key)
                                         && let Some(row) =
                                             table.rows.iter_mut().find(|row| row.id == row_id)
                                     {
-                                        row.selects.insert(column_key, value.clone());
+                                        if column_key == "protocol" {
+                                            let previous =
+                                                row.selects.insert(column_key, value.clone());
+                                            if previous.as_deref() != Some(value.as_str()) {
+                                                link = Some((
+                                                    previous.unwrap_or_default(),
+                                                    value.clone(),
+                                                ));
+                                            }
+                                        } else {
+                                            row.selects.insert(column_key, value.clone());
+                                        }
+                                    }
+                                    if let Some((previous, next)) = link {
+                                        view.sync_provider_endpoint(
+                                            row_id, &previous, &next, window, cx,
+                                        );
                                     }
                                     // 编辑弹框改为「点击保存才保存」。
                                     cx.notify();
@@ -1848,6 +1869,57 @@ impl SetupView {
                 .child(control)
                 .into_any_element(),
         )
+    }
+
+    /// 协议切换时联动 provider 的 base_url：仅当当前 base_url 仍是旧协议对应
+    /// 的包默认端点（用户没手动改过）时，替换成新协议的默认端点。火山 coding
+    /// 一类 OpenAI 与 Anthropic 兼容路径不同的套餐靠这一对默认值换端点
+    /// （`/v3` ↔ 不带 `/v3`）；自定义端点、没有可换默认端的套餐保持不动。
+    pub(crate) fn sync_provider_endpoint(
+        &mut self,
+        row_id: u64,
+        previous: &str,
+        next: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(previous) = protocol_of(previous) else {
+            return;
+        };
+        let Some(next) = protocol_of(next) else {
+            return;
+        };
+        let (route, base_url) = {
+            let Some(table) = self.tables.get("providers") else {
+                return;
+            };
+            let Some(row) = table.rows.iter().find(|row| row.id == row_id) else {
+                return;
+            };
+            (cell(row, "name", cx), cell(row, "base_url", cx))
+        };
+        let Some(previous_default) =
+            qcode_kernel::config::package_protocol_base_url(&route, previous)
+        else {
+            return;
+        };
+        if base_url != previous_default {
+            return; // 用户自定义过端点：联动不覆盖
+        }
+        let Some(next_default) = qcode_kernel::config::package_protocol_base_url(&route, next)
+        else {
+            return;
+        };
+        if let Some(table) = self.tables.get_mut("providers")
+            && let Some(row) = table.rows.iter_mut().find(|row| row.id == row_id)
+            && let Some(input) = row.cells.get_mut("base_url")
+        {
+            let entity = input.clone();
+            let value = next_default.to_string();
+            entity.update(cx, |input, cx| {
+                input.set_value(value, window, cx);
+            });
+        }
     }
 
     /// The model catalog editor of one provider: the header (title, inherited
@@ -2907,6 +2979,15 @@ impl SetupView {
         self.probe_query.clear();
         self.probe_search = None;
         self.probe_target = None;
+    }
+}
+
+/// 设置页协议列的配置拼写 → 内核枚举。未知拼写返回 `None`，联动直接跳过。
+fn protocol_of(value: &str) -> Option<qcode_kernel::config::Protocol> {
+    match value {
+        "openai" => Some(qcode_kernel::config::Protocol::OpenAi),
+        "anthropic" => Some(qcode_kernel::config::Protocol::Anthropic),
+        _ => None,
     }
 }
 

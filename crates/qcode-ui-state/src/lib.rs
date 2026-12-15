@@ -6,6 +6,7 @@
 
 pub mod composer;
 pub mod pause;
+pub mod question_reply;
 mod tool_diff;
 
 use std::collections::HashSet;
@@ -36,6 +37,11 @@ pub enum Block {
         /// Set when this message is a scheduled-task delivery (ADR-0059), so
         /// the UI can render it as a distinct card instead of a typed message.
         scheduled: Option<qcode_core::schedule::ScheduledMessage>,
+        /// Set when this message is a late answer to a timed-out `ask_user`
+        /// call (event schema v9). The raw `text` still carries the payload
+        /// JSON, so an old log replays unchanged; the renderer parses it into
+        /// question/answer pairs instead of showing the JSON verbatim.
+        question_reply: Option<qcode_core::question::QuestionReply>,
     },
     Assistant(String),
     Tool(Box<ToolEntry>),

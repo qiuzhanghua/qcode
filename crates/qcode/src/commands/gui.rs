@@ -121,7 +121,10 @@ pub(crate) fn gui_rebuild_hook(
                 pricing_table: Default::default(),
                 max_turns: kernel.config.agent.max_turns,
                 max_cost_usd: kernel.config.agent.max_cost_usd,
-                context_window: Some(kernel.config.context.window_tokens),
+                context_window: Some(qcode_kernel::config::effective_context_window(
+                    kernel.config.context.window_tokens,
+                    kernel.resolved.model_context_window,
+                )),
                 network: kernel.network,
                 snapshots: Some(snapshots),
                 skill_index,
@@ -447,7 +450,10 @@ pub(crate) async fn cmd_gui(
     // the same App the TUI would render.
     let mut app = qcode_tui::App::new(kernel.resolved.name.clone(), kernel.resolved.model.clone());
     app.sandbox = kernel.sandbox.clone();
-    app.context_window = Some(kernel.config.context.window_tokens);
+    app.context_window = Some(qcode_kernel::config::effective_context_window(
+        kernel.config.context.window_tokens,
+        kernel.resolved.model_context_window,
+    ));
     // `/skills` and `/<skill-name>` read this list (ADR-0087). The TUI has
     // always set it; the GUI did not, so both commands would have reported an
     // unknown command.
@@ -482,7 +488,10 @@ pub(crate) async fn cmd_gui(
         pricing_table: kernel.config.pricing.clone(),
         max_turns: kernel.config.agent.max_turns,
         max_cost_usd: kernel.config.agent.max_cost_usd,
-        context_window: Some(kernel.config.context.window_tokens),
+        context_window: Some(qcode_kernel::config::effective_context_window(
+            kernel.config.context.window_tokens,
+            kernel.resolved.model_context_window,
+        )),
         network: kernel.network,
         snapshots: Some(snapshots),
         // ADR-0087: same two inputs `qc run` and the TUI inject.
@@ -573,7 +582,10 @@ pub(crate) async fn cmd_tui(
         max_cost_usd: loaded.agent.max_cost_usd,
         max_turns: loaded.agent.max_turns,
         snapshot_shell: loaded.agent.snapshot_shell,
-        context_window: Some(loaded.context.window_tokens),
+        context_window: Some(qcode_kernel::config::effective_context_window(
+            loaded.context.window_tokens,
+            resolved.model_context_window,
+        )),
         agents_md,
         skill_index: skills,
         skills: skill_views,

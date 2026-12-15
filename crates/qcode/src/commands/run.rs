@@ -101,6 +101,12 @@ pub(crate) async fn cmd_run(
     let max_cost = raise_cost.or(max_cost).or(loaded.agent.max_cost_usd);
     let resolved = &kernel.resolved;
     let pricing = config::pricing_for(loaded, &resolved.model, max_cost)?;
+    // 运行窗口：显式 `window_tokens` 优先且不超模型能力（硬上限）；未配置
+    // 时取模型声明的 context_window；两者都缺才用默认。
+    let effective_window = qcode_kernel::config::effective_context_window(
+        loaded.context.window_tokens,
+        resolved.model_context_window,
+    );
 
     let mut attachments = read_images(&image)?
         .into_iter()
@@ -273,7 +279,7 @@ pub(crate) async fn cmd_run(
         approver.clone(),
         &workspace,
         &resolved.model,
-        Some(loaded.context.window_tokens),
+        Some(effective_window),
         pricing,
         network.clone(),
         Some(snapshots.clone()),
@@ -361,7 +367,7 @@ pub(crate) async fn cmd_run(
                 pricing,
                 max_cost_usd: max_cost,
                 on_delta: None,
-                context_window: Some(loaded.context.window_tokens),
+                context_window: Some(effective_window),
                 agents_md: agents_md.clone(),
                 skills: skills.prompt_section(),
                 network: network.clone(),

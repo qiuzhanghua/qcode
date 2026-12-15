@@ -63,7 +63,11 @@ pub(crate) fn secret_input(
 
 pub(crate) fn scalar_string(config: &Config, path: &[&str], options: &[&str]) -> String {
     match path {
-        ["context", "window_tokens"] => config.context.window_tokens.to_string(),
+        ["context", "window_tokens"] => config
+            .context
+            .window_tokens
+            .map(|value| value.to_string())
+            .unwrap_or_default(),
         ["sandbox", "network"] => config
             .sandbox
             .network_mode_with(&config.network)
@@ -170,11 +174,14 @@ pub(crate) fn scalar_bool(config: &Config, path: &[&str]) -> bool {
 
 pub(crate) fn apply_scalar(config: &mut Config, path: &[&str], value: &str) -> Result<(), String> {
     match path {
-        ["context", "window_tokens"] => apply_num(
-            value,
-            "context.window_tokens",
-            &mut config.context.window_tokens,
-        )?,
+        ["context", "window_tokens"] => {
+            // 空 = 未配置：运行时默认取当前模型声明的 context_window。
+            config.context.window_tokens = if value.trim().is_empty() {
+                None
+            } else {
+                Some(parse(value, "context.window_tokens")?)
+            };
+        }
         ["agent", "max_turns"] => apply_num(value, "agent.max_turns", &mut config.agent.max_turns)?,
         ["agent", "max_cost_usd"] => {
             config.agent.max_cost_usd = if value.trim().is_empty() {

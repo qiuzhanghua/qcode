@@ -487,22 +487,32 @@ impl Default for SkillsConfig {
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Deserialize, Default)]
 pub struct ContextConfig {
-    #[serde(default = "default_context_window")]
-    pub window_tokens: u64,
-}
-
-impl Default for ContextConfig {
-    fn default() -> Self {
-        Self {
-            window_tokens: default_context_window(),
-        }
-    }
+    /// Target run window for compaction. `None` = 未配置：运行时取当前模型
+    /// 声明的 `context_window` 作为窗口（有则用之），两者都缺才落到
+    /// [`default_context_window`]。
+    #[serde(default)]
+    pub window_tokens: Option<u64>,
 }
 
 fn default_context_window() -> u64 {
     128_000
+}
+
+/// 运行窗口：显式 `[context] window_tokens` 优先且不超模型能力（模型声明的
+/// `context_window` 是硬上限，超了会被 provider 拒收）；未配置时取模型能力；
+/// 两者都缺才落到默认 128000。
+pub fn effective_context_window(
+    window_tokens: Option<u64>,
+    model_context_window: Option<u64>,
+) -> u64 {
+    match (window_tokens, model_context_window) {
+        (Some(window), Some(cap)) => window.min(cap),
+        (Some(window), None) => window,
+        (None, Some(cap)) => cap,
+        (None, None) => default_context_window(),
+    }
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -20,6 +20,18 @@ pub(crate) const MAX_IDENTICAL_ROUNDS: u32 = 10;
 /// enough in practice (deepseek); the summary itself is a few hundred tokens.
 pub(crate) const SUMMARY_MAX_OUTPUT_TOKENS: u64 = 4096;
 
+/// 连续「输出被 max_tokens 截断且无正文/无工具调用」的轮数上限。截断续跑
+/// 只针对 reasoning 烧光配额的偶发现象；连续多次仍无产出说明模型或配额
+/// 有问题，超限即按现状收口，避免无限续跑。
+pub(crate) const MAX_TRUNCATED_ROUNDS: u32 = 3;
+
+/// 截断续跑时注入的继续指令（模型可见，不写进事件日志）：说明上次被截断、
+/// 要求从断点继续，而不是重复已写的内容。
+const TRUNCATED_CONTINUE: &str = "Your previous output was cut off by the output token limit \
+                                  before it produced any text or tool call. Continue from where \
+                                  you left off: give your answer or take the next action. Do not \
+                                  repeat what you already wrote.";
+
 /// What the user's client sends when it continues a paused turn. The marker
 /// stays first so a log reader (and the model) can tell it from a real message;
 /// the rest is the instruction, because the transcript above it carries the task
@@ -247,6 +259,8 @@ where
     let mut total_cost = 0.0;
     let mut hint_sent = false;
     let mut last_text = String::new();
+    // 连续「输出被截断且无产出」的轮数：超限才收口，避免截断续跑死循环。
+    let mut truncated_rounds = 0u32;
     loop {
         if options.cancel.is_cancelled() {
             return finish(
@@ -733,6 +747,52 @@ where
                 Some(pause),
                 &mut on_event,
             );
+        }
+
+        // 截断续跑：reasoning 模型常把 max_tokens 配额烧完在思考上，正文和
+        // 工具调用一个都没产出——静默收口会让回合"卡在中间"。这里追加一条
+        // 继续指令再发一次请求（摘要与 turn 循环照常），连续截断超限才收口。
+        if collected.stop_reason == StopReason::MaxTokens
+            && calls.is_empty()
+            && blocks_text(&collected.blocks).trim().is_empty()
+        {
+            truncated_rounds += 1;
+            if truncated_rounds > MAX_TRUNCATED_ROUNDS {
+                writer.append(
+                    EventKind::Error(ErrorEvent {
+                        kind: "truncated_rounds".to_string(),
+                        message: format!(
+                            "output was truncated {truncated_rounds} rounds in a row without \
+                             any text or tool call; stopping. Raise the model's max output \
+                             tokens or change the instruction"
+                        ),
+                        retryable: false,
+                    }),
+                    &mut on_event,
+                )?;
+                let text = blocks_text(&collected.blocks);
+                return finish(
+                    &mut writer,
+                    TurnStatus::Completed,
+                    total_usage,
+                    total_cost,
+                    text,
+                    collected.stop_reason,
+                    options.session_id,
+                    turns,
+                    options.inbox.as_deref(),
+                    None,
+                    &mut on_event,
+                );
+            }
+            messages.push(Message {
+                role: Role::User,
+                blocks: vec![ContentBlock::Text {
+                    text: TRUNCATED_CONTINUE.to_string(),
+                }],
+                tool_call_id: None,
+            });
+            continue;
         }
 
         if calls.is_empty() {

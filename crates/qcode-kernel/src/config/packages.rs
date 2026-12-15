@@ -25,6 +25,12 @@ pub struct PackageEntry {
     pub label: &'static str,
     /// Default endpoint; a user `base_url` overrides it.
     pub base_url: &'static str,
+    /// Anthropic-protocol default endpoint. `None` when this package does not
+    /// declare one (the settings page then leaves the user's base_url untouched
+    /// when the protocol switches). A vendor whose OpenAI-compatible and
+    /// Anthropic-compatible paths differ (火山 coding：`/v3` 与不带 `/v3`) must
+    /// carry both, or switching the protocol breaks the request path.
+    pub anthropic_base_url: Option<&'static str>,
     /// Wire protocol this package speaks (all six vendors are OpenAI-compatible).
     pub protocol: Protocol,
     /// Recommended environment variable holding the key. A user override wins.
@@ -82,6 +88,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "volcano",
                 label: PKG_PAY_AS_YOU_GO,
                 base_url: "https://ark.cn-beijing.volces.com/api/v3",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "VOLC_ARK_API_KEY",
                 default_model: None,
@@ -91,6 +98,10 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "volcano-coding",
                 label: PKG_CODING_PLAN,
                 base_url: "https://ark.cn-beijing.volces.com/api/coding/v3",
+                // 火山的 Anthropic 兼容端点是同一主机不带 `/v3` 的路径
+                // （`/api/coding`），OpenAI 兼容才是 `/api/coding/v3`。切协议
+                // 不同步端点会把请求发到 `/api/coding/v3/v1/messages` 而 401。
+                anthropic_base_url: Some("https://ark.cn-beijing.volces.com/api/coding"),
                 protocol: Protocol::OpenAi,
                 api_key_env: "VOLC_ARK_CODING_API_KEY",
                 default_model: None,
@@ -100,6 +111,8 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "volcano-agent",
                 label: PKG_AGENT_PLAN,
                 base_url: "https://ark.cn-beijing.volces.com/api/plan/v3",
+                // 与 coding 同规则：Anthropic 兼容路径不带 `/v3`。
+                anthropic_base_url: Some("https://ark.cn-beijing.volces.com/api/plan"),
                 protocol: Protocol::OpenAi,
                 api_key_env: "VOLC_ARK_AGENT_API_KEY",
                 default_model: None,
@@ -116,6 +129,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "bigmodel",
                 label: PKG_PAY_AS_YOU_GO,
                 base_url: "https://open.bigmodel.cn/api/paas/v4",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "BIGMODEL_API_KEY",
                 default_model: None,
@@ -125,6 +139,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "bigmodel-coding",
                 label: PKG_CODING_PLAN,
                 base_url: "https://open.bigmodel.cn/api/coding/paas/v4",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "BIGMODEL_CODING_API_KEY",
                 default_model: None,
@@ -141,6 +156,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "dashscope",
                 label: PKG_PAY_AS_YOU_GO,
                 base_url: "https://dashscope.aliyuncs.com/compatible-mode/v1",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "DASHSCOPE_API_KEY",
                 default_model: None,
@@ -150,6 +166,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "dashscope-coding",
                 label: PKG_CODING_PLAN,
                 base_url: "https://coding.dashscope.aliyuncs.com/v1",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "DASHSCOPE_CODING_API_KEY",
                 default_model: None,
@@ -166,6 +183,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "xiaomi",
                 label: PKG_PAY_AS_YOU_GO,
                 base_url: "https://api.xiaomimimo.com/v1",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "XIAOMI_API_KEY",
                 default_model: None,
@@ -177,6 +195,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 // 小米的套餐实为「Token Plan」；OpenAI 兼容端点与按量的
                 // `api.xiaomimimo.com/v1` 不同，中国集群为 token-plan-cn 子域。
                 base_url: "https://token-plan-cn.xiaomimimo.com/v1",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "XIAOMI_CODING_API_KEY",
                 default_model: None,
@@ -193,6 +212,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "zai",
                 label: PKG_PAY_AS_YOU_GO,
                 base_url: "https://api.z.ai/api/paas/v4",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "ZAI_API_KEY",
                 default_model: None,
@@ -202,6 +222,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "zai-coding",
                 label: PKG_CODING_PLAN,
                 base_url: "https://api.z.ai/api/coding/paas/v4",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "ZAI_CODING_API_KEY",
                 default_model: None,
@@ -218,6 +239,7 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "byteplus",
                 label: PKG_PAY_AS_YOU_GO,
                 base_url: "https://ark.ap-southeast.bytepluses.com/api/v3",
+                anthropic_base_url: None,
                 protocol: Protocol::OpenAi,
                 api_key_env: "BYTEPLUS_API_KEY",
                 default_model: None,
@@ -227,6 +249,9 @@ pub const PACKAGES: &[PackageGroup] = &[
                 route: "byteplus-coding",
                 label: PKG_CODING_PLAN,
                 base_url: "https://ark.ap-southeast.bytepluses.com/api/coding/v3",
+                // BytePlus 是火山引擎的海外版，同一端点规则：Anthropic 兼容
+                // 路径不带 `/v3`。
+                anthropic_base_url: Some("https://ark.ap-southeast.bytepluses.com/api/coding"),
                 protocol: Protocol::OpenAi,
                 api_key_env: "BYTEPLUS_CODING_API_KEY",
                 default_model: None,
@@ -254,6 +279,18 @@ pub fn package_entry(route: &str) -> Option<(&'static PackageGroup, &'static Pac
         }
     }
     None
+}
+
+/// 一个套餐在指定 wire protocol 下的默认端点。未声明的协议返回 `None`——
+/// 设置页切换协议时只有「当前 base_url 仍是旧协议默认值」才联动到新协议
+/// 默认；没有可换的默认端点就保持用户的 base_url 不动（自定义端点同理）。
+pub fn package_protocol_base_url(route: &str, protocol: Protocol) -> Option<&'static str> {
+    let (_, entry) = package_entry(route)?;
+    match protocol {
+        Protocol::OpenAi => Some(entry.base_url),
+        Protocol::Anthropic => entry.anthropic_base_url,
+        Protocol::Mock => None,
+    }
 }
 
 /// Every route that the package table owns. Catalog rows with the same route
@@ -336,5 +373,42 @@ mod tests {
         assert!(package_entry("openai").is_none());
         assert!(package_group("dashscope").is_some());
         assert!(package_group("openai").is_none());
+    }
+
+    #[test]
+    fn protocol_defaults_switch_the_endpoint_for_volcano_coding() {
+        // 火山 coding 的 Anthropic 兼容端点是同一主机不带 `/v3` 的路径；设置
+        // 页切协议靠这一对默认值联动 base_url。其他套餐未声明 anthropic 端点
+        // 时返回 `None`（联动保持用户 base_url 不动）。
+        assert_eq!(
+            package_protocol_base_url("volcano-coding", Protocol::OpenAi),
+            Some("https://ark.cn-beijing.volces.com/api/coding/v3")
+        );
+        assert_eq!(
+            package_protocol_base_url("volcano-coding", Protocol::Anthropic),
+            Some("https://ark.cn-beijing.volces.com/api/coding")
+        );
+        assert_eq!(
+            package_protocol_base_url("byteplus-coding", Protocol::Anthropic),
+            Some("https://ark.ap-southeast.bytepluses.com/api/coding")
+        );
+        assert_eq!(
+            package_protocol_base_url("volcano-agent", Protocol::Anthropic),
+            Some("https://ark.cn-beijing.volces.com/api/plan")
+        );
+        // 未声明 anthropic 端点的套餐：切协议没有可换的默认值。
+        assert_eq!(
+            package_protocol_base_url("dashscope", Protocol::Anthropic),
+            None
+        );
+        assert_eq!(
+            package_protocol_base_url("volcano", Protocol::Anthropic),
+            None
+        );
+        assert_eq!(
+            package_protocol_base_url("deepseek", Protocol::Anthropic),
+            None
+        );
+        assert_eq!(package_protocol_base_url("openai", Protocol::OpenAi), None);
     }
 }

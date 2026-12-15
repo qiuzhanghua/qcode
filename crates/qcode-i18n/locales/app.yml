@@ -800,6 +800,12 @@ gui:
     scheduled:
       en: "⏱ Scheduled · %{0}"
       zh-CN: "⏱ 定时任务 · %{0}"
+    # 迟到回答（超时后用户提交的 ask_user 答案）问答配对卡片：跳过的那道
+    # 题不显示空行，用这行文案说明用户没有回答。
+    question_reply:
+      skipped:
+        en: Skipped
+        zh-CN: 已跳过
     # 成本预算暂停（撞 max_cost_usd）时，对话流里的暂停卡标题。%{0} 是
     # PauseCard 的 headline（`已用 N/M 轮` / `已达成本上限 $X（已用 $Y）`）。
     paused:

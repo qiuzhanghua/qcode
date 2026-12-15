@@ -216,7 +216,13 @@ impl Tool for RunShell {
                           tests, git and package managers; use the dedicated tools for \
                           reading and editing files. A command that outlives \
                           `timeout_secs` is not killed: it moves to the background and \
-                          this returns a job handle, which `job_read` then follows."
+                          this returns a job handle, which `job_read` then follows. \
+                          Do not recursively scan a whole disk or the user's home \
+                          directory (e.g. `Get-ChildItem -Recurse` over `C:\\Users\\...` \
+                          or an unbounded `find /`) to look for files: that takes \
+                          minutes and blocks the turn. Search a specific directory with \
+                          a bounded depth, or use the dedicated `glob` / `grep` tools \
+                          instead."
                 .to_string(),
             parameters: json!({
                 "type": "object",

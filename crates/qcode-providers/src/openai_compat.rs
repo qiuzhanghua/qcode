@@ -48,6 +48,10 @@ pub struct OpenAiCompatConfig {
     /// picture with a placeholder *before* sending, so a vision model never
     /// got the chance to answer.
     pub images: bool,
+    /// Default `max_tokens` for requests whose caller did not specify one. The
+    /// model catalog's `max_tokens` feeds this; absent, the server's own
+    /// default applies (the field is simply not sent).
+    pub max_output_tokens: Option<u64>,
 }
 
 impl std::fmt::Debug for OpenAiCompatConfig {
@@ -58,6 +62,7 @@ impl std::fmt::Debug for OpenAiCompatConfig {
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("stream_usage", &self.stream_usage)
             .field("images", &self.images)
+            .field("max_output_tokens", &self.max_output_tokens)
             .field("proxy_url", &self.proxy_url)
             // Header *names* only: values may carry gateway secrets.
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
@@ -123,7 +128,12 @@ impl Provider for OpenAiCompatProvider {
     ) -> Result<EventStream, ProviderError> {
         let mut include_usage = self.config.stream_usage;
         let response = loop {
-            let body = build_body(&request, include_usage, &self.config.extra_body)?;
+            let body = build_body(
+                &request,
+                include_usage,
+                &self.config.extra_body,
+                self.config.max_output_tokens,
+            )?;
             let mut builder = self.client.post(self.endpoint());
             // Deployment-level headers first; the mandatory headers below are
             // applied with replace semantics, so reserved names (authorization,
@@ -273,6 +283,7 @@ fn build_body(
     request: &CompletionRequest,
     include_usage: bool,
     extra_body: &serde_json::Map<String, Value>,
+    default_max_tokens: Option<u64>,
 ) -> Result<Value, ProviderError> {
     let mut messages = vec![json!({
         "role": "system",
@@ -297,7 +308,7 @@ fn build_body(
         body["tools"] = Value::Array(request.tools.iter().map(convert_tool).collect());
         body["tool_choice"] = json!("auto");
     }
-    if let Some(max) = request.max_output_tokens {
+    if let Some(max) = request.max_output_tokens.or(default_max_tokens) {
         body["max_tokens"] = json!(max);
     }
     for (key, value) in extra_body {
@@ -682,6 +693,7 @@ mod tests {
             extra_body: Default::default(),
             headers: Default::default(),
             images,
+            max_output_tokens: None,
         };
         // The engine asks the adapter, so the adapter has to answer from
         // configuration — a constant here is what made every vision model
@@ -703,6 +715,7 @@ mod tests {
             extra_body: Default::default(),
             headers: Default::default(),
             images: false,
+            max_output_tokens: None,
         };
         let debug = format!("{config:?}");
         assert!(!debug.contains("sk-secret-value"));

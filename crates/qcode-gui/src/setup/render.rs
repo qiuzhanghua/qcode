@@ -1071,8 +1071,12 @@ impl SetupView {
                                                 row.id
                                             ))
                                             .label(format!("{marker} {option}"))
-                                            .on_click(move |_, _, cx| {
+                                            .on_click(move |_, window, cx| {
                                                 entity.update(cx, |view, cx| {
+                                                    // 协议列切换联动 base_url（同编辑
+                                                    // 弹框）：仍是旧协议包默认端点就换到
+                                                    // 新协议默认，自定义端点不动。
+                                                    let mut link = None;
                                                     if let Some(table) =
                                                         view.tables.get_mut(&table_key)
                                                         && let Some(row) = table
@@ -1080,8 +1084,27 @@ impl SetupView {
                                                             .iter_mut()
                                                             .find(|row| row.id == row_id)
                                                     {
-                                                        row.selects
-                                                            .insert(column_key, value.clone());
+                                                        if column_key == "protocol" {
+                                                            let previous = row
+                                                                .selects
+                                                                .insert(column_key, value.clone());
+                                                            if previous.as_deref()
+                                                                != Some(value.as_str())
+                                                            {
+                                                                link = Some((
+                                                                    previous.unwrap_or_default(),
+                                                                    value.clone(),
+                                                                ));
+                                                            }
+                                                        } else {
+                                                            row.selects
+                                                                .insert(column_key, value.clone());
+                                                        }
+                                                    }
+                                                    if let Some((previous, next)) = link {
+                                                        view.sync_provider_endpoint(
+                                                            row_id, &previous, &next, window, cx,
+                                                        );
                                                     }
                                                     view.auto_save(cx, AutoSaveKind::Tables, false);
                                                     cx.notify();

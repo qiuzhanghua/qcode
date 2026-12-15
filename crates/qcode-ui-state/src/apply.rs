@@ -62,6 +62,7 @@ impl App {
                     self.push_input(Block::User {
                         text: message.text.clone(),
                         scheduled: message.scheduled.clone(),
+                        question_reply: message.question_reply.clone(),
                         images: message
                             .attachments
                             .iter()

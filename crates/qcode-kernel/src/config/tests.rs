@@ -563,10 +563,13 @@ fn unknown_provider_without_base_url_fails() {
 #[test]
 fn context_window_defaults_and_overrides() {
     let config = Config::default();
-    assert_eq!(config.context.window_tokens, 128_000);
+    assert_eq!(
+        config.context.window_tokens, None,
+        "未配置时默认 None，运行时取模型能力"
+    );
 
     let config: Config = toml::from_str("[context]\nwindow_tokens = 32000\n").unwrap();
-    assert_eq!(config.context.window_tokens, 32_000);
+    assert_eq!(config.context.window_tokens, Some(32_000));
 }
 
 #[test]

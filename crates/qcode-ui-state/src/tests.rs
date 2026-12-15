@@ -196,6 +196,56 @@ fn an_image_attachment_rides_on_the_question_row() {
 }
 
 #[test]
+fn a_late_question_reply_keeps_its_marker_and_payload_text() {
+    pin();
+    let mut app = App::new("mock", "mock-1");
+    app.apply(&event(EventKind::TurnStarted(
+        qcode_core::event::TurnStarted {
+            input: "do it".to_string(),
+        },
+    )));
+    let reply = qcode_core::question::QuestionReply {
+        call_id: "call_1".to_string(),
+        answers: vec![qcode_core::question::AnswerItem {
+            id: "ui2".to_string(),
+            selected: vec!["A".to_string()],
+            custom: None,
+        }],
+    };
+    app.apply(&event(EventKind::UserMessage(UserMessage {
+        starts_segment: true,
+        queued_id: None,
+        text: serde_json::json!({
+            "question_reply": {
+                "call_id": "call_1",
+                "questions": [{ "id": "ui2", "question": "怎么处理？" }],
+                "answers": [{ "id": "ui2", "selected": ["A"] }],
+            }
+        })
+        .to_string(),
+        attachments: Vec::new(),
+        continuation: None,
+        question_reply: Some(reply),
+        scheduled: None,
+        goal_round: None,
+    })));
+    let Some(Block::User {
+        text,
+        question_reply,
+        ..
+    }) = app.blocks.last()
+    else {
+        panic!("expected a user block: {:?}", app.blocks);
+    };
+    assert_eq!(
+        question_reply.as_ref().map(|reply| reply.call_id.as_str()),
+        Some("call_1"),
+        "迟到回答的结构化标记必须投影到块上"
+    );
+    assert!(text.contains("question_reply"), "payload 原文仍在 text 里");
+}
+
+#[test]
 fn a_file_attachment_rides_on_the_question_row() {
     pin();
     use qcode_attachments::{AttachmentId, AttachmentRef, FileRef};
@@ -860,6 +910,7 @@ fn steered_follow_up_message_becomes_its_own_turn() {
             images: Vec::new(),
             files: Vec::new(),
             scheduled: None,
+            question_reply: None,
         }
     );
     assert_eq!(
@@ -869,6 +920,7 @@ fn steered_follow_up_message_becomes_its_own_turn() {
             images: Vec::new(),
             files: Vec::new(),
             scheduled: None,
+            question_reply: None,
         }
     );
     assert_eq!(a.process.len(), 1, "A 的工具属于 A");
@@ -934,6 +986,7 @@ fn v4_plain_user_message_does_not_split_a_turn() {
             images: Vec::new(),
             files: Vec::new(),
             scheduled: None,
+            question_reply: None,
         }
     );
 }
@@ -993,6 +1046,7 @@ fn v3_log_without_the_marker_falls_back_to_the_heuristic() {
             images: Vec::new(),
             files: Vec::new(),
             scheduled: None,
+            question_reply: None,
         }
     );
 }
@@ -1721,6 +1775,7 @@ fn submitted_text_is_rendered_once_the_event_arrives() {
             images: Vec::new(),
             files: Vec::new(),
             scheduled: None,
+            question_reply: None,
         }]
     );
 }

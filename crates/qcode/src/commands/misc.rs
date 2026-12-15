@@ -97,7 +97,10 @@ pub(crate) async fn cmd_acp(
         max_turns: kernel.config.agent.max_turns,
         snapshot_shell: kernel.config.agent.snapshot_shell,
         max_cost_usd: kernel.config.agent.max_cost_usd,
-        context_window: Some(kernel.config.context.window_tokens),
+        context_window: Some(qcode_kernel::config::effective_context_window(
+            kernel.config.context.window_tokens,
+            kernel.resolved.model_context_window,
+        )),
         agents_md,
         skill_index: kernel.skills,
         network: kernel.network,

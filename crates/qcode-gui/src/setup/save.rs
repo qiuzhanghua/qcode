@@ -59,7 +59,11 @@ impl SetupView {
                     .map(|input| input.read(cx).value().to_string())
                     .unwrap_or_default();
                 if value.trim().is_empty() {
-                    if field.path == ["agent", "max_cost_usd"] {
+                    // `max_cost_usd` 与 `window_tokens` 都允许留空：前者表示
+                    // 无成本上限，后者表示未配置（运行时默认取模型能力）。
+                    if field.path == ["agent", "max_cost_usd"]
+                        || field.path == ["context", "window_tokens"]
+                    {
                         continue;
                     }
                     return Err(qcode_i18n::trp(

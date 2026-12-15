@@ -137,7 +137,28 @@ impl Shell {
                 .input_block
                 .and_then(|idx| self.ui.app.blocks.get(idx))
                 .and_then(|block| match block {
-                    Block::User { text, .. } => Some(head_and_body(text)),
+                    Block::User {
+                        text,
+                        question_reply,
+                        ..
+                    } => {
+                        // 迟到回答：侧栏预览同样展示解析后的问答配对文本，
+                        // 避免把原始 JSON 放进标题/正文。
+                        if question_reply.is_some()
+                            && let Some(payload) =
+                                qcode_ui_state::question_reply::parse_question_reply(text)
+                        {
+                            let skipped = qcode_i18n::tr("gui.transcript.question_reply.skipped");
+                            Some(head_and_body(
+                                &qcode_ui_state::question_reply::reply_readable(
+                                    &payload,
+                                    skipped.as_ref(),
+                                ),
+                            ))
+                        } else {
+                            Some(head_and_body(text))
+                        }
+                    }
                     _ => None,
                 })
                 .unwrap_or_else(|| {

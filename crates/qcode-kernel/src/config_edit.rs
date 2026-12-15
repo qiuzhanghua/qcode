@@ -453,10 +453,14 @@ impl ConfigEdit {
             config.default_model.model.clone(),
         )?;
 
-        self.set_integer(
-            &["context", "window_tokens"],
-            config.context.window_tokens as i64,
-        )?;
+        // `window_tokens` 显式配置才写盘：`None` 表示未配置（运行时默认取
+        // 模型能力），落盘反而会把「未配置」变成「配置了默认值」。
+        match config.context.window_tokens {
+            Some(window) => {
+                self.set_integer(&["context", "window_tokens"], window as i64)?;
+            }
+            None => self.remove(&["context", "window_tokens"]),
+        }
         self.set_integer(&["agent", "max_turns"], i64::from(config.agent.max_turns))?;
         self.set_optional_float(&["agent", "max_cost_usd"], config.agent.max_cost_usd)?;
         self.set_bool(&["agent", "snapshot_shell"], config.agent.snapshot_shell)?;
@@ -1126,7 +1130,7 @@ roots = ["~/skills"]
         .expect("write");
 
         let mut config = crate::config::load(&path).expect("load");
-        config.context.window_tokens = 99_000; // unrelated
+        config.context.window_tokens = Some(99_000); // unrelated
         let mut edit = ConfigEdit::open(&path).expect("open");
         edit.apply_config(&config).expect("apply");
         edit.save().expect("save");
@@ -1346,7 +1350,7 @@ roots = ["~/skills"]
                 }],
             },
         );
-        config.context.window_tokens = 64_000;
+        config.context.window_tokens = Some(64_000);
         config.agent.max_turns = 12;
         config.agent.max_cost_usd = Some(0.5);
         config.agent.snapshot_shell = false;
@@ -1419,7 +1423,7 @@ roots = ["~/skills"]
         assert_eq!(provider.models[0].name.as_deref(), Some("DeepSeek Flash"));
         assert_eq!(provider.models[0].context_window, Some(131_072));
         assert_eq!(provider.models[0].max_tokens, Some(8_192));
-        assert_eq!(loaded.context.window_tokens, 64_000);
+        assert_eq!(loaded.context.window_tokens, Some(64_000));
         assert_eq!(loaded.agent.max_turns, 12);
         assert_eq!(loaded.agent.max_cost_usd, Some(0.5));
         assert!(!loaded.agent.snapshot_shell);

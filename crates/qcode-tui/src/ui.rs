@@ -307,8 +307,24 @@ fn transcript_lines(app: &App, budget: usize) -> Vec<Line<'static>> {
                 images,
                 files,
                 scheduled: _,
+                question_reply,
             } => {
-                push_text(&mut lines, "❯ ", text, Style::default().fg(Color::Cyan));
+                // 迟到回答（超时后提交的 ask_user 答案）：显示解析后的问答
+                // 配对文本，而不是把原始 JSON 打进终端。payload 不可解析时
+                // 照旧显示原文。
+                let display: std::borrow::Cow<'_, str> = if question_reply.is_some()
+                    && let Some(payload) =
+                        qcode_ui_state::question_reply::parse_question_reply(text)
+                {
+                    let skipped = qcode_i18n::tr("gui.transcript.question_reply.skipped");
+                    std::borrow::Cow::Owned(qcode_ui_state::question_reply::reply_readable(
+                        &payload,
+                        skipped.as_ref(),
+                    ))
+                } else {
+                    std::borrow::Cow::Borrowed(text.as_str())
+                };
+                push_text(&mut lines, "❯ ", &display, Style::default().fg(Color::Cyan));
                 for file in files {
                     let label = qcode_i18n::trp(
                         "tui.attachment.file",
