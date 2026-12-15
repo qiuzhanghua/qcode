@@ -97,6 +97,7 @@ impl Shell {
             self.rename_task = None;
             self.task_menu = None;
             self.hovered_task = None;
+            self.hovered_answer_turn = None;
             self.enter_task_view(cx);
             self.focus_composer(window, cx);
             cx.notify();
@@ -116,6 +117,7 @@ impl Shell {
         self.rename_task = None;
         self.task_menu = None;
         self.hovered_task = None;
+        self.hovered_answer_turn = None;
         self.refresh_tasks();
         self.ui
             .app

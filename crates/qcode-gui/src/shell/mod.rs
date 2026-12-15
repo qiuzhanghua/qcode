@@ -234,6 +234,10 @@ pub(crate) struct Shell {
     pub(crate) hovered_task: Option<String>,
     /// 段头悬浮态：默认显示段图标（任务/定时），鼠标悬浮段头时换成折叠箭头。
     pub(crate) hovered_section: Option<SidebarSection>,
+    /// 对话展示框答案操作按钮的悬浮态：`Some(轮次下标)` = 鼠标正悬浮在该轮
+    /// 最终结果上（含按钮本身），按钮显示；`None` = 默认隐藏——只有最近一轮
+    /// 的按钮显式展示，更早的轮次靠这一位决定是否浮现。
+    pub(crate) hovered_answer_turn: Option<usize>,
     /// 等宽字体族，从主题里取一次放在这里：渲染层拿不到 `cx`，命令卡片
     /// 要按 shell 脚本的样子排版。
     pub(crate) mono_font: SharedString,
@@ -528,6 +532,7 @@ impl Shell {
             context_menu: None,
             hovered_task: None,
             hovered_section: None,
+            hovered_answer_turn: None,
             mono_font,
             copied_flash: None,
             rail_popup: None,

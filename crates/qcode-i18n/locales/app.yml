@@ -786,6 +786,9 @@ gui:
     copy:
       en: Copy
       zh-CN: 复制
+    copy_turn:
+      en: Whole turn
+      zh-CN: 整轮
     view_diff:
       en: View
       zh-CN: 查看

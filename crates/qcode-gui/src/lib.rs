@@ -11,6 +11,7 @@ pub mod approvals;
 pub mod arbiter;
 mod attachments;
 pub mod backend;
+pub mod copy_text;
 pub mod dormant;
 pub mod forms;
 mod fs_watch;

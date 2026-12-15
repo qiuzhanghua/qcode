@@ -551,6 +551,12 @@ pub(crate) fn short_preview(text: &str, limit: usize) -> String {
 }
 pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
     let turn = &shell.ui.app.turns[index];
+    // 答案操作按钮（复制 / Markdown / 整轮）只挂在这轮**最终**结果底部：
+    // 最终答案块 = 该轮最后一个 answer block，中间的结果块不挂按钮。最近
+    // 的一轮（turns 末尾）按钮显式展示，更早的轮次默认隐藏、悬浮到最终
+    // 结果上才出现（见 `final_answer_with_actions`）。
+    let final_answer = turn.answer_blocks.last().copied();
+    let is_latest_turn = index + 1 == shell.ui.app.turns.len();
     let mut card = div().flex().flex_col().gap_1().w_full();
 
     if let Some(block) = turn.input_block {
@@ -725,7 +731,12 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             for (i, (is_process, blocks)) in units_seq.iter().enumerate() {
                 if !is_process {
                     // 答案块不受折叠影响：整段执行过程折起时结果仍展示。
-                    units = units.child(block_row(blocks[0], shell, entity));
+                    let block = blocks[0];
+                    units = units.child(if Some(block) == final_answer {
+                        final_answer_with_actions(block, index, is_latest_turn, shell, entity)
+                    } else {
+                        block_row(block, shell, entity)
+                    });
                     continue;
                 }
                 // 结束后默认折叠整段执行过程：跳过所有 step 折叠条，只留上方
@@ -951,7 +962,11 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
     let answers_inline = !turn.steps.is_empty() && has_process && show_process;
     if !answers_inline {
         for block in &turn.answer_blocks {
-            card = card.child(block_row(*block, shell, entity));
+            card = card.child(if Some(*block) == final_answer {
+                final_answer_with_actions(*block, index, is_latest_turn, shell, entity)
+            } else {
+                block_row(*block, shell, entity)
+            });
         }
         if turn.running() && !shell.ui.app.streaming.is_empty() {
             card = card.child(
@@ -1358,6 +1373,167 @@ fn code_block_copy_actions(
             ))
             .into_any_element()
     }
+}
+
+/// 答案操作按钮（复制 / Markdown / 整轮）只挂在每轮**最终**结果底部：中间
+/// 的结果块（文本穿插在工具批次之间的旧段）不挂按钮。最近一轮的按钮显式
+/// 展示；更早的轮次默认隐藏，鼠标悬浮到该轮最终结果上才出现——按钮与结果
+/// 内容在同一容器里（一体），移到按钮上不会消失，移出容器才隐藏。
+///
+/// 按钮行**始终占位**：显隐只切换可见性（`invisible`/`visible`），不增删
+/// 布局高度——显现与消失时版面不移动，移出后只是空出一段留白。
+fn final_answer_with_actions(
+    block: usize,
+    turn_index: usize,
+    is_latest: bool,
+    shell: &Shell,
+    entity: &Entity<Shell>,
+) -> AnyElement {
+    let hovered = shell.hovered_answer_turn == Some(turn_index);
+    // id 始终存在：保持元素有状态（on_hover 需要），且按轮次唯一。
+    let mut column = div()
+        .id(("answer-actions-hover", turn_index))
+        .flex()
+        .flex_col()
+        .w_full();
+    if !is_latest {
+        column = column.on_hover({
+            let entity = entity.clone();
+            move |hovered, _window, cx| {
+                entity.update(cx, |shell, cx| {
+                    if *hovered {
+                        shell.hovered_answer_turn = Some(turn_index);
+                        cx.notify();
+                    } else if shell.hovered_answer_turn == Some(turn_index) {
+                        shell.hovered_answer_turn = None;
+                        cx.notify();
+                    }
+                });
+            }
+        });
+    }
+    column = column.child(block_row(block, shell, entity));
+    if let Some(Block::Assistant(text)) = shell.ui.app.blocks.get(block) {
+        column = column.child(answer_actions(
+            block,
+            text,
+            turn_index,
+            is_latest || hovered,
+            shell,
+            entity,
+        ));
+    }
+    column.into_any_element()
+}
+
+/// The copy chips under an answer: plain text, the markdown source, and — when
+/// the answer belongs to a turn — the whole turn (question included).
+///
+/// The plain-text chip is the default because that is what survives a paste
+/// into a chat window or a document; `Markdown` is there for the other errand,
+/// pasting an answer back into something that reads markdown.
+///
+/// `visible` toggles the row between drawn and undrawn, not between present and
+/// absent: the row always occupies its layout space, so showing or hiding it
+/// never moves the surrounding page.
+fn answer_actions(
+    block: usize,
+    text: &str,
+    turn_index: usize,
+    visible: bool,
+    shell: &Shell,
+    entity: &Entity<Shell>,
+) -> AnyElement {
+    if text.trim().is_empty() {
+        return div().into_any_element();
+    }
+    // Converted on every frame the row is rendered. The transcript is
+    // virtualized, so that is a handful of visible answers, not the whole
+    // session — and caching the conversion would have to be invalidated as the
+    // answer streams.
+    let plain = crate::copy_text::plain_text_from_markdown(text);
+    let source = text.trim();
+    let source_differs = plain != source;
+    let plain_flash = format!("answer-{block}");
+    let markdown_flash = format!("answer-md-{block}");
+    let mut row = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_start()
+        .gap_1()
+        // 与结果内容的横向内边距对齐；底部留白对应结果块自身的 py_2。
+        .px_6()
+        .pb_2()
+        // 默认不可见、按 `visible` 显现：占位恒定，版面不动。
+        .invisible()
+        .when(visible, |this| this.visible());
+    if !plain.is_empty() {
+        row = row.child(copy_chip(
+            SharedString::from(format!("copy-{plain_flash}")),
+            plain_flash.clone(),
+            qcode_i18n::tr("gui.transcript.copy"),
+            plain,
+            shell.copied_recently(&plain_flash),
+            entity.clone(),
+        ));
+    }
+    // `Markdown` only when it differs from the plain text: an answer with no
+    // marks would otherwise offer two buttons that put the same string on the
+    // clipboard.
+    if source_differs {
+        row = row.child(copy_chip(
+            SharedString::from(format!("copy-{markdown_flash}")),
+            markdown_flash.clone(),
+            std::borrow::Cow::Borrowed("Markdown"),
+            source.to_string(),
+            shell.copied_recently(&markdown_flash),
+            entity.clone(),
+        ));
+    }
+    if let Some((_, whole)) = turn_copy_text_for(shell, turn_index) {
+        let flash = format!("turn-{turn_index}");
+        row = row.child(copy_chip(
+            SharedString::from(format!("copy-{flash}")),
+            flash.clone(),
+            qcode_i18n::tr("gui.transcript.copy_turn"),
+            whole,
+            shell.copied_recently(&flash),
+            entity.clone(),
+        ));
+    }
+    row.into_any_element()
+}
+
+/// The turn this answer belongs to, plus the plain text of the whole turn
+/// (question then answer).
+///
+/// A turn may finalise several answers (text interleaved between tool
+/// batches); copying the whole turn merges them in order rather than carrying
+/// only the block the button hangs on. The caller already knows the turn
+/// index, so this is a direct lookup instead of the old linear scan.
+fn turn_copy_text_for(shell: &Shell, turn_index: usize) -> Option<(usize, String)> {
+    let turn = &shell.ui.app.turns[turn_index];
+    let question = turn
+        .input_block
+        .and_then(|block| shell.ui.app.blocks.get(block))
+        .and_then(|block| match block {
+            Block::User { text, .. } => Some(text.as_str()),
+            _ => None,
+        });
+    // 一个 turn 可能定稿了多段答案（文本穿插在工具批次之间），复制整个
+    // turn 时按顺序合并，而不是只带当前这一块。
+    let answer = turn
+        .answer_blocks
+        .iter()
+        .filter_map(|block| match shell.ui.app.blocks.get(*block) {
+            Some(Block::Assistant(text)) => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let whole = crate::copy_text::turn_copy_text(question, Some(&answer));
+    (!whole.is_empty()).then_some((turn_index, whole))
 }
 
 /// 父 `subagent` 工具行的容器形态：持有子代理会话组，内部块（回答文本、
