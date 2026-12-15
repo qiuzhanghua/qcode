@@ -789,8 +789,13 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             let seq_len = units_seq.len();
             for (i, (is_process, blocks)) in units_seq.iter().enumerate() {
                 if !is_process {
-                    // 答案块不受折叠影响：整段执行过程折起时结果仍展示。
                     let block = blocks[0];
+                    // 中间结果跟随最外层折叠：与执行过程同一开关（process_open），
+                    // 整段收起时连同中间结果一起隐藏，只保留最终答案；最终答案
+                    // 始终展示，不受折叠影响。
+                    if Some(block) != final_answer && !process_open && !turn.running() {
+                        continue;
+                    }
                     units = units.child(if Some(block) == final_answer {
                         final_answer_with_actions(block, index, is_latest_turn, shell, entity)
                     } else {
@@ -1020,7 +1025,13 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
     // 或 Collapse all——答案块按顺序单独渲染。
     let answers_inline = !turn.steps.is_empty() && has_process && show_process;
     if !answers_inline {
+        // 老日志（无 step）的中间结果同样跟随最外层折叠：整段收起时只留
+        // 最终答案，与分步模式规则一致。
+        let process_open = shell.ui.process_open_turns.contains(&index);
         for block in &turn.answer_blocks {
+            if Some(*block) != final_answer && !process_open && !turn.running() {
+                continue;
+            }
             card = card.child(if Some(*block) == final_answer {
                 final_answer_with_actions(*block, index, is_latest_turn, shell, entity)
             } else {

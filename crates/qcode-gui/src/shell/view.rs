@@ -38,6 +38,9 @@ impl Shell {
     /// the (potentially very tall) enclosing turn row.
     pub(crate) fn remeasure_block(&mut self, block: usize, cx: &mut Context<Self>) {
         if let Some(unit) = self.block_unit_index(block) {
+            // 先脱离尾部跟随再重测：跟随状态下重测会把上方内容顶出视口
+            //（见 anchor_scroll_off_tail）。
+            self.anchor_scroll_off_tail(cx);
             self.ui.scroller.update(cx, |state, cx| {
                 state.remeasure_items(unit..unit + 1, cx);
             });
@@ -136,6 +139,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// 展开/折叠执行过程（thinking / tool / 外层折叠）会改变 turn 行的高度，
+    /// 需要重测该行。重测前先脱离「跟随尾部」：跟随状态（钉在底部）下，布局
+    /// 的 follow 分支会把 `remeasure_items` 设好的 pending 锚点覆盖并钉回
+    /// 底部，新增内容会把上方状态行/折叠条顶出视口。先把锚点固定到当前
+    /// 视口行（像素位置不变）再重测，内容才向下展开、按钮保持原位。
+    pub(crate) fn anchor_scroll_off_tail(&self, cx: &mut Context<Self>) {
+        self.ui.scroller.update(cx, |state, cx| {
+            if state.is_following_tail() {
+                let top = state.logical_scroll_top();
+                let _ = state.scroll_to_offset(top, cx);
+            }
+        });
+    }
+
     /// Fold / unfold one turn's execution-process container, tracked per-turn
     /// in `process_open_turns`. Step-mode rendering keeps the process visible
     /// while the turn runs, so this toggle only matters after it ends.
@@ -143,7 +160,9 @@ impl Shell {
         if !self.ui.process_open_turns.insert(index) {
             self.ui.process_open_turns.remove(&index);
         }
-        // 折叠/展开改变整个 turn 行的高度：重测该行，保持当前滚动锚点。
+        // 折叠/展开改变整个 turn 行的高度：先脱离尾部跟随、重测该行，保持
+        // 当前滚动锚点（见 anchor_scroll_off_tail）。
+        self.anchor_scroll_off_tail(cx);
         if let Some(unit) = self.turn_unit_index(index) {
             self.ui.scroller.update(cx, |state, cx| {
                 state.remeasure_items(unit..unit + 1, cx);
@@ -173,6 +192,9 @@ impl Shell {
         if !self.ui.segment_open.insert((turn, first_block)) {
             self.ui.segment_open.remove(&(turn, first_block));
         }
+        // 段内内容展开/收起同样改变 turn 行高度：先脱离尾部跟随，避免
+        // 钉底状态把展开内容上方的折叠条顶出视口。
+        self.anchor_scroll_off_tail(cx);
         cx.notify();
     }
 
