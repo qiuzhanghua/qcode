@@ -355,8 +355,10 @@ impl SetupView {
     }
 
     /// The「添加模型」Provider 选择框（modal，只选择不配置）：顶部固定
-    /// 「自定义提供方…」入口，下面列目录中的全部 Provider（catalog +
-    /// 手写 route），点击某行即关闭并进入配置页。
+    /// 「自定义提供方…」入口，下面列目录中**尚未成功添加**的 Provider
+    /// （catalog + 手写 route；已添加 `configured_models` 的不再出现），
+    /// 包型厂商以厂商行出现（全部套餐已添加的厂商隐藏）。点击某行即关闭
+    /// 并进入配置页。
     pub(crate) fn render_provider_picker(&self, cx: &mut Context<Self>) -> AnyElement {
         if self.wizard || !self.adding_provider {
             return div().into_any_element();
@@ -420,6 +422,11 @@ impl SetupView {
             if row.package_label.is_some() {
                 continue;
             }
+            // 已成功添加（`configured_models`：profile 存在且已配置模型）的
+            // provider 不再出现在选择框里，避免重复添加同一套餐/同一产品。
+            if qcode_kernel::provider_registry::configured_models(&row.route, &self.config) {
+                continue;
+            }
             let route = row.route.clone();
             // 选择框只显示产品名，不带 (route) 括号（route 在副文本里）。
             let display = row.display_name.clone();
@@ -475,12 +482,16 @@ impl SetupView {
                 .child(div().flex_grow(1.0));
             rows = rows.child(entry);
         }
-        // 包型厂商行：点击进入配置详情页，套餐在详情页里选择。
+        // 包型厂商行：点击进入配置详情页，套餐在详情页里选择。全部套餐都
+        // 已成功添加的厂商不再出现；否则以第一个「未添加」的套餐作为进入
+        // 后的编辑目标（已添加的套餐在详情页里禁用）。
         for group in qcode_kernel::config::package_groups() {
-            let Some(first) = group.packages.first() else {
+            let Some(target) = group.packages.iter().find(|pkg| {
+                !qcode_kernel::provider_registry::configured_models(pkg.route, &self.config)
+            }) else {
                 continue;
             };
-            let route = first.route.to_string();
+            let route = target.route.to_string();
             let vendor_label = group.display_name;
             let state = by_route.get(&route).copied();
             let dot = match state {
@@ -1335,23 +1346,16 @@ impl SetupView {
         if self.editing_package_locked {
             return;
         }
-        let Some((group, _)) = qcode_kernel::config::package_entry(target) else {
+        // 已成功添加的套餐不可再切过去（按钮已禁用，这里再防一道）：添加
+        // 流程只允许编辑「未添加」的套餐，避免把已保存的套餐行当新套餐重写。
+        if qcode_kernel::provider_registry::configured_models(target, &self.config) {
             return;
-        };
-        // 套餐单选：切到目标套餐时，把同组其他套餐行移出表格。否则保存时
-        // `apply_tables` 遍历所有行，残留的旧套餐行（需要密钥但没模型）会
-        // 触发「提供方没有模型」校验，整个保存被拒。
-        let group_routes = group
-            .packages
-            .iter()
-            .map(|pkg| pkg.route)
-            .collect::<Vec<_>>();
-        if let Some(table) = self.tables.get_mut("providers") {
-            table.rows.retain(|row| {
-                let name = cell(row, "name", cx).trim().to_string();
-                !group_routes.contains(&name.as_str()) || name == target
-            });
         }
+        if qcode_kernel::config::package_entry(target).is_none() {
+            return;
+        }
+        // 同厂商多个套餐可共存：切换套餐只切换编辑目标、确保目标行存在，
+        // **不移除**同组其他套餐行（已添加的套餐行原样保留，下次保存一并写回）。
         let has_row = self
             .tables
             .get("providers")
@@ -1432,10 +1436,18 @@ impl SetupView {
                 };
                 let target = candidate.route.to_string();
                 let label = candidate.label.to_string();
+                // 不可选：编辑已有 Provider（套餐在添加那一刻确定）或该套餐
+                // 已成功添加（`configured_models`，同一套餐不能重复添加）。
+                // 添加流程里只有「未添加」的套餐可以切换。
+                let unavailable = package_locked
+                    || qcode_kernel::provider_registry::configured_models(
+                        candidate.route,
+                        &self.config,
+                    );
                 select = select.child(
                     Button::new(format!("table-providers-{row_id}-package-{target}"))
                         .label(format!("{marker} {label}"))
-                        .when(package_locked, |button| button.disabled(true))
+                        .when(unavailable, |button| button.disabled(true))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.switch_package(&target, row_id, window, cx);
                         })),
@@ -2774,22 +2786,8 @@ impl SetupView {
     /// 写入预设行，再打开同一个编辑对话框。
     fn pick_provider(&mut self, route: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.close_provider_picker(cx);
-        // 套餐单选：从 picker 进入厂商行时，把同厂商其他套餐行移出表格。
-        // 否则保存时 `apply_tables` 会把残留套餐行也写进 config，出现
-        // 同厂商多个 profile（见 `switch_package` 的同款清理）。
-        if let Some((group, _)) = qcode_kernel::config::package_entry(route) {
-            let group_routes = group
-                .packages
-                .iter()
-                .map(|pkg| pkg.route)
-                .collect::<Vec<_>>();
-            if let Some(table) = self.tables.get_mut("providers") {
-                table.rows.retain(|row| {
-                    let name = cell(row, "name", cx).trim().to_string();
-                    !group_routes.contains(&name.as_str())
-                });
-            }
-        }
+        // 同厂商多个套餐可共存：从 picker 进入某套餐/厂商行时**不移除**同组
+        // 其他套餐行——已添加的套餐行保留，由「保存」一并写回 config。
         // 用表格行而不是 `self.config` 决定要不要写预设行。`self.config`
         // 只在异步自动保存完成时才更新：刚删掉一个 provider 后它还残留着
         // 那条旧 profile，`pick_provider` 会因此跳过预设写入，卡片继续按
