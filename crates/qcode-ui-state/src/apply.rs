@@ -21,6 +21,11 @@ impl App {
                 self.streaming.clear();
                 self.reasoning_streaming.clear();
                 self.streaming_reasoning_block = None;
+                // 一条 `budget_hint` 只属于发出它的那一轮：新回合开始时清掉上
+                // 一轮留下的（ADR-0060 §2.3 的预告是「这一轮快用完了」，不是
+                // 会话级状态）。清在这里而不是 `turn_ended`，是因为暂停卡要在
+                // 回合结束后仍读它显示用量。
+                self.budget_hint = None;
                 self.start_turn(event);
             }
             EventKind::UserMessage(message) => {
@@ -278,8 +283,11 @@ impl App {
                     parts.join(" ")
                 )));
             }
-            // 旧引擎才会写 `budget_hint`（新引擎不再写）：回放老日志时忽略。
-            EventKind::BudgetHint(_) => {}
+            EventKind::BudgetHint(hint) => {
+                // A warning, not a transcript row: it belongs to the turn that
+                // is running out of budget (ADR-0060 §2.3).
+                self.budget_hint = Some(hint.clone());
+            }
             EventKind::Error(error) => {
                 self.push_process(Block::Notice(format!("{}: {}", error.kind, error.message)));
             }

@@ -14,8 +14,8 @@ pub use composer::{Composer, InputEvent};
 
 use qcode_core::engine::Delta;
 use qcode_core::event::{
-    ContentBlock, Continuation, Event, EventKind, PauseInfo, ToolDiff, ToolStatus, TurnStatus,
-    Usage,
+    BudgetHint, ContentBlock, Continuation, Event, EventKind, PauseInfo, ToolDiff, ToolStatus,
+    TurnStatus, Usage,
 };
 use qcode_core::todo::{self, TodoItem};
 use time::{Duration, OffsetDateTime};

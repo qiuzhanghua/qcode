@@ -225,6 +225,20 @@ impl Shell {
         }
     }
 
+    /// Whether this turn's pause card should render: a paused, ended turn the
+    /// user has not dismissed. Only cost-budget pauses show it — the round
+    /// limit stays a popup alert card, and the cost one pairs the popup with
+    /// this transcript box (usage reminder + action buttons).
+    pub(crate) fn pause_card_visible(&self, index: usize) -> bool {
+        let turn = &self.ui.app.turns[index];
+        turn.pause
+            .as_ref()
+            .is_some_and(|pause| matches!(pause.reason, qcode_core::event::PauseReason::MaxCost))
+            && turn.ended_at.is_some()
+            && !turn.running()
+            && self.ui.dismissed_pause != Some(turn.id)
+    }
+
     pub(crate) fn tool_expanded(&self, call_id: &str) -> bool {
         if self.ui.collapse_all || self.ui.collapse_to_list {
             return false;

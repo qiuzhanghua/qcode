@@ -49,6 +49,12 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent, round_hint_threshold:
             // 序号只来自撞上限暂停的重新打号）。
             if turn_started {
                 ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
+                // 预算预告属于发出它的那一轮：新一轮开始清掉旧号。
+                ui.arbiter.clear(crate::arbiter::AlertSlot::BudgetHint);
+            }
+            // 成本跨过 75% 预算：引擎写 `budget_hint` 事件，给预算卡打号。
+            if matches!(event.kind, EventKind::BudgetHint(_)) {
+                ui.arbiter.stamp(crate::arbiter::AlertSlot::BudgetHint);
             }
             // The engine injected a steered message: its Inbox item is gone, so
             // drop the pending row now instead of waiting for the runtime's
@@ -83,9 +89,12 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent, round_hint_threshold:
                 }
                 // 正常收尾清掉 round_hint 序号，防旧号被复用。撞上限暂停则
                 // 重新打号——超限卡在暂停时仍显示（数值由 `round_hint_value`
-                // 从暂停信息合成）；对话轮数超过配置的 max_turns 也一样重新
-                // 打号（长对话提示），没有序号仲裁器不会选它。
+                // 从暂停信息合成：轮次与成本满值都补一张「已达上限」卡）；
+                // 对话轮数达到配置的 max_turns 也一样重新打号（长对话提示），
+                // 没有序号仲裁器不会选它。预算预告同样在回合结束清号：撞满值
+                // 暂停时预算卡退场，由「已达上限」卡与对话流暂停框接管。
                 ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
+                ui.arbiter.clear(crate::arbiter::AlertSlot::BudgetHint);
                 let paused_on_limit = matches!(
                     &event.kind,
                     EventKind::TurnEnded(ended)

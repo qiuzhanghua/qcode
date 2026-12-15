@@ -1,4 +1,4 @@
-//! 六类提醒卡片的显示仲裁器（一次只显示一张、其余按到达顺序排队）。
+//! 七类提醒卡片的显示仲裁器（一次只显示一张、其余按到达顺序排队）。
 //!
 //! 保留各卡片现有数据结构（`ApprovalQueue`/`QuestionQueue`/`error_banner`/
 //! `command_output`/`restoring`）不动，这里只负责给每张"变为待
@@ -8,18 +8,19 @@
 
 use std::collections::VecDeque;
 
-/// 六类 composer 卡片的槽位。
+/// 七类 composer 卡片的槽位。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AlertSlot {
     Approval,
     Question,
     Error,
+    BudgetHint,
     RoundHint,
     CommandOutput,
     Restoring,
 }
 
-/// 六类卡片共用的显示仲裁器。
+/// 七类卡片共用的显示仲裁器。
 #[derive(Debug, Default)]
 pub struct AlertArbiter {
     /// 单调递增的到达序号，保证「先到先显示」。
@@ -29,6 +30,7 @@ pub struct AlertArbiter {
     /// 镜像 `ui.questions`：每个在队提问的 (call_id, 序号)。
     question: VecDeque<(String, u64)>,
     error: Option<u64>,
+    budget_hint: Option<u64>,
     round_hint: Option<u64>,
     command_output: Option<u64>,
     restoring: Option<u64>,
@@ -51,6 +53,14 @@ impl AlertArbiter {
                 }
                 let seq = self.stamp_seq();
                 self.error = Some(seq);
+                seq
+            }
+            AlertSlot::BudgetHint => {
+                if let Some(seq) = self.budget_hint {
+                    return seq;
+                }
+                let seq = self.stamp_seq();
+                self.budget_hint = Some(seq);
                 seq
             }
             AlertSlot::RoundHint => {
@@ -89,6 +99,7 @@ impl AlertArbiter {
     pub fn clear(&mut self, slot: AlertSlot) {
         match slot {
             AlertSlot::Error => self.error = None,
+            AlertSlot::BudgetHint => self.budget_hint = None,
             AlertSlot::RoundHint => self.round_hint = None,
             AlertSlot::CommandOutput => self.command_output = None,
             AlertSlot::Restoring => self.restoring = None,
@@ -150,7 +161,7 @@ impl AlertArbiter {
     /// `present` 与 `AlertSlot` 的声明顺序一一对应，是各卡片「当前确实有内容」
     /// 的外部判定（如 `ui.approvals.is_empty()`、`round_hint_visible()`）。
     /// 未打号或 `present[i] == false` 的槽不参与。
-    pub fn front(&self, present: [bool; 6]) -> Option<AlertSlot> {
+    pub fn front(&self, present: [bool; 7]) -> Option<AlertSlot> {
         let mut best: Option<(AlertSlot, u64)> = None;
         let mut consider = |slot: AlertSlot, present: bool, seq: Option<u64>| {
             if !present || seq.is_none() {
@@ -179,6 +190,11 @@ impl AlertArbiter {
             self.error,
         );
         consider(
+            AlertSlot::BudgetHint,
+            present[slot_index(AlertSlot::BudgetHint)],
+            self.budget_hint,
+        );
+        consider(
             AlertSlot::RoundHint,
             present[slot_index(AlertSlot::RoundHint)],
             self.round_hint,
@@ -201,6 +217,7 @@ impl AlertArbiter {
         self.approval.is_empty()
             && self.question.is_empty()
             && self.error.is_none()
+            && self.budget_hint.is_none()
             && self.round_hint.is_none()
             && self.command_output.is_none()
             && self.restoring.is_none()
@@ -212,8 +229,9 @@ fn slot_index(slot: AlertSlot) -> usize {
         AlertSlot::Approval => 0,
         AlertSlot::Question => 1,
         AlertSlot::Error => 2,
-        AlertSlot::RoundHint => 3,
-        AlertSlot::CommandOutput => 4,
-        AlertSlot::Restoring => 5,
+        AlertSlot::BudgetHint => 3,
+        AlertSlot::RoundHint => 4,
+        AlertSlot::CommandOutput => 5,
+        AlertSlot::Restoring => 6,
     }
 }

@@ -2,9 +2,10 @@ use crate::approval::{ApprovalRequest, Approver};
 use crate::compact;
 use crate::cost::Pricing;
 use crate::event::{
-    ApprovalDecided, ApprovalRequested, AssistantMessage, Compaction, ContentBlock, Continuation,
-    Decision, ErrorEvent, Event, EventKind, PauseInfo, PauseLimit, PauseReason, PauseUsage, Scope,
-    ToolCall, ToolResult, ToolStatus, TurnEnded, TurnStarted, TurnStatus, Usage, UserMessage,
+    ApprovalDecided, ApprovalRequested, AssistantMessage, BudgetHint, Compaction, ContentBlock,
+    Continuation, Decision, ErrorEvent, Event, EventKind, PauseInfo, PauseLimit, PauseReason,
+    PauseUsage, Scope, ToolCall, ToolResult, ToolStatus, TurnEnded, TurnStarted, TurnStatus, Usage,
+    UserMessage,
 };
 use crate::history;
 use crate::inbox::Inbox;

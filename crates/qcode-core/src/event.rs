@@ -540,8 +540,9 @@ pub struct PauseUsage {
     pub cost_usd: f64,
 }
 
-/// Legacy: written by old engines as an approaching-limit notice. Kept so old
-/// logs still replay; new engines never write it.
+/// Emitted once, when the turn first crosses 75% of its cost budget. The round
+/// limit has no engine hint — the frontend's own alert card covers that — so
+/// this is cost-only (ADR-0060 §2.3).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BudgetHint {
     pub turns: u32,

@@ -742,8 +742,10 @@ impl Shell {
     }
 
     /// The value the limit card shows. Two sources, one card:
-    /// 撞上限暂停（配多少就是多少，pause 补上「已用 N/M 轮」），以及长对话
-    /// 轮数超过配置的 `max_turns`（用户消息条数，原「对话超过 N 轮」提示）。
+    /// 撞上限暂停（轮次或成本，配多少就是多少，pause 补上「已用 N/M 轮」/
+    /// 「$x / $y」），以及长对话轮数达到配置的 `max_turns`（用户消息条数，
+    /// 原「对话超过 N 轮」提示）。成本预算的 75% 预告走 `budget_hint_value`；
+    /// 撞满值暂停时这张「已达上限」卡与对话流的暂停框同时出现。
     fn round_hint_value(&self) -> Option<qcode_core::event::BudgetHint> {
         if self
             .active
@@ -783,9 +785,10 @@ impl Shell {
                 };
             }
         }
-        // 长对话提示：对话轮数（用户消息条数）超过配置的 max_turns。
+        // 长对话提示：对话轮数（用户消息条数）达到配置的 max_turns（满值才
+        // 提醒，不提前预告）。
         let turns = self.ui.app.turns.len() as u32;
-        if turns > self.round_hint_threshold {
+        if turns >= self.round_hint_threshold {
             return Some(qcode_core::event::BudgetHint {
                 turns,
                 max_turns: self.round_hint_threshold,
@@ -803,13 +806,28 @@ impl Shell {
         self.round_hint_value().is_some()
     }
 
-    /// 当前应显示哪张提醒卡片：六类卡片各报「现在有没有内容」，仲裁器挑出
+    /// The budget card's value: the engine's one-off 75% cost warning. Hidden
+    /// once the turn paused — the "limit reached" card and the transcript's
+    /// pause card take over from there.
+    fn budget_hint_value(&self) -> Option<qcode_core::event::BudgetHint> {
+        if self.ui.app.paused_turn().is_some() {
+            return None;
+        }
+        self.ui.app.budget_hint.clone()
+    }
+
+    fn budget_hint_visible(&self) -> bool {
+        self.budget_hint_value().is_some()
+    }
+
+    /// 当前应显示哪张提醒卡片：七类卡片各报「现在有没有内容」，仲裁器挑出
     /// 到达序号最小的那张（其余排队）。供 composer 渲染与全局 Esc 共用。
     pub(crate) fn front_card(&self) -> Option<crate::arbiter::AlertSlot> {
         self.ui.arbiter.front([
             !self.ui.approvals.is_empty(),
             self.ui.question.is_some(),
             self.ui.error_banner.is_some(),
+            self.budget_hint_visible(),
             self.round_hint_visible(),
             self.ui.command_output.is_some(),
             self.ui.restoring.is_some(),
@@ -850,6 +868,9 @@ impl Shell {
         // （N = 用户消息条数，M = max_turns）。回放一个几天前暂停过的会话会
         // 把这时的 `已用 N/M 轮` 挂在界面上，哪怕 `[agent] max_turns` 早已改过、
         // 当前这一轮一次工具都没调。
+        // 撞轮次上限暂停时提示（配多少就是多少）。此时数值来自暂停信息
+        // （已用 64/64 轮）；长对话超过配置 max_turns 时提示「已用 N/M 轮」
+        // （N = 用户消息条数，M = max_turns）。
         let round_hint = self.round_hint_value();
         // 数值来自暂停还是长对话：第三行「暂停行为」的说明只在真的暂停时显示。
         let pause_hint = self
@@ -857,8 +878,11 @@ impl Shell {
             .app
             .paused_turn_index()
             .is_some_and(|index| index + 1 == self.ui.app.turns.len());
-        // 六类提醒卡片一次只显示一张、其余按到达顺序排队：仲裁器给出当前应
-        // 显示的那张，下面的五段卡片都按它门控。
+        // 成本跨过 75% 预算的预告：引擎写一次 `budget_hint` 事件，预算卡显示
+        // 到回合结束为止——撞满值暂停后由「已达上限」卡与对话流暂停框接管。
+        let budget_hint = self.budget_hint_value();
+        // 七类提醒卡片一次只显示一张、其余按到达顺序排队：仲裁器给出当前应
+        // 显示的那张，下面的各段卡片都按它门控。
         let front = self.front_card();
         if self.ui.app.status.running && !self.ui.waiting_ticker {
             self.ui.waiting_ticker = true;
@@ -1105,6 +1129,124 @@ impl Shell {
                     .pl(px(MAIN_PAD_L))
                     .pr(px(MAIN_PAD_R))
                     .pb_2()
+                    .children(
+                        // 七类卡片按仲裁器前端门控：只有序号最小的那张渲染。
+                        (front == Some(crate::arbiter::AlertSlot::BudgetHint)).then(|| {
+                                // 和权限问询同款卡片：黄色 title「预算接近上限」，
+                                // 内容区为当前用量，两个按钮：新建任务 / 忽略。
+                                // 与提问 / 报错框统一宽度（比满宽窄 1/10）。
+                                div()
+                                    .w(relative(0.9))
+                                    .mx_auto()
+                                    .rounded_t(px(10.0))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(rgb(0xffffff))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .rounded_tl(px(10.0))
+                                            .rounded_tr(px(10.0))
+                                            .bg(rgb(0xfacc15))
+                                            .px_3()
+                                            .py_1()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(sp(16.0))
+                                                    .line_height(sp(26.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0x000000))
+                                                    .child(qcode_i18n::tr(
+                                                        "gui.main.budget_title",
+                                                    )),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_3()
+                                            .py_2()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            // 内容区约三行文本高度。
+                                            .child(
+                                                div()
+                                                    .text_size(sp(15.0))
+                                                    .line_height(sp(24.0))
+                                                    .text_color(rgb(0x000000))
+                                                    .child(limit_line(
+                                                        budget_hint.as_ref(),
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(sp(15.0))
+                                                    .line_height(sp(24.0))
+                                                    .text_color(rgb(0x000000))
+                                                    .child(qcode_i18n::tr(
+                                                        "gui.main.budget_body_more",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_size(sp(15.0))
+                                                    .line_height(sp(24.0))
+                                                    .text_color(rgb(0x666666))
+                                                    .child(qcode_i18n::tr(
+                                                        "gui.main.budget_body_pauses",
+                                                    )),
+                                            )
+                                            .child(
+                                                div()
+                                                    .pt_1()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .justify_end()
+                                                    .gap_2()
+                                                    .child(
+                                                        Button::new("budget-hint-new-task")
+                                                            .label(qcode_i18n::tr(
+                                                                "gui.main.new_task",
+                                                            ))
+                                                            .on_click(cx.listener(
+                                                                |this, _, window, cx| {
+                                                                    this.new_session(window, cx);
+                                                                },
+                                                            )),
+                                                    )
+                                                    .child(
+                                                        Button::new("budget-hint-ignore")
+                                                            .label(qcode_i18n::tr(
+                                                                "gui.main.ignore",
+                                                            ))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _window, cx| {
+                                                                    // 预算卡只是预告：关掉它
+                                                                    // 不产生任何动作（没有暂停
+                                                                    // 回合可继续）。
+                                                                    this.ui.arbiter.clear(
+                                                                        crate::arbiter::AlertSlot::BudgetHint,
+                                                                    );
+                                                                    cx.notify();
+                                                                },
+                                                            )),
+                                                    ),
+                                            ),
+                                    )
+                            })
+                            // 和权限框 / 报错框同样的内缩量，三者宽度一致。
+                            .map(|hint| {
+                                div()
+                                    .w_full()
+                                    .pl(px(PROMPT_INSET))
+                                    .pr(px(PROMPT_INSET))
+                                    .child(hint)
+                            }),
+                    )
                     .children(
                         // 六类卡片按仲裁器前端门控：只有序号最小的那张渲染。
                         (front == Some(crate::arbiter::AlertSlot::RoundHint)).then(|| {

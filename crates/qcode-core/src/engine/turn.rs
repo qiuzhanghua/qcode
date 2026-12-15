@@ -39,6 +39,12 @@ at most 15 lines what this turn did, what it did not do, and what still needs a 
 /// the brake fires slightly early (ADR-0060 §2.2).
 pub(crate) const COST_BRAKE_RATIO: f64 = 0.95;
 
+/// Fraction of a cost budget at which the "close to the limit" hint fires.
+///
+/// The round-limit side is handled by the frontend's own alert card, so the
+/// engine's hint is cost-only (ADR-0060 §2.3).
+pub(crate) const BUDGET_HINT_RATIO: f64 = 0.75;
+
 /// The instruction for the hand-off call: one tool-less response that says where
 /// the turn stopped, so the next turn (or the user) can pick it up.
 pub(crate) const HAND_OFF_PROMPT: &str = "You are about to stop: you have no budget left for \
@@ -239,6 +245,7 @@ where
     let mut progress = ProgressGuard::new();
     let mut total_usage = Usage::default();
     let mut total_cost = 0.0;
+    let mut hint_sent = false;
     let mut last_text = String::new();
     loop {
         if options.cancel.is_cancelled() {
@@ -290,6 +297,22 @@ where
                 Some(pause),
                 &mut on_event,
             );
+        }
+
+        // 成本预算的 75% 预告：跨线时发一次，且不在会暂停的那一轮发（暂停
+        // 卡随后出现，重复提示没有意义）。轮次侧的提醒由前端自己的超限卡承担，
+        // 引擎不在这里预告。
+        if !hint_sent
+            && let Some(hint) = budget_hint(
+                turns,
+                options.max_turns,
+                total_cost,
+                options.max_cost_usd,
+                window_no,
+            )
+        {
+            writer.append(EventKind::BudgetHint(hint), &mut on_event)?;
+            hint_sent = true;
         }
 
         // 两条进入路径：估算跨过阈值，或者 provider 直接拒了这段上下文
@@ -903,6 +926,37 @@ fn budget_window(events: &[Event]) -> u32 {
             _ => None,
         })
         .unwrap_or(1)
+}
+
+/// The one-off 75% cost notice, or `None` while the turn is still comfortable.
+///
+/// Cost-only: the round limit is the frontend's alert card, so this never
+/// fires on turns alone. A budget too small to have a comfortable quarter
+/// never warns at all (the pause card is two rounds away and says more).
+fn budget_hint(
+    turns: u32,
+    max_turns: u32,
+    cost_usd: f64,
+    max_cost_usd: Option<f64>,
+    window: u32,
+) -> Option<BudgetHint> {
+    let near_cost =
+        max_cost_usd.is_some_and(|limit| limit > 0.0 && cost_usd >= limit * BUDGET_HINT_RATIO);
+    if !near_cost {
+        return None;
+    }
+    // A hint on the round that pauses anyway is noise: the pause card is
+    // about to say the same thing with more detail.
+    if max_cost_usd.is_some_and(|limit| cost_usd >= limit * COST_BRAKE_RATIO) {
+        return None;
+    }
+    Some(BudgetHint {
+        turns,
+        max_turns,
+        cost_usd,
+        max_cost_usd,
+        window,
+    })
 }
 
 /// Ask the model for the hand-off summary, then return the pause with it.

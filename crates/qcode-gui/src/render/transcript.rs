@@ -935,8 +935,15 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         }
     }
 
-    // 暂停状态不再在对话流里渲染卡片：撞上限的提醒由输入框上方的超限卡
-    // 承担，对话展示框里不多余显示任何东西。
+    // 成本预算暂停（撞 `max_cost_usd`）在对话流里渲染暂停框：摘要、文件改动
+    // 与继续/收尾按钮都在这里。轮次撞上限不显示暂停框（只有输入框上方的
+    // 「已达上限」卡）；成本满值时两者同时出现——卡片负责用量提醒，暂停框
+    // 负责行动出口。
+    if shell.pause_card_visible(index)
+        && let Some(pause) = pause_card(&shell.ui.app, index, shell, entity)
+    {
+        card = card.child(pause);
+    }
 
     // 分步模式的过程区（has_process && show_process）已把答案块编进线性序列
     // （过程与结果穿插）；其它情况——老日志（steps 空）、没有过程可展示、
@@ -1947,6 +1954,152 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
     // 分隔符也是译文的一部分：中文用顿号、英文用逗号加空格。
     let separator = qcode_i18n::tr("gui.transcript.did.separator");
     (!parts.is_empty()).then(|| parts.join(separator.as_ref()))
+}
+
+/// The pause card: why the turn stopped, what it got done, and the three ways
+/// out. Amber rather than red — nothing failed (ADR-0060 §2.7). Rendered only
+/// for cost-budget pauses (`pause_card_visible`); the round limit keeps its
+/// popup alert card alone, while a cost pause shows that popup *and* this box.
+fn pause_card(
+    app: &qcode_ui_state::App,
+    index: usize,
+    shell: &Shell,
+    entity: &Entity<Shell>,
+) -> Option<AnyElement> {
+    let card = qcode_ui_state::PauseCard::of(app, index)?;
+    let amber = rgb(0xd9a441);
+    let muted = rgba(0x7f7f7fcc);
+    let mut body = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_6()
+        .py_2()
+        .w_full()
+        .child(
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .text_size(sp(BODY_SIZE))
+                        .text_color(amber)
+                        .child(qcode_i18n::trp(
+                            "gui.transcript.paused",
+                            &[card.headline.as_str()],
+                        )),
+                )
+                .children(card.window_note.map(|note| {
+                    div()
+                        .text_size(sp(CAPTION_SIZE))
+                        .text_color(muted)
+                        .child(note)
+                })),
+        );
+    if let Some(files) = card.files {
+        body = body.child(
+            div()
+                .text_size(sp(SECONDARY_SIZE))
+                .text_color(muted)
+                .child(files),
+        );
+    }
+    if let Some(summary) = card.summary {
+        body = body.child(
+            TextView::markdown(format!("pause-summary-{index}"), summary)
+                .text_size(sp(BODY_SIZE))
+                .line_height(sp(BODY_LINE)),
+        );
+    }
+    for failure in card.failures {
+        body = body.child(
+            div()
+                .text_size(sp(SECONDARY_SIZE))
+                .text_color(rgb(0xd05050))
+                .child(format!("✗ {failure}")),
+        );
+    }
+    if !card.commands.is_empty() {
+        let runs: Vec<&str> = card
+            .commands
+            .iter()
+            .map(|line| line.command.as_str())
+            .collect();
+        let mut line = qcode_i18n::trp("tui.pause.commands", &[runs.join(" · ")]);
+        if card.more_commands > 0 {
+            line.push_str(&qcode_i18n::trp(
+                "tui.pause.more_commands",
+                &[(runs.len() + card.more_commands).to_string()],
+            ));
+        }
+        body = body.child(
+            div()
+                .text_size(sp(SECONDARY_SIZE))
+                .text_color(muted)
+                .child(line),
+        );
+    }
+    let buttons = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_2()
+        .pt_1()
+        .child(
+            Button::new(("pause-continue", index))
+                .label(qcode_i18n::tr("gui.transcript.resume"))
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |shell, cx| shell.continue_paused_turn(cx));
+                    }
+                }),
+        )
+        .child(
+            Button::new(("pause-wrap", index))
+                .label(qcode_i18n::tr("gui.transcript.wrap_up"))
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |shell, cx| shell.wrap_up_paused_turn(cx));
+                    }
+                }),
+        )
+        .child(
+            Button::new(("pause-dismiss", index))
+                .label(qcode_i18n::tr("gui.transcript.dismiss"))
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |shell, cx| {
+                            shell.dismiss_pause();
+                            cx.notify();
+                        });
+                    }
+                }),
+        )
+        .children((shell.ui.app.status.window > 1).then(|| {
+            div()
+                .text_size(sp(CAPTION_SIZE))
+                .text_color(muted)
+                .child(qcode_i18n::trp(
+                    "ui.pause.window",
+                    &[shell.ui.app.status.window.to_string()],
+                ))
+        }));
+    Some(
+        div()
+            .mx_6()
+            .my_2()
+            .rounded(px(8.0))
+            .border_1()
+            .border_color(rgba(0x7f7f7f30))
+            .bg(rgba(0xd9a44112))
+            .child(body.child(buttons))
+            .into_any_element(),
+    )
 }
 
 /// One attached picture: the bytes are in the attachment store, the ref only
