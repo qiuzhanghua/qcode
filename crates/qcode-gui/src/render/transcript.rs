@@ -395,19 +395,46 @@ pub(crate) fn live_reasoning_row(shell: &Shell, entity: &Entity<Shell>) -> AnyEl
             })),
     );
     if expanded {
+        // 流式思考正文同样按 15 行上限纵向滚动（不显示滚动条），框底挂
+        // 「收起」按钮收起整块思考（同点击 header）。
+        let long = shell.ui.app.reasoning_streaming.lines().count() > PROCESS_BOX_MAX_LINES
+            || shell.ui.app.reasoning_streaming.chars().count() > OUTPUT_FOLD_CHARS;
+        let body = process_scroll_bounce("reasoning-live".to_string(), shell, |handle| {
+            div()
+                .id("reasoning-live-body-scroll")
+                .w_full()
+                .rounded(px(6.0))
+                .bg(rgba(0x7f7f7f08))
+                .border_1()
+                .border_color(rgba(0x7f7f7f20))
+                .p_2()
+                .text_size(sp(SECONDARY_SIZE))
+                .line_height(sp(SECONDARY_LINE))
+                .text_color(rgb(0x777777))
+                .when(long, |this| {
+                    this.rounded_b(px(0.0))
+                        .max_h(sp(SECONDARY_LINE) * PROCESS_BOX_MAX_LINES as f32)
+                })
+                .overflow_y_scroll()
+                .track_scroll(handle)
+                .child(shell.ui.app.reasoning_streaming.clone())
+                .into_any_element()
+        });
         row = row.child(
             div().w_full().pl_8().pr_6().pb_2().child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .gap_0()
                     .w_full()
-                    .rounded(px(6.0))
-                    .bg(rgba(0x7f7f7f08))
-                    .border_1()
-                    .border_color(rgba(0x7f7f7f20))
-                    .p_2()
-                    .text_size(sp(SECONDARY_SIZE))
-                    .line_height(sp(SECONDARY_LINE))
-                    .text_color(rgb(0x777777))
-                    .child(shell.ui.app.reasoning_streaming.clone()),
+                    .child(body)
+                    .when(long, |this| {
+                        this.child(collapse_button(
+                            "reasoning-live".to_string(),
+                            entity,
+                            |shell, cx| shell.toggle_reasoning(usize::MAX, cx),
+                        ))
+                    }),
             ),
         );
     }
@@ -464,22 +491,49 @@ pub(crate) fn reasoning_row(
             })),
     );
     if expanded {
+        // 思考正文超过 15 行（或单行/整体超长）时框内纵向滚动，不显示
+        // 滚动条；框底挂「收起」按钮收起整块思考（同点击 header）。
+        let long = entry.text.lines().count() > PROCESS_BOX_MAX_LINES
+            || entry.text.chars().count() > OUTPUT_FOLD_CHARS;
+        let body = process_scroll_bounce(format!("reasoning-{block}"), shell, |handle| {
+            div()
+                .id(format!("reasoning-body-scroll-{block}"))
+                .w_full()
+                .rounded(px(6.0))
+                .bg(rgba(0x7f7f7f08))
+                .border_1()
+                .border_color(rgba(0x7f7f7f20))
+                .p_2()
+                .when(long, |this| {
+                    this.rounded_b(px(0.0))
+                        .max_h(sp(SECONDARY_LINE) * PROCESS_BOX_MAX_LINES as f32)
+                })
+                .overflow_y_scroll()
+                .track_scroll(handle)
+                .child(
+                    TextView::markdown(format!("reasoning-body-{block}"), entry.text.clone())
+                        .code_block_actions(|_, _, _| div().into_any_element())
+                        .text_size(sp(SECONDARY_SIZE))
+                        .line_height(sp(SECONDARY_LINE))
+                        .text_color(rgb(0x777777)),
+                )
+                .into_any_element()
+        });
         row = row.child(
             div().w_full().pl_8().pr_6().pb_2().child(
                 div()
+                    .flex()
+                    .flex_col()
+                    .gap_0()
                     .w_full()
-                    .rounded(px(6.0))
-                    .bg(rgba(0x7f7f7f08))
-                    .border_1()
-                    .border_color(rgba(0x7f7f7f20))
-                    .p_2()
-                    .child(
-                        TextView::markdown(format!("reasoning-body-{block}"), entry.text.clone())
-                            .code_block_actions(|_, _, _| div().into_any_element())
-                            .text_size(sp(SECONDARY_SIZE))
-                            .line_height(sp(SECONDARY_LINE))
-                            .text_color(rgb(0x777777)),
-                    ),
+                    .child(body)
+                    .when(long, |this| {
+                        this.child(collapse_button(
+                            format!("reasoning-{block}"),
+                            entity,
+                            move |shell, cx| shell.toggle_reasoning(block, cx),
+                        ))
+                    }),
             ),
         );
     }
@@ -520,11 +574,12 @@ pub(crate) fn tool_icon_name(name: &str) -> IconName {
 /// 120，thinking 提到同一阈值），后又统一再缩短两次 20%（120 → 96 → 76），
 /// 避免两种摘要行长短不一，且整体更收敛。
 const FOLD_SUMMARY_CHARS: usize = 76;
+/// 执行过程内容框（thinking / tool 输出 / 执行命令）的最大行数：超过后
+/// 框内纵向滚动（滚动条宽度为 0，视觉上不显示），框底挂「收起」按钮。
+const PROCESS_BOX_MAX_LINES: usize = 15;
 /// 工具输出折叠的字符阈值：行数不多但单行/整体超长的输出（子代理回答、
-/// 压缩日志）同样折叠，避免撑开卡片。与行数阈值（20 行）互为补充。
+/// 压缩日志）同样触发滚动上限，避免撑开卡片。与行数阈值（15 行）互为补充。
 const OUTPUT_FOLD_CHARS: usize = 2_000;
-/// 折叠状态下每行输出最多显示的字符数。
-const OUTPUT_LINE_CHARS: usize = 240;
 
 /// 子代理组的内部块：`Block::Subagent` 与 `tool.child` 的工具行。它们只
 /// 在所属子代理容器（父 `subagent` 工具行）展开时渲染；平级遍历一律跳过，
@@ -1125,6 +1180,73 @@ pub(crate) fn fold_toggle(key: String, expanded: bool, entity: &Entity<Shell>) -
         }))
         .into_any_element()
 }
+
+/// 超长内容框底部的「收起」按钮：thinking / tool 输出超过 [`PROCESS_BOX_MAX_LINES`]
+/// 行时挂在框底，点击后把整块收起回折叠态（与点击 header 同动作）。样式与
+/// `fold_toggle` 一致：方底角与上方内容框拼接成一体，向上箭头表示收起。
+fn collapse_button(
+    key: String,
+    entity: &Entity<Shell>,
+    on_collapse: impl Fn(&mut Shell, &mut gpui_kit::Context<Shell>) + 'static,
+) -> AnyElement {
+    let entity = entity.clone();
+    div()
+        .w_full()
+        .flex()
+        .flex_row()
+        .items_center()
+        .justify_center()
+        .py_1()
+        .rounded_t(px(0.0))
+        .rounded_b(px(6.0))
+        .bg(rgba(0x7f7f7f08))
+        .border_1()
+        .border_color(rgba(0x7f7f7f20))
+        .cursor_pointer()
+        .id(format!("collapse-{key}"))
+        .text_color(rgb(0x888888))
+        .hover(|style| style.bg(rgba(0x7f7f7f14)))
+        .on_click(move |_, _, cx| {
+            entity.update(cx, |shell, cx| on_collapse(shell, cx));
+        })
+        .child(conversation_icon(IconName::ArrowUp))
+        .into_any_element()
+}
+
+/// 执行过程内容框的滚动句柄：按 key 缓存在 [`TaskUi::block_scroll`] 里跨帧
+/// 复用。渲染函数只有 `&Shell`，拿不到 `&mut`，所以缓存用 `RefCell` 惰性
+/// 建句柄。每次渲染都新建一个 `ScrollHandle` 会把滚动位置重置回顶部，必须
+/// 复用同一个实例。
+fn process_scroll_handle(shell: &Shell, key: &str) -> ScrollHandle {
+    if let Some(handle) = shell.ui.block_scroll.borrow().get(key) {
+        return handle.clone();
+    }
+    let handle = ScrollHandle::new();
+    shell
+        .ui
+        .block_scroll
+        .borrow_mut()
+        .insert(key.to_string(), handle.clone());
+    handle
+}
+
+/// 把可滚动内容框包进 `ScrollBounce`：对话展示框的外层 `MessageScroller` 被
+/// `ScrollBounce` 包裹，会在 capture 阶段认领滚轮事件并 stop_propagation，
+/// 普通 `overflow_y_scroll` 的 div 因此永远收不到滚轮——滚动只会带动整条
+/// 对话。内层同样参与认领协议后，指针落在框上时由内层拿走整个滚轮手势，
+/// 外层不再滚动。
+///
+/// `area` 负责构建滚动区本身：需带 `.id(...)` + `.overflow_y_scroll()` +
+/// `.track_scroll(&handle)`，handle 由本函数提供。
+fn process_scroll_bounce(
+    key: String,
+    shell: &Shell,
+    area: impl FnOnce(&ScrollHandle) -> AnyElement,
+) -> AnyElement {
+    let handle = process_scroll_handle(shell, &key);
+    gpui_kit::base::ScrollBounce::new((ElementId::from(key), "bounce"), &handle, area(&handle))
+        .into_any_element()
+}
 /// The command of a shell call as its own card: a light background, a status
 /// dot on the first line, a `$` gutter on every line, and a copy button in the
 /// top-right corner.
@@ -1142,7 +1264,23 @@ fn command_card(
         // Still running: the row keeps the neutral colour until it finishes.
         None => rgb(0xa8a8a8),
     };
-    let mut lines = div().flex().flex_col().w_full().pr(px(52.0));
+    // 多行命令超过 15 行时框内纵向滚动，不显示滚动条，避免撑开工具行。
+    // 内层用 ScrollBounce 参与滚轮认领协议，否则外层 MessageScroller 会把
+    // 滚轮全部拿走（见 process_scroll_bounce 注释）。
+    let long_command = command.lines().count() > PROCESS_BOX_MAX_LINES;
+    let command_key = format!("command-lines-{index}");
+    let handle = process_scroll_handle(shell, &command_key);
+    let mut lines = div()
+        .id(command_key.clone())
+        .flex()
+        .flex_col()
+        .w_full()
+        .pr(px(52.0))
+        .when(long_command, |this| {
+            this.max_h(sp(RESULT_LINE) * PROCESS_BOX_MAX_LINES as f32)
+        })
+        .overflow_y_scroll()
+        .track_scroll(&handle);
     for (line_index, line) in command.lines().enumerate() {
         // Only the first line carries the status dot; the rest keep the
         // gutter so the `$` column stays straight.
@@ -1178,6 +1316,8 @@ fn command_card(
                 ),
         );
     }
+    let lines =
+        gpui_kit::base::ScrollBounce::new((ElementId::from(command_key), "bounce"), &handle, lines);
     div()
         .relative()
         .w_full()
@@ -2012,23 +2152,11 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     .and_then(|value| value.as_str())
                     .map(str::to_string);
                 let output_line_count = tool.output.lines().count();
-                // 长输出按行数折叠；单行超长的输出（子代理的回答、压缩的日志）
-                // 行数不多也要折叠，否则一行就把整个卡片撑开。
-                let foldable =
-                    output_line_count > 20 || tool.output.chars().count() > OUTPUT_FOLD_CHARS;
+                // 长输出（超过 15 行，或单行/整体超长）在框内纵向滚动，不显示
+                // 滚动条，框底挂「收起」按钮收起整块；短输出直接完整展示。
+                let long_output = output_line_count > PROCESS_BOX_MAX_LINES
+                    || tool.output.chars().count() > OUTPUT_FOLD_CHARS;
                 let output_key = format!("{index}:output");
-                let output_expanded = shell.ui.expanded_code.contains(&output_key);
-                let output_visible = if output_expanded || !foldable {
-                    tool.output.clone()
-                } else {
-                    // 行折叠后每行再截断，避免某一行特别长（无换行的命令输出）。
-                    tool.output
-                        .lines()
-                        .take(12)
-                        .map(|line| short_preview(line, OUTPUT_LINE_CHARS))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                };
                 // The command gets its own card so the block reads like a
                 // shell transcript: light background, a status dot on the
                 // first line, a `$` gutter on every line, and a copy button.
@@ -2036,34 +2164,44 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     details = details.child(command_card(shell, entity, tool, command, index));
                 }
                 if !tool.output.is_empty() {
-                    // Long output keeps square bottom corners so the fold
-                    // toggle below reads as one piece with it.
-                    let mut content = div()
-                        .w_full()
-                        .rounded(px(6.0))
-                        .bg(rgba(0x7f7f7f08))
-                        .border_1()
-                        .border_color(rgba(0x7f7f7f20))
-                        .p_2()
-                        .flex()
-                        .flex_col();
-                    if foldable {
-                        content = content.rounded_b(px(0.0));
-                    }
-                    // 命令输出按原样纯文本渲染（mono 字体 + 固定字号），不走
-                    // Markdown：shell / git diff 的输出里常含 `#`、`-`、`+`、
-                    // `**` 等字符，交给 Markdown 会出现标题变大、列表圆点、
-                    // 加粗、灰色框等错乱。这里是简单的展示，忠实于终端即可。
-                    content = content.child(
-                        div()
-                            .w_full()
-                            .font_family(shell.mono_font.clone())
-                            .text_size(sp(RESULT_SIZE))
-                            .line_height(sp(RESULT_LINE))
-                            .text_color(rgb(0x888888))
-                            .child(output_visible),
-                    );
-                    if foldable {
+                    // Long output keeps square bottom corners so the collapse
+                    // button below reads as one piece with it.
+                    let output_scroll_key = format!("output-scroll-{index}");
+                    let content =
+                        process_scroll_bounce(output_scroll_key.clone(), shell, |handle| {
+                            div()
+                                .id(output_scroll_key)
+                                .w_full()
+                                .rounded(px(6.0))
+                                .bg(rgba(0x7f7f7f08))
+                                .border_1()
+                                .border_color(rgba(0x7f7f7f20))
+                                .p_2()
+                                .flex()
+                                .flex_col()
+                                .when(long_output, |this| {
+                                    this.rounded_b(px(0.0))
+                                        .max_h(sp(RESULT_LINE) * PROCESS_BOX_MAX_LINES as f32)
+                                })
+                                .overflow_y_scroll()
+                                .track_scroll(handle)
+                                // 命令输出按原样纯文本渲染（mono 字体 + 固定字号），不走
+                                // Markdown：shell / git diff 的输出里常含 `#`、`-`、`+`、
+                                // `**` 等字符，交给 Markdown 会出现标题变大、列表圆点、
+                                // 加粗、灰色框等错乱。这里是简单的展示，忠实于终端即可。
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .font_family(shell.mono_font.clone())
+                                        .text_size(sp(RESULT_SIZE))
+                                        .line_height(sp(RESULT_LINE))
+                                        .text_color(rgb(0x888888))
+                                        .child(tool.output.clone()),
+                                )
+                                .into_any_element()
+                        });
+                    if long_output {
+                        let call_id = tool.call_id.clone();
                         details = details.child(
                             div()
                                 .flex()
@@ -2071,7 +2209,9 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                                 .gap_0()
                                 .w_full()
                                 .child(content)
-                                .child(fold_toggle(output_key, output_expanded, entity)),
+                                .child(collapse_button(output_key, entity, move |shell, cx| {
+                                    shell.toggle_tool(&call_id, cx)
+                                })),
                         );
                     } else {
                         details = details.child(content);
@@ -2111,19 +2251,33 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
             .text_color(rgb(0x888888))
             .child(format!("child › {text}"))
             .into_any_element(),
-        Block::Reasoning(entry) => div()
-            .px_6()
-            .py_1()
-            .text_size(sp(SECONDARY_SIZE))
-            .line_height(sp(SECONDARY_LINE))
-            .text_color(rgb(0x999999))
-            .child(
-                TextView::markdown(format!("reasoning-{index}"), entry.text.clone())
-                    .code_block_actions(|_, _, _| div().into_any_element())
+        // 游离的思考块没有 header/折叠态，只做行数上限：超过 15 行纵向
+        // 滚动（不显示滚动条），防止超长正文撑开对话框。
+        Block::Reasoning(entry) => {
+            let long = entry.text.lines().count() > PROCESS_BOX_MAX_LINES
+                || entry.text.chars().count() > OUTPUT_FOLD_CHARS;
+            let text = process_scroll_bounce(format!("loose-reasoning-{index}"), shell, |handle| {
+                div()
+                    .id(format!("loose-reasoning-scroll-{index}"))
+                    .w_full()
                     .text_size(sp(SECONDARY_SIZE))
-                    .line_height(sp(SECONDARY_LINE)),
-            )
-            .into_any_element(),
+                    .line_height(sp(SECONDARY_LINE))
+                    .text_color(rgb(0x999999))
+                    .when(long, |this| {
+                        this.max_h(sp(SECONDARY_LINE) * PROCESS_BOX_MAX_LINES as f32)
+                    })
+                    .overflow_y_scroll()
+                    .track_scroll(handle)
+                    .child(
+                        TextView::markdown(format!("reasoning-{index}"), entry.text.clone())
+                            .code_block_actions(|_, _, _| div().into_any_element())
+                            .text_size(sp(SECONDARY_SIZE))
+                            .line_height(sp(SECONDARY_LINE)),
+                    )
+                    .into_any_element()
+            });
+            div().px_6().py_1().child(text).into_any_element()
+        }
         // The todo_write tool already renders its full content inside the tool
         // row; the separate Todo block would show the same items again in a
         // stray gray box, so it is hidden (loose ones are filtered in

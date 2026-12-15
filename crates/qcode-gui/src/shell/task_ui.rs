@@ -39,6 +39,10 @@ pub(crate) struct TaskUi {
     pub(crate) expanded_process: Option<ProcessKey>,
     /// Long code blocks the reader expanded, keyed by block/segment.
     pub(crate) expanded_code: HashSet<String>,
+    /// 执行过程内容框（thinking / tool 输出 / 命令）的滚动句柄缓存：渲染函数
+    /// 只有 `&Shell`，靠这个 RefCell 惰性建句柄并按 key 跨帧复用同一个
+    /// `ScrollHandle`——每帧新建会把滚动位置重置回顶部。
+    pub(crate) block_scroll: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
     /// Per-turn execution-process container expansion.
     pub(crate) process_open_turns: std::collections::HashSet<usize>,
     /// 按 (turn 序号, 段首块索引) 展开的执行过程分组；未包含 = 折叠。
@@ -175,6 +179,7 @@ impl TaskUi {
             selected_turn: None,
             expanded_process: None,
             expanded_code: HashSet::new(),
+            block_scroll: std::cell::RefCell::new(std::collections::HashMap::new()),
             process_open_turns: std::collections::HashSet::new(),
             segment_open: std::collections::HashSet::new(),
             scheduled_open: std::collections::HashSet::new(),
@@ -261,6 +266,7 @@ impl Shell {
             selected_turn: std::mem::replace(&mut self.ui.selected_turn, ui.selected_turn),
             expanded_process: std::mem::replace(&mut self.ui.expanded_process, ui.expanded_process),
             expanded_code: std::mem::replace(&mut self.ui.expanded_code, ui.expanded_code),
+            block_scroll: std::mem::replace(&mut self.ui.block_scroll, ui.block_scroll),
             process_open_turns: std::mem::replace(
                 &mut self.ui.process_open_turns,
                 ui.process_open_turns,
