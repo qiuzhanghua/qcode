@@ -473,12 +473,13 @@ fn provider_models(config_path: &Path) -> Vec<(String, String, Vec<String>)> {
 enum DisplayUnit {
     Loose(usize),
     Turn(usize),
-    /// 排队中或已推送、但引擎还没认领的消息：乐观回显在对话流末尾的
-    /// pending 气泡（dsh 式）。内容来自 queue/steering 状态快照，引擎
-    /// 认领后随状态更新自动消失，由真实的事件渲染替换。
+    /// 已推送、但引擎还没认领的消息：乐观回显在对话流末尾的 pending
+    /// 气泡（dsh 式）。内容来自 steering 状态快照，引擎认领后随状态
+    /// 更新自动消失，由真实的事件渲染替换。**排队中的消息不投影**——
+    /// 它们由输入框上方的队列 dock 管理（可插话/移动/删除），对话流里
+    /// 再放一张「排队中」卡片就是重复展示。
     Pending {
         text: String,
-        steered: bool,
     },
 }
 

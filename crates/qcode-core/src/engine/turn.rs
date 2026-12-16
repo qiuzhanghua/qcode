@@ -236,6 +236,12 @@ where
     let mut overflow_recovered = false;
     let mut tool_context =
         ToolContext::for_roots(task.roots.clone()).with_cancel(options.cancel.clone());
+    // Steering submissions trip this token (via the inbox); `run_shell` observes
+    // it and kills the running command, and the turn keeps going so the steered
+    // message is answered next. Refreshed at every step boundary below.
+    if let Some(inbox) = &options.inbox {
+        tool_context = tool_context.with_interrupt(inbox.interrupt_token());
+    }
     tool_context = tool_context.with_session_id(options.session_id);
     if let Some(temp) = &turn_temp {
         tool_context = tool_context.with_temp_dir(temp.0.clone());
@@ -505,7 +511,12 @@ where
         // persisted so the transcript and a later replay see it; attached
         // images ride only on this request's blocks (like the initial input).
         if let Some(inbox) = &options.inbox {
-            for message in inbox.claim_next_step() {
+            let claimed = inbox.claim_next_step();
+            // claim_next_step re-arms the inbox token; mirror that here so the
+            // next batch of tool calls starts with a fresh interrupt, and a
+            // steer arriving mid-batch can still interrupt the next command.
+            tool_context.interrupt = inbox.interrupt_token();
+            for message in claimed {
                 // The refs go into the log too, so a resumed turn still sees
                 // the picture the user sent mid-turn.
                 let refs =

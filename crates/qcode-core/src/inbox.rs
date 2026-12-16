@@ -10,6 +10,8 @@
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+use tokio_util::sync::CancellationToken;
+
 use crate::engine::AttachmentSource;
 use crate::question::{AnswerItem, QuestionReply};
 use crate::schedule::ScheduledMessage;
@@ -166,6 +168,12 @@ pub struct Inbox {
 
 #[derive(Debug, Default)]
 struct InboxInner {
+    /// One-shot "interrupt" for the currently executing tool call, tripped by
+    /// every steering submission. The engine hands it to tools via
+    /// `ToolContext::interrupt`; `run_shell` kills its command on it and reports
+    /// `ToolStatus::Interrupted`. Re-armed when the engine claims the steering
+    /// queue at a step boundary, so a later steer can interrupt again.
+    interrupt: CancellationToken,
     /// Follow-up turns awaiting their own turn.
     next_turn: VecDeque<QueuedMessage>,
     /// Steering input awaiting the next step boundary of the running turn.
@@ -204,6 +212,11 @@ impl Inbox {
     pub fn steer(&self, text: String, attachments: Vec<AttachmentSource>) -> QueuedMessage {
         let message = new_message(text, attachments);
         self.inner().next_step.push_back(message.clone());
+        // A steering submission interrupts the command currently running: the
+        // engine hands `interrupt_token()` to tools and `run_shell` kills its
+        // process group on it (ToolStatus::Interrupted), instead of blocking
+        // the turn until the command finishes.
+        self.trip_interrupt();
         message
     }
 
@@ -233,8 +246,14 @@ impl Inbox {
     }
 
     /// Take every pending steering message, in order.
+    ///
+    /// Also re-arms the interrupt token: tripping it once must not poison the
+    /// tool calls of the next step, so a fresh token is swapped in here (and
+    /// the engine refreshes `ToolContext::interrupt` right after).
     pub fn claim_next_step(&self) -> Vec<QueuedMessage> {
-        self.inner().next_step.drain(..).collect()
+        let messages = self.inner().next_step.drain(..).collect();
+        self.rearm_interrupt();
+        messages
     }
 
     /// The steering queue in order, for the frontend's "waiting for the next
@@ -253,6 +272,7 @@ impl Inbox {
             .remove(index)
             .expect("located steering item");
         inner.next_turn.push_back(message.clone());
+        inner.interrupt = CancellationToken::new();
         Some(message)
     }
 
@@ -289,6 +309,9 @@ impl Inbox {
     pub fn steer_queued(&self, id: &str) -> Option<QueuedMessage> {
         let message = self.remove_queued(id)?;
         self.inner().next_step.push_back(message.clone());
+        // Same as `steer`: moving a queued item into the running turn means the
+        // user wants it answered now, so the running command is interrupted.
+        self.trip_interrupt();
         Some(message)
     }
 
@@ -304,6 +327,10 @@ impl Inbox {
         let pending: Vec<QueuedMessage> = inner.next_step.drain(..).collect();
         let count = pending.len();
         inner.next_turn.extend(pending);
+        // A steering that never got claimed may have tripped the token; the
+        // follow-up turn must start with a fresh one or its first tool call
+        // would look already-interrupted.
+        inner.interrupt = CancellationToken::new();
         count
     }
 
@@ -311,6 +338,20 @@ impl Inbox {
     pub fn has_pending(&self) -> bool {
         let inner = self.inner();
         !inner.next_turn.is_empty() || !inner.next_step.is_empty()
+    }
+
+    /// The token the engine hands to tools via `ToolContext::interrupt`.
+    /// Tripped by every steering submission; re-armed at step boundaries.
+    pub fn interrupt_token(&self) -> CancellationToken {
+        self.inner().interrupt.clone()
+    }
+
+    fn trip_interrupt(&self) {
+        self.inner().interrupt.cancel();
+    }
+
+    fn rearm_interrupt(&self) {
+        self.inner().interrupt = CancellationToken::new();
     }
 
     fn inner(&self) -> std::sync::MutexGuard<'_, InboxInner> {

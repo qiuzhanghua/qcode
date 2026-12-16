@@ -56,6 +56,7 @@ async fn child_session_carries_the_parent_instructions() {
         roots: Vec::new(),
         temp_dir: None,
         cancel: CancellationToken::new(),
+        interrupt: CancellationToken::new(),
         network: None,
         scheduler: None,
         driver: DriverStatus::Unknown,

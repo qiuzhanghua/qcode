@@ -634,28 +634,22 @@ impl Shell {
         )
     }
 
-    /// 排队中 / 已推送但未被引擎认领的消息，投影成对话流末尾的 pending
-    /// 单元。因为 transcript 是状态投影，这些单元随 queue/steering 状态
-    /// 自动增删：引擎认领时发出带 `queued_id` 的 UserMessage 事件，poll 里
-    /// 会把对应消息从 `steering` 删掉、`apply` 把真实消息加进 turn，pending
-    /// 单元随之消失——不需要 dsh 那套 rpcId 去重合并。
+    /// 已推送、但引擎还没认领的消息，投影成对话流末尾的 pending 单元。
+    /// 因为 transcript 是状态投影，这些单元随 steering 状态自动增删：引擎
+    /// 认领时发出带 `queued_id` 的 UserMessage 事件，poll 里会把对应消息
+    /// 从 `steering` 删掉、`apply` 把真实消息加进 turn，pending 单元随之
+    /// 消失——不需要 dsh 那套 rpcId 去重合并。
+    ///
+    /// **排队的消息不在这里投影**：它们由输入框上方的队列 dock 管理
+    /// （可插话/移动/删除），对话流里再放一张「排队中」卡片是重复展示。
     pub(crate) fn pending_units(&self) -> Vec<DisplayUnit> {
-        let mut units = Vec::with_capacity(self.ui.steering.len() + self.ui.queue.len());
-        // 已推送的排在前面：它属于当前运行 turn 的下一个 segment，将来
-        // 会紧跟运行 turn 开新卡；排队的是未来的 turn，排在更后面。
-        for item in &self.ui.steering {
-            units.push(DisplayUnit::Pending {
+        self.ui
+            .steering
+            .iter()
+            .map(|item| DisplayUnit::Pending {
                 text: item.text.clone(),
-                steered: true,
-            });
-        }
-        for item in &self.ui.queue {
-            units.push(DisplayUnit::Pending {
-                text: item.text.clone(),
-                steered: false,
-            });
-        }
-        units
+            })
+            .collect()
     }
 
     pub(crate) fn reset_scroller(&mut self, cx: &mut Context<Self>) {

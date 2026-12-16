@@ -486,6 +486,11 @@ impl Tool for RunShell {
 
         let mut exit_status = None;
         let mut cancelled_by_user = false;
+        // A steering submission (new instruction while the turn runs) trips the
+        // interrupt token; the command is killed like a cancellation, but the
+        // turn does not end — the engine carries this partial output into the
+        // next step and answers the steering there.
+        let mut interrupted_by_steer = false;
         // `background` means "do not wait at all"; it uses the same hand-over
         // path as a spent budget, so there is one detach implementation.
         let background = args.background.unwrap_or(false);
@@ -495,6 +500,7 @@ impl Tool for RunShell {
             tokio::select! {
                 biased;
                 _ = ctx.cancel.cancelled() => cancelled_by_user = true,
+                _ = ctx.interrupt.cancelled() => interrupted_by_steer = true,
                 result = tokio::time::timeout(Duration::from_secs(timeout_secs), &mut status_rx) => {
                     match result {
                         Ok(Ok(Ok(status))) => exit_status = Some(status),
@@ -512,8 +518,9 @@ impl Tool for RunShell {
 
         // Cancelling the turn is an explicit "stop", so it stays a kill. It is
         // checked before the hand-over, which is why a cancelled call can never
-        // end up as a running job.
-        if cancelled_by_user {
+        // end up as a running job. Interrupting (steering) kills for the same
+        // reason: the user wants the running command out of the way right now.
+        if cancelled_by_user || interrupted_by_steer {
             signal_group(pid, SIGTERM);
             match tokio::time::timeout(TERM_GRACE, &mut status_rx).await {
                 Ok(Ok(Ok(status))) => exit_status = Some(status),
@@ -530,7 +537,7 @@ impl Tool for RunShell {
             }
         }
 
-        if handed_over && !cancelled_by_user {
+        if handed_over && !cancelled_by_user && !interrupted_by_steer {
             // Advance the cursors past what this result shows, so the first
             // `job_read` does not replay it; only then bound the buffers, since
             // evicting before reading would lose exactly the bytes the model is
@@ -610,6 +617,8 @@ impl Tool for RunShell {
         let mut text = String::new();
         if cancelled_by_user {
             text.push_str(&format!("{}\n", qcode_i18n::tr("tool.cancelled")));
+        } else if interrupted_by_steer {
+            text.push_str(&format!("{}\n", qcode_i18n::tr("tool.interrupted")));
         } else {
             let code = exit_code
                 .map(|code| code.to_string())
@@ -625,6 +634,8 @@ impl Tool for RunShell {
         let (text, truncated) = crate::truncate(&raw, OUTPUT_LIMIT);
         let status = if cancelled_by_user {
             ToolStatus::Cancelled
+        } else if interrupted_by_steer {
+            ToolStatus::Interrupted
         } else {
             ToolStatus::Ok
         };

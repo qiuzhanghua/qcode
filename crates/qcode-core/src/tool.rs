@@ -23,6 +23,10 @@ use crate::task::{Root, RootAccess};
 /// time (notably `run_shell`) must observe it and stop what they are doing;
 /// the engine deliberately does not drop the `execute` future, because dropping
 /// it would leave the cleanup path half-run.
+///
+/// `interrupt` is a separate one-shot signal for the *current* tool call: it
+/// stops the command but does not end the turn. The engine trips it when the
+/// user steers a new instruction into a running turn.
 #[derive(Debug, Clone)]
 pub struct ToolContext {
     /// Authorized task roots. `workspace` is only the legacy primary root: new
@@ -31,6 +35,11 @@ pub struct ToolContext {
     /// Turn-private directory for a rootless task's shell.
     pub temp_dir: Option<PathBuf>,
     pub cancel: CancellationToken,
+    /// A one-shot "interrupt" for the currently executing tool call. Unlike
+    /// `cancel`, tripping it does not end the turn: `run_shell` kills the
+    /// running command and reports `ToolStatus::Interrupted`, and the engine
+    /// carries on to the next step (where steering input is claimed).
+    pub interrupt: CancellationToken,
     /// Egress proxy for tools that make network calls.
     pub network: Option<Arc<dyn Network>>,
     /// 定时任务管理服务（三端都注入；`None` 只出现在没有 store 的上下文里，
@@ -79,6 +88,7 @@ impl ToolContext {
             roots,
             temp_dir: None,
             cancel: CancellationToken::new(),
+            interrupt: CancellationToken::new(),
             network: None,
             scheduler: None,
             // 没有 store 的上下文同样不知道谁在推动时钟。
@@ -120,6 +130,7 @@ impl ToolContext {
             roots,
             temp_dir: None,
             cancel: CancellationToken::new(),
+            interrupt: CancellationToken::new(),
             network: None,
             scheduler: None,
             // 没有 store 的上下文同样不知道谁在推动时钟。
@@ -131,6 +142,14 @@ impl ToolContext {
     }
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Inject the one-shot interrupt token. The engine passes the session's
+    /// steering-interrupt token here; tools observe it and stop the current
+    /// call without ending the turn.
+    pub fn with_interrupt(mut self, interrupt: CancellationToken) -> Self {
+        self.interrupt = interrupt;
         self
     }
 
@@ -301,6 +320,26 @@ impl ToolOutput {
                 ..ToolMetadata::default()
             },
             status: ToolStatus::Cancelled,
+            output,
+            usage: Usage::default(),
+            cost_usd: 0.0,
+            full_output: None,
+            images: Vec::new(),
+            diff: None,
+        }
+    }
+
+    /// A call that was stopped because the user steered a new instruction into
+    /// the running turn. The turn does **not** end: the engine carries the
+    /// partial output into the next step, where the steering is claimed.
+    pub fn interrupted(output: impl Into<String>) -> Self {
+        let output = output.into();
+        Self {
+            metadata: ToolMetadata {
+                bytes: output.len() as u64,
+                ..ToolMetadata::default()
+            },
+            status: ToolStatus::Interrupted,
             output,
             usage: Usage::default(),
             cost_usd: 0.0,
