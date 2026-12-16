@@ -56,10 +56,17 @@ fn events(dir: &Path) -> Vec<Value> {
         .flatten()
     {
         let path = entry.path();
-        if path.extension().and_then(|ext| ext.to_str()) != Some("jsonl") {
+        // 每会话一个目录（`sessions/<id>/session.jsonl`，6ed667c 之后的新布局），
+        // 以及旧平文件（`sessions/<id>.jsonl`）——store 首次触碰时惰性迁移，
+        // 测试可能落在迁移前后任一侧。
+        let log = if path.is_dir() {
+            path.join("session.jsonl")
+        } else if path.extension().and_then(|ext| ext.to_str()) == Some("jsonl") {
+            path
+        } else {
             continue;
-        }
-        for line in std::fs::read_to_string(&path).expect("read log").lines() {
+        };
+        for line in std::fs::read_to_string(&log).expect("read log").lines() {
             found.push(serde_json::from_str(line).expect("event json"));
         }
     }
