@@ -1140,13 +1140,13 @@ fn project_context_and_sandbox_only_override_when_present() {
     )
     .unwrap();
     let merged = load_merged(&base_path, &workspace).expect("merged");
-    assert_eq!(merged.context.window_tokens, 32_000);
+    assert_eq!(merged.context.window_tokens, Some(32_000));
     assert_eq!(merged.sandbox.network, Some(SandboxNetworkMode::Open));
 
     // A project file without these sections must not reset the user values.
     std::fs::write(workspace.join(".qcode/config.toml"), "\n").unwrap();
     let merged = load_merged(&base_path, &workspace).expect("merged without sections");
-    assert_eq!(merged.context.window_tokens, 100_000);
+    assert_eq!(merged.context.window_tokens, Some(100_000));
     // The user file says `network = false`, which is the pre-ADR spelling of
     // "no explicit choice" — the plan then follows `[network]`.
     assert_eq!(merged.sandbox.network, None);

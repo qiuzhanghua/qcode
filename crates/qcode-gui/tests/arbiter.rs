@@ -1,7 +1,7 @@
 use qcode_gui::arbiter::{AlertArbiter, AlertSlot};
 
-fn all_present() -> [bool; 6] {
-    [true; 6]
+fn all_present() -> [bool; 7] {
+    [true; 7]
 }
 
 /// 跨类型：最早到达者在前。
@@ -81,7 +81,7 @@ fn clear_approvals_and_questions_empty_the_arbiter() {
 fn a_present_but_unstamped_slot_is_not_front() {
     let mut arbiter = AlertArbiter::default();
     arbiter.stamp(AlertSlot::Error);
-    let present = [true; 6];
+    let present = [true; 7];
     assert_eq!(arbiter.front(present), Some(AlertSlot::Error));
     arbiter.clear(AlertSlot::Error);
     assert!(arbiter.front(present).is_none());

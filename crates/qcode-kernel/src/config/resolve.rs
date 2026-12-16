@@ -57,7 +57,8 @@ pub struct Resolved {
     pub model_context_window: Option<u64>,
     /// The current model's declared maximum output tokens (model catalog).
     /// Adapters use it as the default `max_tokens` for the request, so a model
-    /// that advertises 393216 outputs is not truncated at a hard-coded 8192.
+    /// that advertises an explicit output budget is honored instead of falling
+    /// back to the adapter's built-in default.
     pub model_max_output_tokens: Option<u64>,
 }
 

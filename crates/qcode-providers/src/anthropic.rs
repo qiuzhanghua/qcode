@@ -28,7 +28,7 @@ use tokio_util::sync::CancellationToken;
 use crate::sse::{SseDecoder, SseEvent};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
-const DEFAULT_MAX_TOKENS: u64 = 8192;
+const DEFAULT_MAX_TOKENS: u64 = 393_216;
 
 #[derive(Clone)]
 pub struct AnthropicConfig {
@@ -741,7 +741,7 @@ mod tests {
             tools: Vec::new(),
             max_output_tokens: None,
         };
-        let body = build_body(&request).expect("body");
+        let body = build_body(&request, None).expect("body");
         assert_eq!(body["system"], "be concise");
         assert_eq!(body["max_tokens"], DEFAULT_MAX_TOKENS);
         assert_eq!(body["messages"][0]["content"][1]["type"], "image");
@@ -777,7 +777,7 @@ mod tests {
             tools: Vec::new(),
             max_output_tokens: Some(100),
         };
-        let body = build_body(&request).expect("body");
+        let body = build_body(&request, None).expect("body");
         assert_eq!(body["messages"][0]["content"][0]["type"], "tool_use");
         assert_eq!(body["messages"][1]["role"], "user");
         assert_eq!(body["messages"][1]["content"][0]["type"], "tool_result");
@@ -825,7 +825,7 @@ mod tests {
             tools: Vec::new(),
             max_output_tokens: None,
         };
-        let body = build_body(&request).expect("body");
+        let body = build_body(&request, None).expect("body");
         assert_eq!(body["messages"].as_array().expect("messages").len(), 2);
         assert_eq!(body["messages"][1]["role"], "user");
         let results = body["messages"][1]["content"]

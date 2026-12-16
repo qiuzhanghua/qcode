@@ -206,9 +206,8 @@ pub(crate) fn running_row(shell: &Shell, mark: Hsla, color: Hsla, divider: Hsla)
                 )
             },
         );
-    // 灰色分隔线只跟执行过程区出现第一条文字（流式思考 / 工具行 / 重试行）后才
-    // 显示：「工作中」行随问题发出立即出现，但横线过早出现会把尚空的执行区与
-    // 尾部指示割开。两者在 turn 收口时的消失时机不变，这里只推迟横线出现。
+    // 执行区是否已有内容（流式思考 / 工具行 / 重试行）：首条内容到达后，
+    // 「正在分析请求…」提示随之消失；重试退避期间也视为有内容，不重复提示。
     let has_process_text = shell.ui.app.turns.last().is_some_and(|turn| {
         turn.process
             .iter()
@@ -220,9 +219,29 @@ pub(crate) fn running_row(shell: &Shell, mark: Hsla, color: Hsla, divider: Hsla)
     // 把这条灰线远远推离上方内容。用负上边距把整行顶回去，让灰线重新贴住内容；
     // 行自身仍在最后一项，不影响其它消息之间的 32px 间距。
     let mut row = div().flex().flex_col().w_full().mt(px(-32.0));
-    if has_process_text {
-        row = row.child(div().h(px(0.5)).mx_6().bg(divider).mt(px(8.0)).mb(px(10.0)));
+    // 首 token 前的静默等待（prefill）：「正在分析请求…」属于执行过程区，
+    // 排在灰线上方；第一条流式内容出现（`has_process_text` 翻真）即消失。
+    // 只由 UI 状态推导，不写进任何 block / turn，因此也不进会话记录。
+    if !has_process_text {
+        row = row.child(
+            div()
+                .px_6()
+                .pb_1()
+                .text_size(sp(SECONDARY_SIZE))
+                .text_color(rgb(0x888888))
+                .child(qcode_i18n::tr("app.elapsed.analyzing")),
+        );
     }
+    // 灰色分隔线把执行过程区与尾部「工作中」指示分开：等待阶段有提示垫底，
+    // 执行区不空，横线与提示同屏；首条内容到达后横线继续存在，无缝衔接。
+    row = row.child(
+        div()
+            .h(px(0.5))
+            .mx_6()
+            .bg(divider)
+            .mt(px(10.0))
+            .mb(px(10.0)),
+    );
     row.child(
         div()
             .flex()
@@ -307,6 +326,16 @@ pub(crate) fn reasoning_preview(text: &str) -> String {
         .unwrap_or("")
         .trim();
     short_preview(line, FOLD_SUMMARY_CHARS)
+}
+
+/// goal 阶段的中文短标签（显示在展开框的轮次/阶段信息行里）。
+fn phase_label(phase: &qcode_core::goal::GoalPhase) -> &'static str {
+    match phase {
+        qcode_core::goal::GoalPhase::Active => "active",
+        qcode_core::goal::GoalPhase::Paused => "paused",
+        qcode_core::goal::GoalPhase::Blocked => "blocked",
+        qcode_core::goal::GoalPhase::Complete => "complete",
+    }
 }
 /// 流式思考的滚动摘要：流式时取「最新已完成段落的第一行」——段落以空行为界，
 /// 段落的第一行之后出现换行（即已有第二行）才算写完；结束后回落显示全文第一
@@ -634,55 +663,144 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         card = card.child(block_row(block, shell, entity));
     }
 
-    // goal 状态卡片：当前会话存在 goal 时显示进度与阶段（分步展示之外，
-    // 目标状态是会话级信息，不属于任何一步）。
-    if let Some(goal) = &shell.ui.app.goal {
-        let phase_label = match goal.phase {
-            qcode_core::goal::GoalPhase::Active => "active",
-            qcode_core::goal::GoalPhase::Paused => "paused",
-            qcode_core::goal::GoalPhase::Blocked => "blocked",
-            qcode_core::goal::GoalPhase::Complete => "complete",
-        };
-        card = card.child(
+    // goal 状态卡（会话级信息）：只挂在最新一轮，且渲染在**宏观折叠内部**
+    // （状态行开关之下、step 折叠条之上）——结束后折叠态只剩「运行完成，
+    // 用时 X」开关行，点开后的第一行才是目标，不与宏观折叠平级。目标行
+    // 自身采用与 thinking 块相同的交互：折叠态一行摘要（取目标第一行，
+    // 与 `reasoning_preview` 同阈值），点击行在下方展开完整目标框，超过
+    // 15 行（或整体超长）框内纵向滚动，框底挂「收起」按钮。
+    let goal_block = if let Some(goal) = &shell.ui.app.goal
+        && is_latest_turn
+    {
+        let open = shell.goal_open;
+        let preview = reasoning_preview(&goal.objective);
+        let mut block = div().flex().flex_col().gap_1().w_full().items_start();
+        block = block.child(
             div()
                 .flex()
                 .flex_row()
                 .items_center()
                 .justify_start()
+                .w_full()
                 .gap_1()
                 .px_6()
                 .py_1()
+                .id("goal-toggle")
+                .cursor_pointer()
                 .text_size(sp(SECONDARY_SIZE))
                 .text_color(rgb(0x888888))
-                .child(conversation_icon(IconName::Target))
-                .child(qcode_i18n::trp(
-                    "gui.transcript.goal",
-                    &[
-                        goal.objective.as_str(),
-                        goal.rounds_started.to_string().as_str(),
-                        goal.max_goal_rounds.to_string().as_str(),
-                        phase_label,
-                    ],
-                )),
+                .on_click({
+                    let entity = entity.clone();
+                    move |_, _, cx| {
+                        entity.update(cx, |shell, cx| shell.toggle_goal(cx));
+                    }
+                })
+                .child(header_lead(
+                    open,
+                    IconName::Target,
+                    qcode_i18n::tr("gui.transcript.goal").to_string(),
+                ))
+                .children((!open && !preview.is_empty()).then(|| {
+                    div()
+                        .text_color(rgb(0x777777))
+                        .flex_1()
+                        .truncate()
+                        .child(format!("· {preview}"))
+                })),
         );
-        // 达到轮次上限但 goal 仍 active：明确提示，让用户决定提高上限或收尾。
-        if goal.phase == qcode_core::goal::GoalPhase::Active
-            && goal.rounds_started >= goal.max_goal_rounds
-        {
-            card = card.child(
+        if open {
+            // 完整目标框：与 thinking 正文同款——超过 15 行（或单行/整体超长
+            // 2000 字符）框内纵向滚动（滚动条宽度为 0），框底挂「收起」按钮。
+            let long = goal.objective.lines().count() > PROCESS_BOX_MAX_LINES
+                || goal.objective.chars().count() > OUTPUT_FOLD_CHARS;
+            let body = process_scroll_bounce("goal".to_string(), shell, |handle| {
+                div()
+                    .id("goal-body-scroll")
+                    .w_full()
+                    .rounded(px(6.0))
+                    .bg(rgba(0x7f7f7f08))
+                    .border_1()
+                    .border_color(rgba(0x7f7f7f20))
+                    .p_2()
+                    .when(long, |this| {
+                        this.rounded_b(px(0.0))
+                            .max_h(sp(SECONDARY_LINE) * PROCESS_BOX_MAX_LINES as f32)
+                    })
+                    .overflow_y_scroll()
+                    .track_scroll(handle)
+                    .child(
+                        TextView::markdown(format!("goal-body-{index}"), goal.objective.clone())
+                            .code_block_actions(|_, _, _| div().into_any_element())
+                            .text_size(sp(SECONDARY_SIZE))
+                            .line_height(sp(SECONDARY_LINE))
+                            .text_color(rgb(0x777777)),
+                    )
+                    .into_any_element()
+            });
+            block = block.child(
+                // 弹框左缘：对齐 header 里 Target 图标正中间（默认字号下
+                // 42px）。用 sp() 随 Ctrl+± 字号缩放，缩放后相对位置不变。
+                div().w_full().pl(sp(42.0)).pr_6().pb_2().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_0()
+                        .w_full()
+                        .child(body)
+                        .when(long, |this| {
+                            this.child(collapse_button(
+                                "goal".to_string(),
+                                entity,
+                                move |shell, cx| shell.toggle_goal(cx),
+                            ))
+                        }),
+                ),
+            );
+            // 轮次/阶段信息行 + 达到轮次上限提示（仍 active 时），展开时一并
+            // 显示在完整目标框下方，让用户决定提高上限或收尾。左缘与弹框对齐
+            // （同 sp(42.0)），随字号缩放保持一致。
+            block = block.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_1()
-                    .px_6()
+                    .pl(sp(42.0))
+                    .pr_6()
                     .pb_1()
                     .text_size(sp(SECONDARY_SIZE))
                     .text_color(rgb(0xb38000))
-                    .child(qcode_i18n::tr("gui.transcript.goal_limit")),
+                    .child(qcode_i18n::trp(
+                        "gui.transcript.goal_meta",
+                        &[
+                            goal.rounds_started.to_string().as_str(),
+                            goal.max_goal_rounds.to_string().as_str(),
+                            phase_label(&goal.phase),
+                        ],
+                    )),
             );
+            if goal.phase == qcode_core::goal::GoalPhase::Active
+                && goal.rounds_started >= goal.max_goal_rounds
+            {
+                block = block.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap_1()
+                        .pl(sp(42.0))
+                        .pr_6()
+                        .pb_1()
+                        .text_size(sp(SECONDARY_SIZE))
+                        .text_color(rgb(0xb38000))
+                        .child(qcode_i18n::tr("gui.transcript.goal_limit")),
+                );
+            }
         }
-    }
+        Some(block.into_any_element())
+    } else {
+        None
+    };
 
     // `Block::Notice` 是状态栏内容，不再在对话流里渲染成一行 “note › …”。
     // 执行过程的项数也只统计真正会渲染的块。
@@ -771,6 +889,12 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                             IconName::ChevronRight
                         })),
                 );
+            }
+            // 目标状态卡：宏观折叠内容的第一行（状态行开关之下、step 折叠条
+            // 之上）。折叠态（process_open=false）隐藏，点开状态行才看到目标。
+            // （gpui 元素不可 Clone，if/else 分支互斥、各 move 一次。）
+            if process_open && let Some(block) = goal_block {
+                units = units.child(block);
             }
             // 重试指示行与总用时行同级：引擎在第一个 token 前失败并正在退避
             // 重试时显示（倒计时每秒重算，turn 收口后随 retry 状态一起消失）。
@@ -941,6 +1065,9 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 card = card.child(retry_row(shell));
             }
             let mut process = div().flex().flex_col().gap_0().w_full().items_start();
+            // 目标状态卡：宏观折叠内容的第一行（折叠态隐藏整个容器，点开状态
+            // 行才显示，与分步模式一致）。
+            process = process.children(goal_block);
             for block in &process_blocks {
                 // 与分步模式同规则：子代理内部块由父工具行容器渲染，平级跳过。
                 if child_group(&shell.ui.app.blocks[*block]).is_some() {

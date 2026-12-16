@@ -296,6 +296,9 @@ pub(crate) struct Shell {
     pub(crate) oauth2_login_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     pub(crate) data_dir: PathBuf,
     pub(crate) prefs: GuiPreferences,
+    /// 目标状态卡是否展开（点标题行切换）。窗口级：不随任务切换重置，但切换
+    /// 任务后 goal 已变，render 会在新的任务里按折叠态重新展示。
+    pub(crate) goal_open: bool,
 }
 
 mod commands;
@@ -557,6 +560,7 @@ impl Shell {
             config_path,
             data_dir,
             prefs,
+            goal_open: false,
         }
     }
 

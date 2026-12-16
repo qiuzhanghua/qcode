@@ -171,6 +171,23 @@ impl Shell {
         cx.notify();
     }
 
+    /// 折叠 / 展开目标状态卡（点标题行切换）。目标卡挂在最新一轮 turn 行
+    /// 内部，展开/收起改变那一行的高度，与 `toggle_process` 一样先脱离尾部
+    /// 跟随再重测。
+    pub(crate) fn toggle_goal(&mut self, cx: &mut Context<Self>) {
+        self.goal_open = !self.goal_open;
+        let index = self.ui.app.turns.len().checked_sub(1);
+        self.anchor_scroll_off_tail(cx);
+        if let Some(index) = index
+            && let Some(unit) = self.turn_unit_index(index)
+        {
+            self.ui.scroller.update(cx, |state, cx| {
+                state.remeasure_items(unit..unit + 1, cx);
+            });
+        }
+        cx.notify();
+    }
+
     /// Whether one process segment (the thinking/tool rows between two content
     /// results) is expanded. Every segment defaults to folded; it is identified
     /// by its first block index so a group spanning several steps stays one

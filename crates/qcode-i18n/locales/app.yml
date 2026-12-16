@@ -84,6 +84,11 @@ app:
     process_steps:
       en: "Steps · %{0}"
       zh-CN: 执行过程 · %{0} 项
+    # 首 token 前的静默等待提示：只在运行中、执行区还没有任何内容（prefill 阶段）
+    # 显示，第一条流式内容出现即消失。纯 UI 状态推导，不写进任何 block/turn。
+    analyzing:
+      en: Analyzing request…
+      zh-CN: 正在分析请求…
 
 # 跨界面复用的**动作与字段名**。放在 `ui.` 而不是各页面各写一份：同一个「取消」
 # 在这个仓库里出现了五次，五份中文看着一样、英文迟早会分叉成 Cancel / Dismiss /
@@ -775,8 +780,12 @@ gui:
       en: "Attempted %{0}/%{1} · %{2} left · retry in %{3}"
       zh-CN: "已尝试 %{0}/%{1} · 剩余 %{2} 次 · %{3} 后重试"
     goal:
-      en: "Goal · %{0} · rounds %{1}/%{2} · %{3}"
-      zh-CN: "目标 · %{0} · 轮次 %{1}/%{2} · %{3}"
+      en: Goal
+      zh-CN: 目标
+    # 展开框里的轮次/阶段信息行：%{0}=已开始轮次 %{1}=最大轮次 %{2}=阶段。
+    goal_meta:
+      en: "Rounds %{0}/%{1} · %{2}"
+      zh-CN: "轮次 %{0}/%{1} · %{2}"
     goal_limit:
       en: "Goal reached its round limit. Raise `[goal] max_goal_rounds` in config, or call goal_update(edit, max_goal_rounds) / complete / blocked."
       zh-CN: "目标已达轮次上限。可在配置里调高 `[goal] max_goal_rounds`，或调用 goal_update(edit, max_goal_rounds) / complete / blocked。"

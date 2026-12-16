@@ -20,6 +20,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::sse::{SseDecoder, SseEvent};
 
+const DEFAULT_MAX_TOKENS: u64 = 393_216;
+
 #[derive(Clone)]
 pub struct OpenAiCompatConfig {
     /// Display name, e.g. `openai` / `deepseek` / `ollama`.
@@ -49,8 +51,9 @@ pub struct OpenAiCompatConfig {
     /// got the chance to answer.
     pub images: bool,
     /// Default `max_tokens` for requests whose caller did not specify one. The
-    /// model catalog's `max_tokens` feeds this; absent, the server's own
-    /// default applies (the field is simply not sent).
+    /// model catalog's `max_tokens` feeds this; absent, [`DEFAULT_MAX_TOKENS`]
+    /// applies so the gateway's own (often much smaller) default never
+    /// truncates a long tool call.
     pub max_output_tokens: Option<u64>,
 }
 
@@ -308,9 +311,12 @@ fn build_body(
         body["tools"] = Value::Array(request.tools.iter().map(convert_tool).collect());
         body["tool_choice"] = json!("auto");
     }
-    if let Some(max) = request.max_output_tokens.or(default_max_tokens) {
-        body["max_tokens"] = json!(max);
-    }
+    body["max_tokens"] = json!(
+        request
+            .max_output_tokens
+            .or(default_max_tokens)
+            .unwrap_or(DEFAULT_MAX_TOKENS)
+    );
     for (key, value) in extra_body {
         body[key] = value.clone();
     }
