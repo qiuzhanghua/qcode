@@ -206,23 +206,35 @@ pub(crate) fn running_row(shell: &Shell, mark: Hsla, color: Hsla, divider: Hsla)
                 )
             },
         );
-    div()
-        .flex()
-        .flex_col()
-        .w_full()
-        .child(div().h(px(0.5)).mx_6().bg(divider).mt(px(8.0)).mb(px(10.0)))
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_1()
-                .px_6()
-                .py_1()
-                .child(icon)
-                .child(div().text_size(sp(12.0)).text_color(color).child(label)),
-        )
-        .into_any_element()
+    // 灰色分隔线只跟执行过程区出现第一条文字（流式思考 / 工具行 / 重试行）后才
+    // 显示：「工作中」行随问题发出立即出现，但横线过早出现会把尚空的执行区与
+    // 尾部指示割开。两者在 turn 收口时的消失时机不变，这里只推迟横线出现。
+    let has_process_text = shell.ui.app.turns.last().is_some_and(|turn| {
+        turn.process
+            .iter()
+            .any(|block| !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_))))
+            || (turn.running() && shell.ui.app.retry.is_some())
+    });
+    // MessageScroller 给每个非最后一行加 32px 底部间距（pb_8），作为消息间距。
+    // 运行中本行是列表末尾的尾行，上方紧邻最后一个 turn / 排队行，那 32px 会
+    // 把这条灰线远远推离上方内容。用负上边距把整行顶回去，让灰线重新贴住内容；
+    // 行自身仍在最后一项，不影响其它消息之间的 32px 间距。
+    let mut row = div().flex().flex_col().w_full().mt(px(-32.0));
+    if has_process_text {
+        row = row.child(div().h(px(0.5)).mx_6().bg(divider).mt(px(8.0)).mb(px(10.0)));
+    }
+    row.child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_1()
+            .px_6()
+            .py_1()
+            .child(icon)
+            .child(div().text_size(sp(12.0)).text_color(color).child(label)),
+    )
+    .into_any_element()
 }
 
 /// One 2.4s cycle: two consecutive face flips (0 -> 2π in 1.6s), then a
@@ -902,7 +914,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                         .w_full()
                         .max_w(relative(0.95))
                         .px_6()
-                        .py_2()
+                        .pt_2()
                         .text_size(sp(ANSWER_SIZE))
                         .line_height(sp(ANSWER_LINE))
                         .child(
@@ -1042,7 +1054,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             card = card.child(
                 div()
                     .px_6()
-                    .py_2()
+                    .pt_2()
                     .text_size(sp(ANSWER_SIZE))
                     .line_height(sp(ANSWER_LINE))
                     .child(
