@@ -11100,6 +11100,14 @@ error: failed to run custom build command for `libsqlite3-sys v0.39.1`
 首次运行时最可能出问题的地方是 zig tarball 的下载与 `python3` 解析 index（ubuntu-latest
 两者都有），以及冷缓存下 darwin 两个 triple 的 sqlite / aws-lc 编译耗时。
 
+> **2026-12-16 修订（ADR-0114）**：CI 不再调用这一步。实测它占 `ubuntu-latest` 的 21.1 分钟
+> 却只覆盖 15/17 个 crate（被排除的 `qcode-gui` / `qcode` 正是 27/45 条
+> `cfg(target_os = "macos")` 的所在），两个 windows triple 每次都被预检跳过，而
+> `aarch64-apple-darwin` 和 `macos-latest` 的原生测试完全重叠。现在 `x86_64-apple-darwin`
+> 的 `cargo check --target` 跑在 `macos-latest` 上（17/17，不需要 zig），ubuntu 上删掉
+> `cache zig` 与 `cross-target type-check` 两步。本案的脚本与 zig 包装保留给本机
+> `make check-platforms`。
+
 ---
 
 ## ADR-0096：`[schedules]` 与任务表合一——一个条目只投一次（2026-11-16）
@@ -14817,3 +14825,57 @@ user 消息**（`agents_section`）之后：
 - 不做嵌套深度上限：由 32KiB 总预算自然封顶。
 - 不把技能正文也继承给子代理（只继承索引）：正文按需加载，继承全文等于每次委托都付一遍。
 - 不动 `CONFIG_VERSION`、事件 schema、工具契约：这层全是提示词与配置发现。
+
+## ADR-0114：CI 的 darwin 交叉检查搬到 macOS runner，release 加秒级版本闸门、一行一个 target（2026-12-16）
+
+**状态**：已实施（2026-12-16）。**取代** ADR-0095 的「追加（同日）：门禁从本地自愿变成
+CI 必跑」那一半：`scripts/ci-cross-check.sh` 保留（`make check-platforms`），CI 不再调用。
+
+### 背景：22 分钟的交叉检查，一半重叠、一半空转
+
+`test (ubuntu-latest)` 的 `cross-target type-check` 实测 **21.1 分钟**（2026-12-16，run
+49784201026；整个 job 47.7m）。日志里它实际只做了三件事：
+
+- `aarch64-apple-darwin`：与 `test (macos-latest)` 原生跑的 clippy + 全套测试**完全重叠**，
+  而且只覆盖 15/17 个 crate——`qcode-gui` / `qcode` 被 `--exclude` 掉（`gpui-pre-apple` 的
+  build script 要 Apple 宿主）。被排除的那两个 crate 里有 **27 条** `cfg(target_os =
+  "macos")`，全树 45 条。
+- `x86_64-apple-darwin`：唯一独有的覆盖，同样只有 15/17 个 crate。
+- 两个 windows triple（`*-gnullvm`）：`rustup target add` 装了 std，然后 preflight 报
+  `not checked (no cross C compiler on PATH)`——CI 上没有 llvm-mingw，**每个 run 都被
+  跳过**，白占两步。
+
+而且全树没有一处 `cfg(target_arch)` 分叉：两个 darwin triple 的差别只是 std 与 SDK 的 slice。
+
+### 决定
+
+1. **`x86_64-apple-darwin` 的检查搬到 `test (macos-latest)`**：
+   `rustup target add x86_64-apple-darwin` + `cargo check --workspace --all-targets --target
+   x86_64-apple-darwin`。宿主是 Apple，build script 走真分支，SDK 自带 x86_64 slice
+   （release.yml 就在同一台镜像上编 `darwin-amd64`）——不需要 zig，覆盖面 15/17 → 17/17。
+   只 `cargo check` 不 `clippy`：clippy 已在同一批 `cfg(target_os)` 源码上跑过。
+2. **`aarch64-apple-darwin` 不再另查**：它是 `macos-latest` 的原生目标，clippy + test 全量。
+3. **`ubuntu-latest` 去掉 `cache zig` 与 `cross-target type-check` 两步**：实测从 47.7m 降到
+   约 27m（clippy 5m + test 14.4m + sandbox 5.1m）。timeout 90 → 50；macos 40 → 60（多了
+   跨 target 那一步）。
+4. **`release.yml` 加 `verify` job**：tag 与 `Cargo.toml` 版本的一致性检查原本在 `publish`
+   的 release notes 步骤里——要等四个平台全编完（0.24.1 那次 8–35 分钟）才报错。挪到最前
+   面几秒的 job，`build.needs: verify`。
+5. **`release.yml` 的 matrix 一行一个 target**：windows / macos 原先各在一行里串行编两个
+   target（0.25.0 实测 windows 36m、macos 28m）；拆开并行，墙钟各减半。artifact 名必须带
+   target（`dist-<os>-<targets>`），否则两行重名。job timeout 90 → 60。
+
+### 不做
+
+- 不给 CI 装 llvm-mingw：windows x86_64 由 `windows-build` 原生覆盖，aarch64 只在发版时编
+  一次；为它加 618 MB 工具链换不到新覆盖。
+- 不改 `scripts/ci-cross-check.sh` 的 windows triple（`gnullvm`）：Linux 宿主只能交叉检查
+  gnullvm，release.yml 在 Windows 上编 msvc，而全树没有 `cfg(target_env)` 门控，两者等价。
+  脚本注释已写明这层。
+
+### 验证
+
+- 本地：`ruby -ryaml` 解析两个 workflow（矩阵行、needs、timeout）；`bash -n
+  scripts/ci-cross-check.sh`。
+- 真 runner：推 main 后的 `ci` run——`macos-latest` 多出 `x86_64-apple-darwin type-check`
+  一步，`ubuntu-latest` 少掉 21 分钟的那步。`release.yml` 只在 tag 触发，下次发版见分晓。

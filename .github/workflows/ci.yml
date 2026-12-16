@@ -18,9 +18,10 @@ jobs:
     # One number for the whole matrix stopped working when gpui 0.13 (2026-12-08)
     # roughly doubled every compile: ubuntu-latest went 30m → over 50m and macOS
     # 28m → 30m+, so a single ceiling either starved ubuntu or left macOS with no
-    # real guard. The rows differ by a step, not by noise — only ubuntu-latest
-    # runs `cross-target type-check` for the 7 non-host targets — so they get
-    # different numbers instead of the max of both.
+    # real guard. The rows differ by a step, not by noise — only macos-latest
+    # runs the `x86_64-apple-darwin` cross-check (ADR-0114), only ubuntu-latest
+    # runs the bubblewrap sandbox tests — so they get different numbers instead
+    # of the max of both.
     #
     # A too-tight ceiling is worse than a loose one here: a cancelled job sends
     # no failure notification, so from outside it reads as "still running".
@@ -61,17 +62,19 @@ jobs:
           # is a compile error, not a runtime one. Linking is what it skips.
           - os: macos-latest
             full-tests: true
-            # 21m actual (2026-12-08, gpui 0.13) → ~1.9x.
-            timeout: 40
+            # 26.8m actual (2026-12-16: clippy 7.5m + test 18.3m)，加上
+            # x86_64-apple-darwin 那次检查（std 是外来的，target 目录冷）≈ 34m。
+            # 60 给到 ~1.8x。
+            timeout: 60
           - os: ubuntu-latest
             full-tests: true
-            # 它比另外两行多跑 `cross-target type-check`（7 个非宿主 target）：
-            # 12-04 那次 clippy 3m + test 9.4m + cross-check 12.6m = 30m；gpui 0.13
-            # 之后变成 8.4m + 17m + 25m 上下 ≈ 55m。90 给到 ~1.6x。
-            timeout: 90
+            # 47.7m actual 里 21.1m 是 cross-target type-check；那一步挪去了
+            # macos-latest（ADR-0114），剩下 clippy 5m + test 14.4m + sandbox
+            # 5.1m ≈ 27m。90 → 50（~1.9x）。
+            timeout: 50
           - os: ubuntu-24.04-arm
             full-tests: false
-            # 13m actual → ~2x. 不跑测试套件也不跑 cross-check，天然最短。
+            # 13m actual → ~2x. 不跑测试套件，天然最短。
             timeout: 30
     runs-on: ${{ matrix.os }}
     steps:
@@ -156,62 +159,29 @@ jobs:
         run: |
           cargo tree -e normal -p qcode-gui -i xim-ctext | tee /tmp/xim-tree.txt
           grep -q 'vendor/xim-ctext' /tmp/xim-tree.txt
-      # ADR-0095. This is the gate for the code no runner here compiles natively:
-      # the two darwin triples. Until now they were covered only by
-      # `test (macos-latest)` and `build (macos-26, …)`, i.e. by a job that may
-      # queue for minutes and whose failure arrives long after the push. On this
-      # runner the check is four minutes and fails the push.
+      # ADR-0114（取代 ADR-0095 的「接进 CI」那一半）：`macos-latest` 是 arm64，
+      # 所以 `x86_64-apple-darwin` 是三端里唯一没有原生编译器的目标。以前在
+      # ubuntu 上用 zig 供 macOS SDK 查它——21 分钟，而且只覆盖 15/17 个 crate：
+      # 被排除的 `qcode-gui` / `qcode` 正好占着 27/45 条 `cfg(target_os = "macos")`。
+      # 挪到 macOS runner 上之后：宿主是 Apple，build script 走真分支，SDK 自带
+      # x86_64 slice（release.yml 就在这台镜像上编 darwin-amd64），不需要 zig，
+      # 覆盖面 15/17 → 17/17。
       #
-      # What it does **not** cover, and cannot: `qcode-gui` and `qcode`, because
-      # `gpui-pre-apple`'s build script is `#[cfg(any(target_os = "macos",
-      # target_os = "ios"))] fn main()` — a build script compiles for the *host*,
-      # so on Linux main is empty and the Apple-only `include_str!` of the
-      # generated Metal shader fails. The script prints that exclusion instead of
-      # quietly testing 15 of 17 crates; `test (macos-latest)` still owns the rest.
+      # 只查 `x86_64-apple-darwin`：`aarch64-apple-darwin` 是这一行的原生目标，
+      # 上面的 clippy 和 test 已经全量编译并跑过（含 test 二进制）。
       #
-      # The Windows triples in the script's list stay listed and stay unchecked:
-      # their C dependency needs llvm-mingw, which is a large toolchain to add
-      # here, and `windows-build` compiles those `#[cfg(windows)]` files natively.
-      # The script says so rather than skipping in silence.
+      # 只 `cargo check` 不 `clippy`：全树没有一处 `cfg(target_arch)` 分叉，clippy
+      # 已在同一批 `cfg(target_os)` 源码上跑过；这里要的是「换一份 std 类型也对」。
       #
-      # Pinned to `ubuntu-latest` rather than "any Linux": the matrix also has
-      # `ubuntu-24.04-arm` now, where this step would re-download zig for a
-      # second arch and cross-compile darwin/windows from it — the same coverage
-      # twice, on the slower runner. One x86_64 host checking the foreign triples
-      # is enough; the arm runner's job is to compile the workspace natively for
-      # aarch64, which is the thing no other job does.
-      - name: cache zig (.toolchains)
-        # v5 is the first major on Node 24; the deprecation notice named only
-        # `checkout` and `upload-artifact` because they were the ones that ran,
-        # but `cache@v4` was node20 too and would have been next.
-        if: runner.os == 'Linux' && matrix.os == 'ubuntu-latest'
-        uses: actions/cache@v5
-        with:
-          path: .toolchains
-          # Keyed on the version `scripts/install-zig.sh` pins, so bumping it
-          # invalidates the cache instead of silently reusing the old binary.
-          key: zig-0.17.1-${{ runner.os }}
-      - name: cross-target type-check (windows + darwin, ADR-0095)
-        if: runner.os == 'Linux' && matrix.os == 'ubuntu-latest'
+      # 两个 windows triple 仍不在任何 push 时门禁里：gnullvm 要 llvm-mingw，
+      # stock runner 没有（以前那一步里它们每次都被预检跳过，白占两步）；msvc
+      # x86_64 由下面的 `windows-build` 原生覆盖，aarch64 只在发版时编一次。
+      - name: x86_64-apple-darwin type-check (ADR-0114)
+        if: matrix.os == 'macos-latest'
         shell: bash
         run: |
-          # 0.17.1 is what `scripts/install-zig.sh` pins. Zig carries the macOS C
-          # SDK, which is the only way a Linux host compiles `libsqlite3-sys` and
-          # `aws-lc-sys` for a darwin triple.
-          zig_dir=$(bash scripts/install-zig.sh)
-          echo "zig: $zig_dir"
-          # The darwin std is what used to make this whole check report
-          # "not checked (target std not installed)" and pass without testing
-          # anything.
-          rustup target add \
-            aarch64-apple-darwin x86_64-apple-darwin \
-            aarch64-pc-windows-gnullvm x86_64-pc-windows-gnullvm
-          export PATH="$zig_dir:$PATH"
-          # A writable cache: the runner's ~/.cache is fine, but being explicit
-          # keeps this identical to what a developer runs locally.
-          export ZIG_GLOBAL_CACHE_DIR="${RUNNER_TEMP:-/tmp}/zig-cache"
-          mkdir -p "$ZIG_GLOBAL_CACHE_DIR"
-          bash scripts/ci-cross-check.sh
+          rustup target add x86_64-apple-darwin
+          cargo check --workspace --all-targets --target x86_64-apple-darwin
 
   windows-build:
     name: windows (build + smoke)
@@ -238,11 +208,12 @@ jobs:
       # `crates/qcode/tests/sandbox_roots.rs` included, natively and with
       # MSVC's C toolchain in place.
       #
-      # The `test` job also runs `scripts/ci-cross-check.sh`, but that does not
-      # cover the Windows triples: their C dependency needs llvm-mingw and a
-      # stock ubuntu runner has no `<triple>-clang`. It covers the **darwin**
-      # triples (ADR-0095), which no runner here compiles natively. This job
-      # remains the only native check of the `#[cfg(windows)]` code.
+      # The Linux cross-check (`scripts/ci-cross-check.sh`) does not run in CI
+      # any more (ADR-0114), and its Windows triples needed llvm-mingw a stock
+      # runner has no `<triple>-clang` for — they were skipped every run. This
+      # job is the only native check of the `#[cfg(windows)]` code; what no
+      # push-time job covers is `aarch64-pc-windows-msvc`, first compiled by
+      # release.yml on this same runner when a tag is pushed.
       - run: cargo test --workspace --no-run
       # 这条断言曾经是反的：ADR-0038 那会儿默认构建必须**不含** GPU 栈（瘦身版 CLI，
       # 窗口另出一个 qcode-desktop）。ADR-0086 把两个产物合成一个之后，默认构建

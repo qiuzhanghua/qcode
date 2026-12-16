@@ -18,6 +18,11 @@
 # `build-for-release` actually ships, so this checks the real thing rather than
 # a lookalike: there are no `cfg(target_env)` gates in this workspace, which is
 # what would make `windows-gnullvm` differ from `windows-msvc` here.
+#
+# CI 不跑这个脚本（ADR-0114）。`x86_64-apple-darwin` 在 CI 里改由 macos-latest
+# 直接 `cargo check --target`（宿主就是 Apple，覆盖面 17/17，见 ci.yml）；
+# windows 两个 triple 仍只在装了 llvm-mingw 的本机跑，CI 上由 windows-build
+# 原生覆盖 x86_64。
 set -o pipefail
 
 # Shipping triples, from `build-for-release` (windows) and the release matrix
@@ -30,6 +35,10 @@ set -o pipefail
 # `windows-build` on a real Windows runner covers the same gates natively.
 # The per-target preflight below says which compiler is missing instead of
 # letting a build script panics about it.
+#
+# 名单里的 windows 是 `*-gnullvm`，而 release.yml 在 Windows 上编的是 `*-msvc`
+# （`build-for-release.ps1 -Target x86_64-pc-windows-msvc`）——Linux 宿主只能
+# 交叉检查 gnullvm。两者在本仓库等价：全树没有 `cfg(target_env)` 门控（上面说的）。
 #
 # Note on the aarch64 triples: a C build script (`cc-rs`) needs the matching
 # cross compiler, e.g. `aarch64-w64-mingw32-clang` for windows-gnullvm. The

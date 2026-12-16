@@ -235,7 +235,10 @@ make check-platforms
 Linux 共用同一份源码的地方。那部分只有 CI 的 `test (macos-latest)` 与
 `build (macos-26, …)` 兜着。脚本会把这句打出来，不会让一个绿勾暗示「darwin 全查过了」。
 
-CI 的 ubuntu job 也跑这条（ADR-0095），所以它不再是「本地自愿」的门禁。
+CI 现在不跑这条（ADR-0114）：`x86_64-apple-darwin` 的 `cargo check --target` 挪到了
+`test (macos-latest)`（宿主是 Apple，17/17 个 crate 全查，不需要 zig），ubuntu job 不再有
+`cross-target type-check`。这条脚本仍是本机 `make check-platforms` 的来源——覆盖不了
+`qcode-gui` 与 `qcode` 的 15/17 那句话在脚本里照旧打印。
 
 ## 相关文档
 

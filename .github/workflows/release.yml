@@ -20,10 +20,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # 发版流水线的前置闸门：tag 与 Cargo.toml 的版本必须一致。
+  #
+  # 这条检查原本只在 `publish` 的 release notes 步骤里（版本只在那里被读），
+  # 也就是要等四个平台全编完（0.25.0 那次 8–35 分钟）才报错。tag 写错或忘了抬
+  # 版本，代价是一整个矩阵的 runner 分钟，而这条 grep 只要几秒。
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - run: |
+          version=$(grep -m1 '^version[[:space:]]*=' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
+          tag="${GITHUB_REF_NAME#v}"
+          if [ "$version" != "$tag" ]; then
+            echo "error: tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+          echo "tag $GITHUB_REF_NAME == Cargo.toml $version"
+
   build:
+    needs: verify
     strategy:
       fail-fast: false
       matrix:
+        # 一个 target 一行。之前 windows / macos 各在一行里串行编两个 target
+        # （0.25.0 那次 windows 36m、macos 28m，publish 得等最慢的那个）；
+        # 拆开之后两行并行，墙钟各减半，总 runner 分钟数不变。
         include:
           - os: ubuntu-latest
             targets: linux-amd64
@@ -44,20 +67,25 @@ jobs:
           # macos-26 是 arm64 镜像，也是 ci.yml 里 macos-latest 当前指向的那个；
           # 两个 darwin 目标照旧交叉编译（x86_64 用 SDK 的对应 slice）。
           - os: macos-26
-            targets: darwin-arm64 darwin-amd64
+            targets: darwin-arm64
+          - os: macos-26
+            targets: darwin-amd64
           - os: windows-latest
-            targets: windows-amd64 windows-arm64
+            targets: windows-amd64
+            triple: x86_64-pc-windows-msvc
+          - os: windows-latest
+            targets: windows-arm64
+            triple: aarch64-pc-windows-msvc
     runs-on: ${{ matrix.os }}
     # 与 ci.yml 同理：卡住必须变成失败。v0.8.7 那次 Windows job 跑了 21 分钟后
     # 被取消，publish 跟着取消，GitHub Release 一个产物都没有——而「取消」不发送
     # 失败通知，所以从外面看只是「还没发出来」。按 v0.8.6 的实际耗时（linux 8m /
     # macos 8m / windows 15m）取 2.5 倍余量。
     #
-    # 40 → 90：gpui 0.13（2026-12-08）让 Windows 两个 target 从 29m 变成 45m 上下
-    # ——v0.23.2 那次 x86_64 单独就编了 20m50s，aarch64 还没编完就撞上 40 分钟
-    # 上限被取消，publish 因此 skipped，一个产物都没发出来，正是上面这段提醒的
-    # 情形又来了一遍。90 ≈ 新实际耗时的 2 倍，与「取 2.5 倍余量」的初衷一致。
-    timeout-minutes: 90
+    # 90 → 60：一年前那两次教训（v0.23.2 的 40 分钟上限被掐、0.24.1 的 90）都是
+    # 「一行里串行编两个 target」造成的——gpui 0.13 之后 Windows 两目标合计 45m
+    # 上下（0.25.0 实测 36m）。现在一行一个 target，实测各约 18–20m；60 仍是 ~3 倍。
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v5
 
@@ -89,9 +117,8 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          rustup target add x86_64-pc-windows-msvc aarch64-pc-windows-msvc
-          ./build-for-release.ps1 -Target x86_64-pc-windows-msvc -Archive -Release
-          ./build-for-release.ps1 -Target aarch64-pc-windows-msvc -Archive -Release
+          rustup target add ${{ matrix.triple }}
+          ./build-for-release.ps1 -Target ${{ matrix.triple }} -Archive -Release
 
       # The runtime floor matters here, not the newest tag: these two actions
       # pass every platform's build output between jobs, so they must run on the
@@ -111,9 +138,11 @@ jobs:
       # 子目录）、`merge-multiple: true` 下到 `artifacts/`、顶层必须是扁平文件
       # （`Get-ChildItem artifacts -File` 不看子目录）—— 跑通并断言了内容完整，
       # run 44299187362。所以 Windows 那段规整脚本不用改。
+      # 一行一个 target 之后 `matrix.os` 会重复（macos-26 两行、windows-latest
+      # 两行），artifact 名必须带上 target，否则 upload-artifact 直接报重名。
       - uses: actions/upload-artifact@v6
         with:
-          name: dist-${{ matrix.os }}
+          name: dist-${{ matrix.os }}-${{ matrix.targets }}
           path: dist/*
           if-no-files-found: error
 
@@ -180,14 +209,9 @@ jobs:
       - name: manifests
         run: bash ./packaging/render.sh
 
+      # 版本一致性检查在 `verify` job（几秒，先于所有构建）——这里只写 notes。
       - name: release notes
         run: |
-          version=$(grep -m1 '^version[[:space:]]*=' Cargo.toml | sed -E 's/.*"([^"]+)".*/\1/')
-          tag="${GITHUB_REF_NAME#v}"
-          if [ "$version" != "$tag" ]; then
-            echo "error: tag $GITHUB_REF_NAME does not match Cargo.toml version $version" >&2
-            exit 1
-          fi
           {
             echo "## Install"
             echo

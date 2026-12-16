@@ -113,12 +113,44 @@ Provider 添加改成「Provider + 套餐」粒度（一个套餐 = 一个 route
 实现与删除前逐字节一致，`feb0d34` 用 `git show df48fff^:…/tests/copy_text.rs` 把 12 条
 用例照原样复原。**选中 + 右键 + 菜单点击**那条新路径仍无自动化覆盖（多窗口交互测不了）。
 
+### CI：删掉 ubuntu 上的 22 分钟交叉检查，release 加秒级版本闸门（ADR-0114）
+
+不是产品行为，但每次 push 和每次发版都付这个成本，顺手一起改。
+
+**`ci.yml` 的 `cross-target type-check`（只跑 `ubuntu-latest`）实测 21.1 分钟，其中一半
+是重复、一半是空转。** 日志里它实际只做了三件事：
+
+| 它想查的 | 真相 |
+|---|---|
+| `aarch64-apple-darwin` | 与 `test (macos-latest)` 的 clippy + 全套测试**完全重叠**，而且还只有 15/17 个 crate |
+| `x86_64-apple-darwin` | 唯一独有的覆盖，同样 15/17 |
+| 两个 `windows-gnullvm` | 装了 std 就被预检报 `not checked`（CI 没有 llvm-mingw），**每次都被跳过** |
+
+被 `--exclude` 掉的 `qcode-gui` / `qcode`，正好占着全树 45 条 `cfg(target_os = "macos")`
+里的 **27 条**——「cover 了」和「该 cover 的地方」错位。而且全树没有 `cfg(target_arch)`
+分叉，两个 darwin triple 的差别只是 std 与 SDK slice。
+
+改法：`x86_64-apple-darwin` 的 `cargo check --workspace --all-targets --target` 挪到
+`test (macos-latest)`（宿主是 Apple，build script 走真分支，SDK 自带 x86_64 slice——
+release.yml 就在同一台镜像上编 `darwin-amd64`），不需要 zig，覆盖面 **15/17 → 17/17**；
+ubuntu 上删掉 `cache zig` 与 `cross-target type-check` 两步。实测 ubuntu job 47.7m →
+约 27m（timeout 90 → 50），macos 40 → 60（多了跨 target 那一步）。
+
+**`release.yml`**：
+
+- 新增 `verify` job：tag 与 `Cargo.toml` 版本一致性检查原本在 `publish` 的 release notes
+  步骤里——要等四个平台全编完才报错。挪到最前面，几秒就红。
+- matrix **一行一个 target**：windows / macos 原先各在一行里串行编两个 target（0.25.0
+  实测 windows 36m、macos 28m），拆开并行墙钟各减半；artifact 名带 target（两行 os 会
+  重名）；job timeout 90 → 60。
+
 ### 验证
 
 - workspace 全量：**1755** 项通过（0.25.0 时 1735，差额主要来自复原的 `copy_text` 12 条）
 - `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
 - `cargo deny check`：licenses / bans / sources / advisories 四项全过
 - 双语 golden 92 项通过
+- 两个 workflow 用 ruby 的 YAML 解析过（矩阵行、needs、timeout），`bash -n` 过
 - 空洞：复制菜单的交互路径无自动化测试（见上）
 
 ## 0.25.0 — 2026-12-11
