@@ -299,6 +299,12 @@ impl Render for Shell {
             .on_action(
                 cx.listener(|this, _: &SendMessage, window, cx| this.send_prompt(window, cx)),
             )
+            .on_action(cx.listener(|this, _: &HistoryUp, window, cx| {
+                this.prompt_history_step(-1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &HistoryDown, window, cx| {
+                this.prompt_history_step(1, window, cx);
+            }))
             .on_action(cx.listener(|this, _: &StopTurnShortcut, _window, cx| {
                 this.stop();
                 cx.notify();

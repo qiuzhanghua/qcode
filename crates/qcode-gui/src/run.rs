@@ -282,6 +282,11 @@ pub fn run(
                 // The focused Textarea owns the "Input" context, so bind there too
                 // or the root handler never sees Cmd+Enter.
                 KeyBinding::new("cmd-enter", SendMessage, Some("Input")),
+                // 上下键翻历史：覆盖 gpui 的 up/down → MoveUp/MoveDown。
+                // 焦点在聊天输入框且草稿为空时翻历史，否则 handler 转发回
+                // MoveUp/MoveDown（见 render/mod.rs 的 HistoryUp/HistoryDown 注册）。
+                KeyBinding::new("up", HistoryUp, Some("Input")),
+                KeyBinding::new("down", HistoryDown, Some("Input")),
                 // Provider/Model 菜单的键盘选择（弹层内容挂 "ModelMenu"
                 // key_context）：↑↓ 移动高亮、Enter 选中。
                 KeyBinding::new("up", gpui_kit::base::actions::SelectUp, Some("ModelMenu")),

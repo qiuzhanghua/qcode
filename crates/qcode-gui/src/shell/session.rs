@@ -380,6 +380,8 @@ impl Shell {
             input.set_value("", window, cx);
             cx.notify();
         });
+        // 发完问题：历史游标回到 0（空输入框），下次 Up 从最新开始。
+        self.ui.prompt_history_cursor = 0;
         self.focus_composer(window, cx);
         self.sync_scroller(cx);
         // Sending a question re-pins the view to the bottom so the reply is
@@ -390,12 +392,73 @@ impl Shell {
             .update(cx, |state, cx| state.scroll_to_end(cx));
     }
 
-    /// 收下一张待发图片；当前模型看不见图片时当场说一句。
+    /// Up/Down history walk or cursor-move forwarding (HistoryUp/HistoryDown handler).
     ///
-    /// 不说的话，用户要到模型开始描述那张占位串（"this model accepts text
-    /// only"）才发现：图确实贴上了、缩略图也在、发送也成功，只有对方没收到。
-    /// 引擎那一侧的行为是对的（ADR-0061 §8：换成占位、图留在日志里，之后换成
-    /// 视觉模型回放还能读），缺的只是把这件事告诉人。
+    /// Focus on the chat composer: single-line draft Up walks history (empty draft or
+    /// cursor>0 both walk; no-op when there is no history). Down walks only when the
+    /// draft is empty or we are mid-walk (cursor>0), so a freshly typed single-line
+    /// draft is not cleared by Down. Multi-line drafts dispatch MoveUp/MoveDown.
+    /// Focus elsewhere: forward MoveUp/MoveDown to the focused element.
+    pub(crate) fn prompt_history_step(
+        &mut self,
+        dir: isize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let composer_focus = self.ui.input.read(cx).focus_handle(cx);
+        let focused = window.focused(cx).is_some_and(|handle| handle == composer_focus);
+        if !focused {
+            // Focus is not on the chat composer: forward to the focused element.
+            if dir < 0 {
+                if let Some(handle) = window.focused(cx) {
+                    handle.dispatch_action(&gpui_kit::base::input::MoveUp, window, cx);
+                }
+            } else {
+                if let Some(handle) = window.focused(cx) {
+                    handle.dispatch_action(&gpui_kit::base::input::MoveDown, window, cx);
+                }
+            }
+            return;
+        }
+        let value = self.ui.input.read(cx).value();
+        if value.contains('\n') {
+            // Multi-line draft: move the cursor.
+            if dir < 0 {
+                composer_focus.dispatch_action(&gpui_kit::base::input::MoveUp, window, cx);
+            } else {
+                composer_focus.dispatch_action(&gpui_kit::base::input::MoveDown, window, cx);
+            return;
+            }
+        }
+        // Single-line draft: Up walks unconditionally; Down walks only when the draft
+        // is empty or we are already mid-walk (cursor>0).
+        let empty = value.trim().is_empty();
+        if dir > 0 && !empty && self.ui.prompt_history_cursor == 0 {
+            return; // Freshly typed single-line draft: Down does nothing, avoids clearing.
+        }
+        let history = self.ui.app.prompt_history();
+        let len = history.len();
+        if len == 0 {
+            return; // No history, no-op.
+        }
+        let target = if dir < 0 {
+            (self.ui.prompt_history_cursor + 1).min(len)
+        } else {
+            self.ui.prompt_history_cursor.saturating_sub(1)
+        };
+        self.ui.prompt_history_cursor = target;
+        // Fetch the text to echo first (borrows app blocks), then edit the input, so the
+        // borrow does not collide inside the update closure.
+        let echoed = if target == 0 {
+            String::new()
+        } else {
+            history[target - 1].to_string()
+        };
+        self.ui.input.update(cx, |input, cx| {
+            input.set_value(echoed, window, cx);
+            cx.notify();
+        });
+    }
     fn push_image(&mut self, pending: crate::attachments::PendingAttachment) {
         if self.backend.images() == Some(false) {
             let who = self

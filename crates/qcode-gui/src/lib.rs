@@ -73,6 +73,8 @@ gpui_kit::actions!(
         PrevTurnShortcut,
         NextTurnShortcut,
         SendMessage,
+        HistoryUp,
+        HistoryDown,
         OpenTerminalShortcut,
         CloseTerminalShortcut,
         NextTerminalShortcut,

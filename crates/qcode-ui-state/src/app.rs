@@ -35,6 +35,10 @@ pub struct App {
     pub composer: Composer,
     /// Rows scrolled up from the bottom of the transcript (0 = follow tail).
     pub scroll: usize,
+    /// 翻历史游标：prompt_history()[cursor - 1] 是当前回显的条目；
+    /// == 0 表示空输入框（未翻阅）。TUI 用；GUI 用
+    /// TaskUi::prompt_history_cursor（随任务 park/install 交换）。
+    pub history_cursor: usize,
     pub status: Status,
     /// Active sandbox backend (`none`, `sandbox-exec`, `bwrap`, `landlock`).
     /// Kept as a string so the TUI does not depend on `qcode-tools`.
@@ -110,6 +114,7 @@ impl App {
             streaming_turn: None,
             composer: Composer::new(),
             scroll: 0,
+            history_cursor: 0,
             status: Status {
                 provider: provider.into(),
                 model: model.into(),
@@ -212,6 +217,8 @@ impl App {
         }
         // Typing while scrolled up returns to the live tail.
         self.scroll = 0;
+        // 开始输入：历史游标回到 0（空输入框），避免翻阅中打字错乱。
+        self.history_cursor = 0;
         self.composer.apply(event);
         None
     }
@@ -262,21 +269,22 @@ impl App {
                 self.scroll = self.scroll.saturating_sub(SCROLL_STEP);
                 None
             }
-            // Arrows scroll only while the draft is a single line: a multi-line
-            // draft still needs them to move the cursor.
+            // Up：多行草稿移光标；否则翻历史（无历史时 history_step 内部 return，无操作）。
+            // Down：多行草稿移光标；空草稿或翻历史中（cursor>0）翻历史；
+            // 用户刚输入的单行草稿（cursor==0 且非空）不动，避免 Down 清空草稿。
             AppAction::Up => {
-                if self.composer.line_count() <= 1 {
-                    self.scroll = self.scroll.saturating_add(SCROLL_STEP);
-                } else {
+                if self.composer.line_count() > 1 {
                     self.composer.apply(InputEvent::MoveUp);
+                } else {
+                    self.history_step(-1);
                 }
                 None
             }
             AppAction::Down => {
-                if self.composer.line_count() <= 1 {
-                    self.scroll = self.scroll.saturating_sub(SCROLL_STEP);
-                } else {
+                if self.composer.line_count() > 1 {
                     self.composer.apply(InputEvent::MoveDown);
+                } else if self.composer.is_empty() || self.history_cursor > 0 {
+                    self.history_step(1);
                 }
                 None
             }
@@ -300,6 +308,53 @@ impl App {
             }
             AppAction::PasteImage => Some(UiAction::PasteImage),
         }
+    }
+
+    /// 本会话已提交的问题，新→旧（TUI/GUI 翻历史用）。
+    ///
+    /// 从 locks 反推而非提交时记录：locks 是重放/回滚后唯一事实源，
+    /// 回滚掉的 turn 自动从历史消失（spec PROMPT-HISTORY §数据层）。
+    pub fn prompt_history(&self) -> Vec<&str> {
+        self.blocks
+            .iter()
+            .rev()
+            .filter_map(|block| match block {
+                Block::User {
+                    text,
+                    scheduled: None,
+                    question_reply: None,
+                    ..
+                } if !text.trim().is_empty() => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// 翻历史：dir 为 -1 回退（更旧）、+1 前进（更新）。草稿会被整段替换，
+    /// 光标置于末尾；游标越界 clamp；cursor == len 时清空输入框。
+    fn history_step(&mut self, dir: isize) {
+        let len = self.prompt_history().len();
+        if len == 0 {
+            return; // 无历史，无操作。
+        }
+        let target = if dir < 0 {
+            (self.history_cursor + 1).min(len)
+        } else {
+            self.history_cursor.saturating_sub(1)
+        };
+        self.history_cursor = target;
+        if target == 0 {
+            self.clear_composer();
+        } else if let Some(text) = self
+            .prompt_history()
+            .get(target - 1)
+            .map(|s| s.to_string())
+        {
+            // 先克隆出拥有的 String，释放对 self.blocks 的借用，再改 composer。
+            self.composer = Composer::new();
+            self.composer.apply(InputEvent::InsertStr(text));
+        }
+        self.scroll = 0; // 回填草稿时回到 transcript 底部，避免视线错位。
     }
 
     pub fn push_notice(&mut self, text: impl Into<String>) {

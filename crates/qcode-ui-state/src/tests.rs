@@ -470,14 +470,19 @@ fn page_keys_move_the_scroll_offset() {
 }
 
 #[test]
-fn arrows_scroll_when_the_draft_is_a_single_line() {
+fn arrows_do_nothing_when_the_draft_is_a_single_line() {
+    // 设计变更（PROMPT-HISTORY）：单行草稿 Up/Down 不再滚动 transcript，
+    // 也不翻历史/移动内容；滚动保留在 Ctrl-U/Ctrl-D（见 page_keys_move_the_scroll_offset）。
     pin();
     let mut app = App::new("mock", "mock-1");
+    type_text(&mut app, "draft");
+    app.scroll = 10;
     press(&mut app, "up");
     press(&mut app, "up");
-    assert_eq!(app.scroll, 20);
+    assert_eq!(app.scroll, 10, "single-line draft arrows must not scroll");
     press(&mut app, "down");
     assert_eq!(app.scroll, 10);
+    assert_eq!(app.composer.text(), "draft", "single-line draft arrows must not change the text");
 }
 
 #[test]
@@ -491,6 +496,7 @@ fn arrows_edit_the_composer_when_the_draft_has_multiple_lines() {
 
     press(&mut app, "up");
     assert_eq!(app.scroll, 0, "a multi-line draft keeps the arrow");
+    assert_eq!(app.composer.cursor(), (1, 2), "up moves to the previous line");
 }
 
 #[test]
@@ -1971,4 +1977,186 @@ fn command_entry_point_matches_submit_for_the_same_line() {
     assert!(
         matches!(app.blocks.last(), Some(Block::Notice(text)) if text.contains("不认识的命令")),
     );
+}
+/// 造一个「已提交过两条问题」的 App：irst 先发、second 后发。
+fn app_with_history(first: &str, second: &str) -> App {
+    pin();
+    let mut app = App::new("mock", "mock-1");
+    for text in [first, second] {
+        app.apply(&event(EventKind::UserMessage(UserMessage {
+            starts_segment: false,
+            queued_id: None,
+            text: text.to_string(),
+            attachments: Vec::new(),
+            continuation: None,
+            question_reply: None,
+            scheduled: None,
+            goal_round: None,
+        })));
+    }
+    app
+}
+
+#[test]
+fn prompt_history_returns_submitted_questions_newest_first() {
+    let app = app_with_history("first question", "second question");
+    assert_eq!(
+        app.prompt_history(),
+        vec!["second question", "first question"]
+    );
+}
+
+#[test]
+fn prompt_history_skips_scheduled_and_question_replies() {
+    let mut app = App::new("mock", "mock-1");
+    // 一条普通问题。
+    app.apply(&event(EventKind::UserMessage(UserMessage {
+        starts_segment: false,
+        queued_id: None,
+        text: "a real question".to_string(),
+        attachments: Vec::new(),
+        continuation: None,
+        question_reply: None,
+        scheduled: None,
+        goal_round: None,
+    })));
+    // 一条定时任务投递（scheduled 有值）——不应进历史。
+    app.apply(&event(EventKind::UserMessage(UserMessage {
+        starts_segment: false,
+        queued_id: None,
+        text: "scheduled delivery".to_string(),
+        attachments: Vec::new(),
+        continuation: None,
+        question_reply: None,
+        scheduled: Some(qcode_core::schedule::ScheduledMessage {
+            task_id: "t1".to_string(),
+            title: "T".to_string(),
+            prompt: "p".to_string(),
+            at: "2025-01-01T00:00:00".to_string(),
+        }),
+        goal_round: None,
+    })));
+    assert_eq!(app.prompt_history(), vec!["a real question"]);
+}
+
+#[test]
+fn empty_draft_up_down_walks_history_and_clamps() {
+    let mut app = app_with_history("first", "second");
+    // 草稿为空：Up 回显最新一条。
+    assert_eq!(press(&mut app, "up"), None);
+    assert_eq!(app.composer.text(), "second");
+    // 再 Up：更旧一条。
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "first");
+    // 再 Up：到底 clamp，仍是 first。
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "first");
+    // Down：前进回最新。
+    press(&mut app, "down");
+    assert_eq!(app.composer.text(), "second");
+    // 再 Down：回到空输入框。
+    press(&mut app, "down");
+    assert!(app.composer.is_empty());
+    // 再 Down：clamp 在空输入框。
+    press(&mut app, "down");
+    assert!(app.composer.is_empty());
+}
+
+#[test]
+fn nonempty_single_line_draft_up_down_does_not_scroll() {
+    // 无历史时：非空单行草稿 Up/Down 不滚动 transcript、不动内容
+    // （翻历史只在有历史或空草稿时发生，见 typing_after_walking_history_resets_cursor）。
+    let mut app = App::new("mock", "mock-1");
+    app.composer.apply(InputEvent::InsertStr("draft".to_string()));
+    app.scroll = 5;
+    press(&mut app, "up");
+    press(&mut app, "down");
+    assert_eq!(app.scroll, 5, "非空单行草稿不滚动 transcript");
+    assert_eq!(app.composer.text(), "draft", "非空单行草稿不动内容");
+}
+
+#[test]
+fn nonempty_multi_line_draft_up_down_moves_cursor() {
+    let mut app = app_with_history("first", "second");
+    app.composer.apply(InputEvent::InsertStr("line1\nline2".to_string()));
+    // 光标初始在末尾（line2）。Up 应移到 line1，而不是翻历史/滚动。
+    press(&mut app, "up");
+    assert_eq!(app.composer.cursor(), (1, 6), "光标应到第一行末尾");
+    assert_eq!(app.composer.text(), "line1\nline2");
+    // Down 回到 line2。
+    press(&mut app, "down");
+    assert_eq!(app.composer.cursor(), (2, 6));
+}
+
+#[test]
+fn typing_after_walking_history_resets_cursor() {
+    let mut app = app_with_history("first", "second");
+    press(&mut app, "up"); // 回显 "second"
+    press(&mut app, "up"); // 回显 "first"
+    assert_eq!(app.composer.text(), "first");
+    // 开始打字：历史游标重置（再 Up 应从最新开始，而不是停在 first 的上一格）。
+    press(&mut app, "x");
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "second", "打字后 Up 回到最新一条");
+}
+
+
+#[test]
+fn steered_turn_reasoning_does_not_overwrite_the_parent_turns_reasoning_block() {
+    // 回归：steer（排队追加 B）发生在 A 的 thinking 还在流式时。split_turn
+    // 必须重置流式状态，否则 B 的第一个 reasoning delta 会复用 streaming_reasoning_block
+    // 仍指向的 A 的块，把 B 的思考写进 A 的卡片（GUI 里出现两份）。
+    pin();
+    let mut app = App::new("mock", "mock-1");
+    // Turn A 开始并思考（流式中，未定稿）。
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "A".to_string(),
+    })));
+    app.apply_delta(&Delta::Reasoning("A thinking ".to_string()));
+    app.apply_delta(&Delta::Reasoning("part one".to_string()));
+    let a_reasoning_block = app.streaming_reasoning_block.expect("A has a live reasoning block");
+    assert_eq!(app.reasoning_streaming, "A thinking part one");
+
+    // A 思考流式中，排队追加 B（steer）：split_turn，A 保持 running。
+    app.apply(&Event::new(
+        3,
+        "s1",
+        1,
+        EventKind::UserMessage(UserMessage {
+            starts_segment: true,
+            queued_id: Some("q1".to_string()),
+            text: "B".to_string(),
+            attachments: Vec::new(),
+            continuation: None,
+            question_reply: None,
+            scheduled: None,
+            goal_round: None,
+        }),
+    ));
+    let b_turn = app.current_turn.expect("B is the current turn");
+    assert_ne!(b_turn, 0, "B splits into its own turn");
+
+    // B 开始思考：必须新建自己的块，不能复用 A 的块。
+    app.apply_delta(&Delta::Reasoning("B thinking ".to_string()));
+    app.apply_delta(&Delta::Reasoning("part two".to_string()));
+    assert_eq!(app.reasoning_streaming, "B thinking part two");
+
+    let b_reasoning_block = app.streaming_reasoning_block.expect("B has a live reasoning block");
+    assert_ne!(
+        b_reasoning_block, a_reasoning_block,
+        "B's reasoning must get its own block, not reuse A's"
+    );
+    // A 的块文本保持 A 的思考，未被 B 覆盖。
+    assert!(matches!(
+        &app.blocks[a_reasoning_block],
+        Block::Reasoning(entry) if entry.text == "A thinking part one"
+    ), "A's reasoning block must keep A's text");
+    assert!(matches!(
+        &app.blocks[b_reasoning_block],
+        Block::Reasoning(entry) if entry.text == "B thinking part two"
+    ), "B's reasoning block holds B's text");
+    // B 的块属于 B turn 的 process。
+    assert!(app.turns[b_turn].process.contains(&b_reasoning_block));
+    // A 的块仍在 A turn 的 process（未被挪走）。
+    assert!(app.turns[0].process.contains(&a_reasoning_block));
 }

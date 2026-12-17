@@ -108,6 +108,9 @@ pub(crate) struct TaskUi {
     /// The composer: a real text input, so IME and CJK go through the platform.
     /// Per task, so a switch keeps the draft the user was typing.
     pub(crate) input: Entity<TextareaState>,
+    /// 翻历史游标：`app.prompt_history()[cursor]` 是当前回显的条目；
+    /// `== prompt_history().len()` 表示回到空输入框。随任务 park/install 交换。
+    pub(crate) prompt_history_cursor: usize,
     /// Images pasted, picked or dropped since the last submit. Each one is
     /// already in the attachment store, so the composer can draw it.
     pub(crate) attachments: Vec<crate::attachments::PendingAttachment>,
@@ -207,6 +210,7 @@ impl TaskUi {
             command_output: None,
             notice: None,
             input,
+            prompt_history_cursor: 0,
             attachments: Vec::new(),
             files: Vec::new(),
             scroller,
@@ -297,6 +301,10 @@ impl Shell {
             command_output: std::mem::replace(&mut self.ui.command_output, ui.command_output),
             notice: std::mem::replace(&mut self.ui.notice, ui.notice),
             input: std::mem::replace(&mut self.ui.input, ui.input),
+            prompt_history_cursor: std::mem::replace(
+                &mut self.ui.prompt_history_cursor,
+                ui.prompt_history_cursor,
+            ),
             attachments: std::mem::replace(&mut self.ui.attachments, ui.attachments),
             files: std::mem::replace(&mut self.ui.files, ui.files),
             scroller: std::mem::replace(&mut self.ui.scroller, ui.scroller),
