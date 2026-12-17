@@ -482,7 +482,11 @@ fn arrows_do_nothing_when_the_draft_is_a_single_line() {
     assert_eq!(app.scroll, 10, "single-line draft arrows must not scroll");
     press(&mut app, "down");
     assert_eq!(app.scroll, 10);
-    assert_eq!(app.composer.text(), "draft", "single-line draft arrows must not change the text");
+    assert_eq!(
+        app.composer.text(),
+        "draft",
+        "single-line draft arrows must not change the text"
+    );
 }
 
 #[test]
@@ -496,7 +500,11 @@ fn arrows_edit_the_composer_when_the_draft_has_multiple_lines() {
 
     press(&mut app, "up");
     assert_eq!(app.scroll, 0, "a multi-line draft keeps the arrow");
-    assert_eq!(app.composer.cursor(), (1, 2), "up moves to the previous line");
+    assert_eq!(
+        app.composer.cursor(),
+        (1, 2),
+        "up moves to the previous line"
+    );
 }
 
 #[test]
@@ -2067,7 +2075,8 @@ fn nonempty_single_line_draft_up_down_does_not_scroll() {
     // 无历史时：非空单行草稿 Up/Down 不滚动 transcript、不动内容
     // （翻历史只在有历史或空草稿时发生，见 typing_after_walking_history_resets_cursor）。
     let mut app = App::new("mock", "mock-1");
-    app.composer.apply(InputEvent::InsertStr("draft".to_string()));
+    app.composer
+        .apply(InputEvent::InsertStr("draft".to_string()));
     app.scroll = 5;
     press(&mut app, "up");
     press(&mut app, "down");
@@ -2078,7 +2087,8 @@ fn nonempty_single_line_draft_up_down_does_not_scroll() {
 #[test]
 fn nonempty_multi_line_draft_up_down_moves_cursor() {
     let mut app = app_with_history("first", "second");
-    app.composer.apply(InputEvent::InsertStr("line1\nline2".to_string()));
+    app.composer
+        .apply(InputEvent::InsertStr("line1\nline2".to_string()));
     // 光标初始在末尾（line2）。Up 应移到 line1，而不是翻历史/滚动。
     press(&mut app, "up");
     assert_eq!(app.composer.cursor(), (1, 6), "光标应到第一行末尾");
@@ -2100,7 +2110,6 @@ fn typing_after_walking_history_resets_cursor() {
     assert_eq!(app.composer.text(), "second", "打字后 Up 回到最新一条");
 }
 
-
 #[test]
 fn steered_turn_reasoning_does_not_overwrite_the_parent_turns_reasoning_block() {
     // 回归：steer（排队追加 B）发生在 A 的 thinking 还在流式时。split_turn
@@ -2114,7 +2123,9 @@ fn steered_turn_reasoning_does_not_overwrite_the_parent_turns_reasoning_block() 
     })));
     app.apply_delta(&Delta::Reasoning("A thinking ".to_string()));
     app.apply_delta(&Delta::Reasoning("part one".to_string()));
-    let a_reasoning_block = app.streaming_reasoning_block.expect("A has a live reasoning block");
+    let a_reasoning_block = app
+        .streaming_reasoning_block
+        .expect("A has a live reasoning block");
     assert_eq!(app.reasoning_streaming, "A thinking part one");
 
     // A 思考流式中，排队追加 B（steer）：split_turn，A 保持 running。
@@ -2141,20 +2152,28 @@ fn steered_turn_reasoning_does_not_overwrite_the_parent_turns_reasoning_block() 
     app.apply_delta(&Delta::Reasoning("part two".to_string()));
     assert_eq!(app.reasoning_streaming, "B thinking part two");
 
-    let b_reasoning_block = app.streaming_reasoning_block.expect("B has a live reasoning block");
+    let b_reasoning_block = app
+        .streaming_reasoning_block
+        .expect("B has a live reasoning block");
     assert_ne!(
         b_reasoning_block, a_reasoning_block,
         "B's reasoning must get its own block, not reuse A's"
     );
     // A 的块文本保持 A 的思考，未被 B 覆盖。
-    assert!(matches!(
-        &app.blocks[a_reasoning_block],
-        Block::Reasoning(entry) if entry.text == "A thinking part one"
-    ), "A's reasoning block must keep A's text");
-    assert!(matches!(
-        &app.blocks[b_reasoning_block],
-        Block::Reasoning(entry) if entry.text == "B thinking part two"
-    ), "B's reasoning block holds B's text");
+    assert!(
+        matches!(
+            &app.blocks[a_reasoning_block],
+            Block::Reasoning(entry) if entry.text == "A thinking part one"
+        ),
+        "A's reasoning block must keep A's text"
+    );
+    assert!(
+        matches!(
+            &app.blocks[b_reasoning_block],
+            Block::Reasoning(entry) if entry.text == "B thinking part two"
+        ),
+        "B's reasoning block holds B's text"
+    );
     // B 的块属于 B turn 的 process。
     assert!(app.turns[b_turn].process.contains(&b_reasoning_block));
     // A 的块仍在 A turn 的 process（未被挪走）。

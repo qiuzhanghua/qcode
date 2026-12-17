@@ -577,8 +577,9 @@ pub(crate) fn tool_icon_name(name: &str) -> IconName {
 /// 120，thinking 提到同一阈值），后又统一再缩短两次 20%（120 → 96 → 76），
 /// 避免两种摘要行长短不一，且整体更收敛。
 const FOLD_SUMMARY_CHARS: usize = 76;
-/// 执行过程内容框（thinking / tool 输出 / 执行命令）的最大行数：超过后
-/// 框内纵向滚动（滚动条宽度为 0，视觉上不显示），框底挂「收起」按钮。
+/// 执行过程内容框（thinking / tool 输出 / 执行命令 / 子代理正文）的最大
+/// 行数：超过后框内纵向滚动（滚动条宽度为 0，视觉上不显示），框底挂
+/// 「收起」按钮。
 const PROCESS_BOX_MAX_LINES: usize = 15;
 /// 工具输出折叠的字符阈值：行数不多但单行/整体超长的输出（子代理回答、
 /// 压缩日志）同样触发滚动上限，避免撑开卡片。与行数阈值（15 行）互为补充。
@@ -593,6 +594,29 @@ fn child_group(block: &Block) -> Option<&str> {
         Block::Tool(tool) if tool.child => tool.group.as_deref(),
         _ => None,
     }
+}
+
+/// 子代理组文本内容的体量（行数 + 字符数）：`Block::Subagent` 的文本与
+/// `tool.child` 工具行的输出都算。行数上限（15 行）与字符阈值（2000）与
+/// thinking / tool 输出同款——展开的子代理正文超过任一阈值就在整体框内
+/// 纵向滚动，框底挂「收起」按钮收起整个子代理。
+fn child_group_measure(blocks: &[&Block]) -> (usize, usize) {
+    let mut lines = 0usize;
+    let mut chars = 0usize;
+    for block in blocks {
+        match block {
+            Block::Subagent { text, .. } => {
+                lines += text.lines().count().max(1);
+                chars += text.chars().count();
+            }
+            Block::Tool(tool) if tool.child => {
+                lines += tool.output.lines().count();
+                chars += tool.output.chars().count();
+            }
+            _ => {}
+        }
+    }
+    (lines, chars)
 }
 pub(crate) fn short_preview(text: &str, limit: usize) -> String {
     let mut value: String = text
@@ -921,12 +945,14 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                         matches!(shell.ui.app.blocks.get(*block), Some(Block::Tool(tool)) if tool.status.is_none())
                     });
                     if has_running_tool {
-                        running_title(shell, blocks)
+                        running_title(shell, blocks, !open)
                     } else if shell.ui.app.streaming_turn == Some(index)
-                        && !shell.ui.app.reasoning_streaming.is_empty() {
+                        && !shell.ui.app.reasoning_streaming.is_empty()
+                    {
                         // 这一轮正在思考：标题后面跟上最新的滚动摘要，否则折叠条
                         // 只剩一个光秃秃的「思考」标识，看不出模型在读什么、想什么。
-                        thinking_live_title(shell)
+                        // 展开态（open）下方思考行里就是同样的内容，标题只留标识。
+                        thinking_live_title(shell, !open)
                     } else {
                         // 进行中的组绝不显示宏观摘要：上一个工具刚跑完、下一个
                         // 思考还没开始流式的间隙，退回通用的「正在思考」，避免
@@ -1060,11 +1086,12 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 matches!(shell.ui.app.blocks.get(*block), Some(Block::Tool(tool)) if tool.status.is_none())
             });
             let process_title = if has_running_tool {
-                running_title(shell, &process_blocks)
+                running_title(shell, &process_blocks, !process_open)
             } else if turn.running()
                 && shell.ui.app.streaming_turn == Some(index)
-                && !shell.ui.app.reasoning_streaming.is_empty() {
-                thinking_live_title(shell)
+                && !shell.ui.app.reasoning_streaming.is_empty()
+            {
+                thinking_live_title(shell, !process_open)
             } else {
                 process_label(shell, &process_blocks).unwrap_or_else(|| {
                     qcode_i18n::trp(
@@ -1306,9 +1333,10 @@ pub(crate) fn fold_toggle(key: String, expanded: bool, entity: &Entity<Shell>) -
         .into_any_element()
 }
 
-/// 超长内容框底部的「收起」按钮：thinking / tool 输出超过 [`PROCESS_BOX_MAX_LINES`]
-/// 行时挂在框底，点击后把整块收起回折叠态（与点击 header 同动作）。样式与
-/// `fold_toggle` 一致：方底角与上方内容框拼接成一体，向上箭头表示收起。
+/// 超长内容框底部的「收起」按钮：thinking / tool 输出 / 子代理正文超过
+/// [`PROCESS_BOX_MAX_LINES`] 行时挂在框底，点击后把整块收起回折叠态（与
+/// 点击 header 同动作）。样式与 `fold_toggle` 一致：方底角与上方内容框拼接
+/// 成一体，向上箭头表示收起。
 fn collapse_button(
     key: String,
     entity: &Entity<Shell>,
@@ -1826,7 +1854,10 @@ fn turn_copy_text_for(shell: &Shell, turn_index: usize) -> Option<(usize, String
 
 /// 父 `subagent` 工具行的容器形态：持有子代理会话组，内部块（回答文本、
 /// 内部工具行）只在点击后展开显示。折叠态只留任务摘要与内部块数量，避免
-/// 子代理内容与父会话内容平级展示。
+/// 子代理内容与父会话内容平级展示。展开后整段子代理内容放进一个带边框的
+/// 正文框（与 thinking 展开块同款）：超过 [`PROCESS_BOX_MAX_LINES`] 行（或
+/// 整体超长）框内纵向滚动，框底挂「收起」按钮收起整个子代理（同点击
+/// header）。
 fn subagent_container_row(
     index: usize,
     group: &str,
@@ -1858,7 +1889,9 @@ fn subagent_container_row(
             }
         })
         .child(header_lead(!folded, tool_icon_name(&tool.name), label))
-        .children((!summary.is_empty()).then(|| {
+        .children((!folded && !summary.is_empty()).then(|| {
+            // 摘要只在折叠态显示：展开后下方正文框里就是完整内容，再挂一遍
+            // 摘要会变成两块同样的文字。
             div()
                 .flex_1()
                 .min_w_0()
@@ -1871,13 +1904,61 @@ fn subagent_container_row(
     }
     row = row.child(header);
     if !folded {
-        let mut body = div().flex().flex_col().gap_0().w_full().pl_8().pr_6();
+        let mut content = div().flex().flex_col().gap_0().w_full();
         for (child_index, child) in shell.ui.app.blocks.iter().enumerate() {
             if child_group(child) == Some(group) {
-                body = body.child(block_row(child_index, shell, entity));
+                content = content.child(block_row(child_index, shell, entity));
             }
         }
-        row = row.child(body);
+        // 与 thinking 正文框同款：超过 15 行（或单行/整体超长 2000 字符）
+        // 框内纵向滚动（滚动条宽度为 0），框底挂「收起」按钮收起整个子
+        // 代理。收起按钮只在展开态渲染，滚轮认领协议见 process_scroll_bounce。
+        let group_blocks = shell
+            .ui
+            .app
+            .blocks
+            .iter()
+            .filter(|block| child_group(block) == Some(group))
+            .collect::<Vec<_>>();
+        let (lines, chars) = child_group_measure(&group_blocks);
+        let long = lines > PROCESS_BOX_MAX_LINES || chars > OUTPUT_FOLD_CHARS;
+        let body = process_scroll_bounce(format!("subagent-{group}"), shell, |handle| {
+            div()
+                .id(format!("subagent-body-scroll-{group}"))
+                .w_full()
+                .rounded(px(6.0))
+                .bg(rgba(0x7f7f7f08))
+                .border_1()
+                .border_color(rgba(0x7f7f7f20))
+                .p_2()
+                .when(long, |this| {
+                    this.rounded_b(px(0.0))
+                        .max_h(sp(SECONDARY_LINE) * PROCESS_BOX_MAX_LINES as f32)
+                })
+                .overflow_y_scroll()
+                .track_scroll(handle)
+                .child(content)
+                .into_any_element()
+        });
+        // collapse_button 的回调要求 `'static`，group 必须持有所有权（与
+        // header 的 on_click 同款：先拷一份 String 再 move 进闭包）。
+        let group_owned = group.to_string();
+        row = row.child(
+            div().w_full().pl_8().pr_6().pb_2().child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0()
+                    .w_full()
+                    .child(body)
+                    .when(long, |this| {
+                        this.child(collapse_button(format!("subagent-{group}"), entity, {
+                            let group = group_owned.clone();
+                            move |shell, cx| shell.toggle_child_group(&group, cx)
+                        }))
+                    }),
+            ),
+        );
     }
     row.into_any_element()
 }
@@ -2216,9 +2297,9 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     }
                 })
                 .child(header_lead(expanded, tool_icon_name(&tool.name), label))
-                .children((!summary.is_empty()).then(|| {
-                    // 折叠摘要占满剩余宽度，超长以省略号截断——显示多少由容器
-                    // 容量决定，而不是固定 420px；+N −D 计数永远留在行尾。
+                .children((!expanded && !summary.is_empty()).then(|| {
+                    // 摘要只在折叠态显示：展开后下方就是命令/输出正文，header
+                    // 再挂摘要会与正文内容重复成两块同样的文字。
                     div()
                         .flex_1()
                         .min_w_0()
@@ -2465,8 +2546,9 @@ pub(crate) fn human_bytes(bytes: u64) -> String {
 /// 执行过程的进行态摘要（dsh 式折叠条）：取第一个仍在执行（尚无结果）的
 /// 工具，拼成「正在运行命令 · <参数摘要>」；标题后的细节让用户在折叠状态
 /// 也能看到具体在跑什么命令、读哪个文件。分步模式的 step 与老日志的整体
-/// process 都用它。
-fn running_title(shell: &Shell, blocks: &[usize]) -> String {
+/// process 都用它。`with_detail` 为 false 时只留「正在运行命令」——展开态
+/// 下方正文里就是同样的内容，标题不再重复挂摘要。
+fn running_title(shell: &Shell, blocks: &[usize], with_detail: bool) -> String {
     for block in blocks {
         let Some(Block::Tool(tool)) = shell.ui.app.blocks.get(*block) else {
             continue;
@@ -2474,27 +2556,30 @@ fn running_title(shell: &Shell, blocks: &[usize]) -> String {
         if tool.status.is_none() {
             let verb = tool_label(&tool.name);
             let label = qcode_i18n::trp("gui.transcript.running_doing", &[verb]);
-            let detail = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
-            return if detail.is_empty() {
-                label
-            } else {
-                format!("{label} · {detail}")
-            };
+            if with_detail {
+                let detail = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
+                if !detail.is_empty() {
+                    return format!("{label} · {detail}");
+                }
+            }
+            return label;
         }
     }
-    thinking_live_title(shell)
+    thinking_live_title(shell, with_detail)
 }
 
 /// 正在思考时的折叠条标题：「正在思考 · <最新一段已完成段落的第一行>」。
-/// 滚动摘要为空（刚开始、还没写完一段）时只留标识。
-fn thinking_live_title(shell: &Shell) -> String {
+/// 滚动摘要为空（刚开始、还没写完一段）时只留标识。`with_detail` 为 false
+/// 时只留「正在思考」——展开态下方思考行里就是同样的内容，标题不再重复。
+fn thinking_live_title(shell: &Shell, with_detail: bool) -> String {
     let label = qcode_i18n::tr("gui.transcript.thinking_live").into_owned();
-    let preview = live_reasoning_scroll(&shell.ui.app.reasoning_streaming, true);
-    if preview.is_empty() {
-        label
-    } else {
-        format!("{label} · {preview}")
+    if with_detail {
+        let preview = live_reasoning_scroll(&shell.ui.app.reasoning_streaming, true);
+        if !preview.is_empty() {
+            return format!("{label} · {preview}");
+        }
     }
+    label
 }
 
 /// What a turn did, the way the reference UI summarises it: "已编辑 3 个文件，

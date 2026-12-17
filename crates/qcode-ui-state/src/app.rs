@@ -345,11 +345,7 @@ impl App {
         self.history_cursor = target;
         if target == 0 {
             self.clear_composer();
-        } else if let Some(text) = self
-            .prompt_history()
-            .get(target - 1)
-            .map(|s| s.to_string())
-        {
+        } else if let Some(text) = self.prompt_history().get(target - 1).map(|s| s.to_string()) {
             // 先克隆出拥有的 String，释放对 self.blocks 的借用，再改 composer。
             self.composer = Composer::new();
             self.composer.apply(InputEvent::InsertStr(text));

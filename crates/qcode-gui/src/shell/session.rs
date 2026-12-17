@@ -406,7 +406,9 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let composer_focus = self.ui.input.read(cx).focus_handle(cx);
-        let focused = window.focused(cx).is_some_and(|handle| handle == composer_focus);
+        let focused = window
+            .focused(cx)
+            .is_some_and(|handle| handle == composer_focus);
         if !focused {
             // Focus is not on the chat composer: forward to the focused element.
             if dir < 0 {
@@ -427,7 +429,7 @@ impl Shell {
                 composer_focus.dispatch_action(&gpui_kit::base::input::MoveUp, window, cx);
             } else {
                 composer_focus.dispatch_action(&gpui_kit::base::input::MoveDown, window, cx);
-            return;
+                return;
             }
         }
         // Single-line draft: Up walks unconditionally; Down walks only when the draft
