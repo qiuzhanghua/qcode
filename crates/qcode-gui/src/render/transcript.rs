@@ -287,7 +287,7 @@ pub(crate) fn reasoning_preview(text: &str) -> String {
         .find(|line| !line.trim().is_empty())
         .unwrap_or("")
         .trim();
-    short_preview(line, FOLD_SUMMARY_CHARS)
+    short_preview(line, FOLD_SUMMARY_COLS)
 }
 
 /// goal 阶段的中文短标签（显示在展开框的轮次/阶段信息行里）。
@@ -309,8 +309,8 @@ fn live_reasoning_scroll(text: &str, running: bool) -> String {
         text.lines().next().unwrap_or("").trim().to_string()
     };
     // 摘要行去掉 markdown 粗体标记，与静态 preview 的可读性保持一致；
-    // 也走同一字符阈值，避免流式滚动摘要在折叠条里过长。
-    short_preview(&summary.replace("**", ""), FOLD_SUMMARY_CHARS)
+    // 也走同一显示宽度阈值（列），避免流式滚动摘要在折叠条里过长。
+    short_preview(&summary.replace("**", ""), FOLD_SUMMARY_COLS)
 }
 
 /// 取「最新已完成段落的第一行」：空行分隔段落，段落的第一行之后还有内容
@@ -392,7 +392,10 @@ pub(crate) fn live_reasoning_row(shell: &Shell, entity: &Entity<Shell>) -> AnyEl
                     .text_color(rgb(0x777777))
                     // 滚动行只占剩余宽度，超长时以省略号截断、保持单行不换行；
                     // 显示多少由容器宽度决定，而不是固定字符数。
+                    // `min_w_0` 是必须的：没有它 flex 子项可以用内容宽度把行
+                    // 撑出对话框，`truncate` 的省略号就不会触发。
                     .flex_1()
+                    .min_w_0()
                     .truncate()
                     .child(format!("· {preview}"))
             })),
@@ -488,7 +491,10 @@ pub(crate) fn reasoning_row(
                 div()
                     .text_color(rgb(0x777777))
                     // 折叠预览只占剩余宽度，超长时以省略号截断，不撑出对话框。
+                    // `min_w_0` 是必须的：没有它 flex 子项可以用内容宽度把行
+                    // 撑出对话框，`truncate` 的省略号就不会触发。
                     .flex_1()
+                    .min_w_0()
                     .truncate()
                     .child(format!("· {preview}"))
             })),
@@ -573,10 +579,6 @@ pub(crate) fn tool_icon_name(name: &str) -> IconName {
         _ => IconName::Wrench,
     }
 }
-/// 折叠行摘要的字符阈值：thinking 与 tool 统一（tool 原 150 缩短 20% 为
-/// 120，thinking 提到同一阈值），后又统一再缩短两次 20%（120 → 96 → 76），
-/// 避免两种摘要行长短不一，且整体更收敛。
-const FOLD_SUMMARY_CHARS: usize = 76;
 /// 执行过程内容框（thinking / tool 输出 / 执行命令 / 子代理正文）的最大
 /// 行数：超过后框内纵向滚动（滚动条宽度为 0，视觉上不显示），框底挂
 /// 「收起」按钮。
@@ -618,30 +620,88 @@ fn child_group_measure(blocks: &[&Block]) -> (usize, usize) {
     }
     (lines, chars)
 }
-pub(crate) fn short_preview(text: &str, limit: usize) -> String {
-    let mut value: String = text
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(limit)
-        .collect();
-    if text.chars().count() > limit {
-        value.push('…');
+/// 折叠行摘要的显示宽度上限（列，CJK 全角计 2 列）：thinking 与 tool 统一
+/// （tool 原 150 缩短 20% 为 120，thinking 提到同一阈值），后又统一再缩短
+/// 两次 20%（120 → 96 → 76），避免两种摘要行长短不一，且整体更收敛。
+/// 上限按渲染宽度截断——同样 76 个字符的中文摘要实际宽度接近英文的两倍，
+/// 因此 76 列 ≈ 76 个拉丁字符 ≈ 38 个汉字，使中英文摘要的**视觉长度**一致。
+const FOLD_SUMMARY_COLS: usize = 76;
+
+pub(crate) fn short_preview(text: &str, limit_cols: usize) -> String {
+    let value: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut out = String::new();
+    let mut cols = 0usize;
+    for ch in value.chars() {
+        let width = char_width(ch);
+        if cols + width > limit_cols {
+            break;
+        }
+        cols += width;
+        out.push(ch);
     }
-    value
+    if cols < display_cols(&value) {
+        out.push('…');
+    }
+    out
 }
+
+/// 单个字符的显示宽度（列）：CJK 全角/假名/谚文等约占 2 列，其余按 1 列。
+/// 范围与 `qcode-core::compact::is_wide` 的 wide 集一致，避免中英文摘要
+/// 按「字符数」截断后视觉长度差一倍。
+fn char_width(ch: char) -> usize {
+    if matches!(
+        ch as u32,
+        0x1100..=0x11FF       // Hangul Jamo
+        | 0x2E80..=0x303F     // CJK radicals, punctuation, kana
+        | 0x3040..=0x30FF     // Hiragana, Katakana
+        | 0x3400..=0x4DBF     // CJK extension A
+        | 0x4E00..=0x9FFF     // CJK unified ideographs
+        | 0xA000..=0xA4CF     // Yi
+        | 0xAC00..=0xD7AF     // Hangul syllables
+        | 0xF900..=0xFAFF     // CJK compatibility ideographs
+        | 0xFE30..=0xFE4F     // CJK compatibility forms
+        | 0xFF00..=0xFF60     // Fullwidth forms
+        | 0xFFE0..=0xFFE6     // Fullwidth signs
+        | 0x20000..=0x2FA1F   // CJK extension B and beyond
+    ) {
+        2
+    } else {
+        1
+    }
+}
+
+fn display_cols(text: &str) -> usize {
+    text.chars().map(char_width).sum()
+}
+
+/// 该轮是否有「最终答案」、是哪个 answer block。
+///
+/// 只有**正常收口**的回合才有最终答案：状态为完成（或 schema v14 前的老日志
+/// 没有 status，兜底按完成态处理）时取最后一个 answer block。运行中的回合
+/// 没有（ask_user 提问前的过渡文本、工具批次之间的中间发言都不算）；
+/// **中断 / 异常失败 / 预算暂停的回合也没有**——最后一个 answer block 只是
+/// 中断前的中途结果，必须跟随宏观折叠一起收起，不能当成最终答案外泄到最
+/// 外层（执行过程默认整段折叠，只留「已停止 / 异常中断 / 预算暂停」状态行）。
+fn final_answer_block(turn: &qcode_ui_state::Turn) -> Option<usize> {
+    if turn.running() {
+        return None;
+    }
+    matches!(
+        turn.status,
+        None | Some(qcode_core::event::TurnStatus::Completed)
+    )
+    .then(|| turn.answer_blocks.last().copied())
+    .flatten()
+}
+
 pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> AnyElement {
     let turn = &shell.ui.app.turns[index];
     // 答案操作按钮（复制 / Markdown / 整轮）只挂在这轮**最终**结果底部：
     // 最终答案块 = 该轮最后一个 answer block，中间的结果块不挂按钮。最近
     // 的一轮（turns 末尾）按钮显式展示，更早的轮次默认隐藏、悬浮到最终
-    // 结果上才出现（见 `final_answer_with_actions`）。
-    // 回合**运行中**没有最终结果：运行中的最后一个答案块（例如 ask_user
-    // 提问前的过渡文本）仍是中间结果，等回合收口才认定 final_answer。
-    let final_answer = (!turn.running())
-        .then(|| turn.answer_blocks.last().copied())
-        .flatten();
+    // 结果上才出现（见 `final_answer_with_actions`）。运行中与中断/失败/
+    // 暂停的回合都没有最终答案，判定规则见 `final_answer_block`。
+    let final_answer = final_answer_block(turn);
     let is_latest_turn = index + 1 == shell.ui.app.turns.len();
     let mut card = div().flex().flex_col().gap_1().w_full();
 
@@ -659,7 +719,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         && is_latest_turn
     {
         let open = shell.goal_open;
-        let preview = reasoning_preview(&goal.objective);
+        let preview = short_preview(&goal.objective, FOLD_SUMMARY_COLS);
         let mut block = div().flex().flex_col().gap_1().w_full().items_start();
         block = block.child(
             div()
@@ -689,7 +749,10 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 .children((!open && !preview.is_empty()).then(|| {
                     div()
                         .text_color(rgb(0x777777))
+                        // `min_w_0` 是必须的：没有它 flex 子项可以用内容宽度
+                        // 把行撑出对话框，`truncate` 的省略号就不会触发。
                         .flex_1()
+                        .min_w_0()
                         .truncate()
                         .child(format!("· {preview}"))
                 })),
@@ -1866,7 +1929,7 @@ fn subagent_container_row(
     entity: &Entity<Shell>,
 ) -> AnyElement {
     let label = tool_label(&tool.name);
-    let summary = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
+    let summary = short_preview(&tool.summary, FOLD_SUMMARY_COLS);
     let folded = shell.ui.app.child_group_folded(group);
     let count = shell.ui.app.child_block_count(group);
     let mut row = div().flex().flex_col().w_full().px_6().py_1().items_start();
@@ -2266,7 +2329,7 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                 return subagent_container_row(index, group, tool, shell, entity);
             }
             let label = tool_label(&tool.name);
-            let summary = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
+            let summary = short_preview(&tool.summary, FOLD_SUMMARY_COLS);
             let expanded = shell.tool_expanded(&tool.call_id);
             // 手动中断/取消不再在头部挂 "cancelled" 标签：那会混进「执行了命令…」
             // 的摘要行里，改成在执行结果（输出块）里用一行灰字标识（见下）。
@@ -2557,7 +2620,7 @@ fn running_title(shell: &Shell, blocks: &[usize], with_detail: bool) -> String {
             let verb = tool_label(&tool.name);
             let label = qcode_i18n::trp("gui.transcript.running_doing", &[verb]);
             if with_detail {
-                let detail = short_preview(&tool.summary, FOLD_SUMMARY_CHARS);
+                let detail = short_preview(&tool.summary, FOLD_SUMMARY_COLS);
                 if !detail.is_empty() {
                     return format!("{label} · {detail}");
                 }
@@ -2892,5 +2955,158 @@ mod duration_tests {
                 "钉到 zh-CN 之后，{seconds}s 处应产出中文形态"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod summary_tests {
+    // 窄导入，不要 `use super::*`（理由见 `duration_tests` 的注释）。
+    use super::{FOLD_SUMMARY_COLS, display_cols, short_preview};
+
+    /// 英文摘要保持原口径：76 列 ≈ 76 个拉丁字符，超长才挂省略号。
+    #[test]
+    fn latin_counts_one_column_per_char() {
+        assert_eq!(
+            short_preview(&"x".repeat(100), FOLD_SUMMARY_COLS),
+            format!("{}…", "x".repeat(76))
+        );
+        assert_eq!(
+            short_preview(&"x".repeat(76), FOLD_SUMMARY_COLS),
+            "x".repeat(76)
+        );
+        assert_eq!(
+            short_preview(&"x".repeat(75), FOLD_SUMMARY_COLS),
+            "x".repeat(75)
+        );
+        assert_eq!(short_preview("", FOLD_SUMMARY_COLS), "");
+    }
+
+    /// 汉字按 2 列计：76 列 ≈ 38 个汉字，与英文摘要视觉等长。
+    #[test]
+    fn cjk_counts_two_columns() {
+        assert_eq!(
+            short_preview(&"中".repeat(100), FOLD_SUMMARY_COLS),
+            format!("{}…", "中".repeat(38))
+        );
+        assert_eq!(
+            short_preview(&"中".repeat(38), FOLD_SUMMARY_COLS),
+            "中".repeat(38)
+        );
+        assert_eq!(
+            short_preview(&"中".repeat(39), FOLD_SUMMARY_COLS),
+            format!("{}…", "中".repeat(38))
+        );
+    }
+
+    /// 混排按列累加：40 个拉丁字符（40 列）+ 36 个汉字（72 列）恰好到 76 列。
+    #[test]
+    fn mixed_width_accumulates() {
+        let text = format!("{}中{}", "a".repeat(40), "中".repeat(60));
+        let expected = format!("{}{}…", "a".repeat(40), "中".repeat(18));
+        assert_eq!(short_preview(&text, FOLD_SUMMARY_COLS), expected);
+    }
+
+    /// 全角标点同样算宽字符（与 `qcode-core` 的 wide 集一致）。
+    #[test]
+    fn fullwidth_punctuation_is_wide() {
+        assert_eq!(
+            short_preview(&"，".repeat(50), FOLD_SUMMARY_COLS),
+            format!("{}…", "，".repeat(38))
+        );
+    }
+
+    /// 空白折叠行为不变：连续空白压成一个空格。
+    #[test]
+    fn whitespace_is_collapsed() {
+        assert_eq!(short_preview("a  b   c", FOLD_SUMMARY_COLS), "a b c");
+    }
+
+    /// 列宽按 Unicode 范围归类，而不是按 UTF-8 字节数。
+    #[test]
+    fn display_cols_does_not_count_bytes() {
+        assert_eq!(display_cols("中a"), 3);
+        assert_eq!(display_cols("。。"), 4);
+        assert_eq!(display_cols("abc"), 3);
+    }
+}
+
+#[cfg(test)]
+mod final_answer_tests {
+    // 窄导入，不要 `use super::*`（理由见 `duration_tests` 的注释）。
+    use super::final_answer_block;
+    use qcode_core::event::{TurnStatus, Usage};
+    use qcode_ui_state::Turn;
+    use time::OffsetDateTime;
+
+    fn turn(status: Option<TurnStatus>, answers: Vec<usize>, ended: bool) -> Turn {
+        let now = OffsetDateTime::now_utc();
+        Turn {
+            id: 1,
+            number: 1,
+            started_at: now,
+            ended_at: ended.then_some(now),
+            status,
+            input_block: None,
+            process: Vec::new(),
+            steps: Vec::new(),
+            answer_blocks: answers,
+            usage: Usage::default(),
+            cost_usd: 0.0,
+            pause: None,
+            continuation: None,
+        }
+    }
+
+    /// 正常完成：最后一个 answer block 就是最终答案。
+    #[test]
+    fn completed_turn_has_the_last_answer() {
+        assert_eq!(
+            final_answer_block(&turn(Some(TurnStatus::Completed), vec![1, 2], true)),
+            Some(2)
+        );
+    }
+
+    /// 老日志没有 status：按完成态兜底（与状态行「运行完成」的兜底一致）。
+    #[test]
+    fn legacy_turn_without_status_treats_the_last_answer_as_final() {
+        assert_eq!(final_answer_block(&turn(None, vec![1, 2], true)), Some(2));
+    }
+
+    /// 运行中（ask_user 提问前、工具批次之间）没有最终答案。
+    #[test]
+    fn running_turn_has_no_final_answer() {
+        assert_eq!(final_answer_block(&turn(None, vec![1], false)), None);
+    }
+
+    /// 中断的回合没有最终答案：最后一个 answer block 只是中断前的中途结果，
+    /// 必须跟随宏观折叠收起，不能外泄成「对话结果」展示到最外层。
+    #[test]
+    fn cancelled_turn_folds_every_answer() {
+        assert_eq!(
+            final_answer_block(&turn(Some(TurnStatus::Cancelled), vec![1, 2], true)),
+            None
+        );
+    }
+
+    /// 异常失败与预算暂停同样没有最终答案，全部随过程折叠。
+    #[test]
+    fn failed_and_paused_turns_fold_every_answer() {
+        assert_eq!(
+            final_answer_block(&turn(Some(TurnStatus::Failed), vec![1], true)),
+            None
+        );
+        assert_eq!(
+            final_answer_block(&turn(Some(TurnStatus::Paused), vec![1], true)),
+            None
+        );
+    }
+
+    /// 没有任何 answer block 时自然没有最终答案。
+    #[test]
+    fn no_answer_blocks_means_no_final_answer() {
+        assert_eq!(
+            final_answer_block(&turn(Some(TurnStatus::Completed), Vec::new(), true)),
+            None
+        );
     }
 }
