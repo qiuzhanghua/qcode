@@ -522,6 +522,12 @@ impl App {
     /// must not close the parent turn — it stays open until the run's
     /// `turn_ended` closes every split turn together.
     pub(crate) fn split_turn(&mut self, event: &Event) {
+        // A 的 thinking/tool 还在流式时被 steer 拆出 B：流式状态必须重置，
+        // 否则 B 的第一个 reasoning delta 会复用 streaming_reasoning_block 仍指向的
+        // A 的块，把 B 的思考写进 A 的卡片（回归见 steered_turn_reasoning... 测试）。
+        self.streaming_reasoning_block = None;
+        self.reasoning_streaming.clear();
+        self.streaming_turn = None;
         let index = self.turns.len();
         self.turns.push(Turn {
             id: event.seq,

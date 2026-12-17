@@ -773,7 +773,9 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         .filter(|block| !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_))))
         .collect();
     let has_process = !process_blocks.is_empty()
-        || (turn.running() && !shell.ui.app.reasoning_streaming.is_empty())
+        || (turn.running()
+            && shell.ui.app.streaming_turn == Some(index)
+            && !shell.ui.app.reasoning_streaming.is_empty())
         || (turn.running() && shell.ui.app.retry.is_some());
     let show_process = !shell.ui.collapse_all;
 
@@ -920,7 +922,8 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                     });
                     if has_running_tool {
                         running_title(shell, blocks)
-                    } else if !shell.ui.app.reasoning_streaming.is_empty() {
+                    } else if shell.ui.app.streaming_turn == Some(index)
+                        && !shell.ui.app.reasoning_streaming.is_empty() {
                         // 这一轮正在思考：标题后面跟上最新的滚动摘要，否则折叠条
                         // 只剩一个光秃秃的「思考」标识，看不出模型在读什么、想什么。
                         thinking_live_title(shell)
@@ -979,6 +982,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                         // `live_reasoning_row`：折叠态显示滚动窗口、可点开看全文；
                         // 已定稿的块走 `reasoning_row` 的静态 preview/展开。
                         if turn.running()
+                            && shell.ui.app.streaming_turn == Some(index)
                             && shell.ui.app.streaming_reasoning_block == Some(*block)
                             && !shell.ui.app.reasoning_streaming.is_empty()
                         {
@@ -1040,6 +1044,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 }
                 if let Block::Reasoning(entry) = &shell.ui.app.blocks[*block] {
                     if turn.running()
+                        && shell.ui.app.streaming_turn == Some(index)
                         && shell.ui.app.streaming_reasoning_block == Some(*block)
                         && !shell.ui.app.reasoning_streaming.is_empty()
                     {
@@ -1056,7 +1061,9 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             });
             let process_title = if has_running_tool {
                 running_title(shell, &process_blocks)
-            } else if turn.running() && !shell.ui.app.reasoning_streaming.is_empty() {
+            } else if turn.running()
+                && shell.ui.app.streaming_turn == Some(index)
+                && !shell.ui.app.reasoning_streaming.is_empty() {
                 thinking_live_title(shell)
             } else {
                 process_label(shell, &process_blocks).unwrap_or_else(|| {
