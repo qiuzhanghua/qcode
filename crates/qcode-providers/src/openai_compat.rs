@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::diagnose::tool_arguments_error;
 use crate::sse::{SseDecoder, SseEvent};
 
 const DEFAULT_MAX_TOKENS: u64 = 393_216;
@@ -511,7 +512,7 @@ fn emit_tool_calls(
     for (_, call) in std::mem::take(&mut state.tool_calls) {
         let arguments: Value = serde_json::from_str(&call.arguments).map_err(|err| {
             // i18n:keep 模型给的参数不合法，诊断给模型/排障看
-            ProviderError::Protocol(format!("tool arguments are not valid JSON: {err}"))
+            tool_arguments_error(&call.name, &call.arguments, &err)
         })?;
         out.push(StreamEvent::ToolCallDone {
             call_id: call.id,

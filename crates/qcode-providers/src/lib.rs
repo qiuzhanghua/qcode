@@ -4,6 +4,7 @@
 //! covers OpenAI, DeepSeek, Ollama and vLLM.
 
 pub mod anthropic;
+pub(crate) mod diagnose;
 pub mod discovery;
 pub mod mock;
 pub mod oauth2;

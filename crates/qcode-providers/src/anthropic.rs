@@ -25,6 +25,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
+use crate::diagnose::tool_arguments_error;
 use crate::sse::{SseDecoder, SseEvent};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -578,7 +579,7 @@ fn emit_tool(tool: ToolAccum) -> Result<StreamEvent, ProviderError> {
     } else {
         serde_json::from_str(&tool.arguments).map_err(|err| {
             // i18n:keep 模型给的参数不合法，诊断给模型/排障看
-            ProviderError::Protocol(format!("tool arguments are not valid JSON: {err}"))
+            tool_arguments_error(&tool.name, &tool.arguments, &err)
         })?
     };
     Ok(StreamEvent::ToolCallDone {
