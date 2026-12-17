@@ -14,6 +14,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use qcode_core::event::ToolStatus;
 use qcode_core::provider::ToolSpec;
 use qcode_core::tool::{ApprovalClass, Tool, ToolContext, ToolError, ToolOutput};
 use serde::Deserialize;
@@ -218,8 +219,17 @@ impl Tool for JobRead {
         // Where it stands, so the model does not have to call `job_list` next.
         text.push_str(&format!("{}\n", phase_text(read.phase)));
 
+        let status = if job.interrupted() {
+            // Stopped by a steering submission: the engine must keep the turn
+            // going to answer the steered message. `Cancelled` would end the
+            // run, so this is reported as `Interrupted` instead.
+            ToolStatus::Interrupted
+        } else {
+            read.phase.tool_status()
+        };
+
         Ok(ToolOutput {
-            status: read.phase.tool_status(),
+            status,
             ..ToolOutput::ok(text)
         })
     }
@@ -230,6 +240,11 @@ impl Tool for JobRead {
 ///
 /// Cancelling here only stops the *waiting*: the job keeps running, which is the
 /// whole point of having detached it.
+///
+/// A steering submission is different: the user wants the running command out of
+/// the way **now**, the same way it would have been if it were still in the
+/// foreground. When the interrupt token trips, the job is killed and the read
+/// returns its partial output as an interruption.
 async fn read_with_wait(job: &Arc<Job>, wait: Duration, ctx: &ToolContext) -> jobs::ReadOut {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
@@ -245,6 +260,15 @@ async fn read_with_wait(job: &Arc<Job>, wait: Duration, ctx: &ToolContext) -> jo
         tokio::select! {
             biased;
             _ = ctx.cancel.cancelled() => return read,
+            _ = ctx.interrupt.cancelled() => {
+                // A steering submission: kill the job and report the
+                // interruption. `Interrupted` is not `Cancelled`, so the turn
+                // keeps going and answers the steered message next.
+                if !job.interrupted() {
+                    let _ = job.kill_interrupted().await;
+                }
+                return job.read(jobs::READ_LIMIT);
+            }
             _ = tokio::time::sleep(jobs::POLL.min(deadline - now)) => {}
         }
     }

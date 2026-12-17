@@ -19,6 +19,7 @@ impl App {
                 self.status.running = true;
                 self.status.last = None;
                 self.streaming.clear();
+                self.streaming_turn = None;
                 self.reasoning_streaming.clear();
                 self.streaming_reasoning_block = None;
                 // 一条 `budget_hint` 只属于发出它的那一轮：新回合开始时清掉上
@@ -103,6 +104,7 @@ impl App {
                 // The completed message supersedes the streamed previews, which
                 // may have been cut short by cancellation.
                 self.streaming.clear();
+                self.streaming_turn = None;
                 self.reasoning_streaming.clear();
                 self.ensure_turn(event);
                 let turn = self.current_turn.expect("ensured turn");
@@ -249,6 +251,7 @@ impl App {
             EventKind::TurnEnded(ended) => {
                 self.restoring = false;
                 self.streaming.clear();
+                self.streaming_turn = None;
                 self.reasoning_streaming.clear();
                 self.streaming_reasoning_block = None;
                 self.status.running = false;
@@ -435,6 +438,10 @@ impl App {
             Delta::Text(text) => {
                 // First real token: the retry (if any) has succeeded.
                 self.retry = None;
+                // The streaming belongs to the turn that is running now; a
+                // steered follow-up (B) splits into its own turn while A is
+                // still open, so each card shows only its own live text.
+                self.streaming_turn = self.current_turn;
                 self.streaming.push_str(text)
             }
             Delta::Context { tokens, window } => {
@@ -455,6 +462,7 @@ impl App {
             Delta::Reasoning(text) => {
                 // First reasoning token: the retry (if any) has succeeded.
                 self.retry = None;
+                self.streaming_turn = self.current_turn;
                 self.reasoning_streaming.push_str(text);
                 let current = self.reasoning_streaming.clone();
                 let index = match self.streaming_reasoning_block {

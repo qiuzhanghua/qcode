@@ -268,6 +268,13 @@ struct Shared {
     /// command that dies from it, and a fixed sleep made every `job_kill` cost
     /// the full ladder.
     done: watch::Sender<bool>,
+    /// `true` when the job was stopped by a steering submission's interrupt
+    /// token rather than by an explicit `job_kill`. `job_read` reports
+    /// `Interrupted` and the engine keeps the turn going to answer the
+    /// steering. `job_kill` is an explicit user decision, so it stays the
+    /// existing `ToolStatus::Ok` (the engine would read `Cancelled` as "end
+    /// the run").
+    interrupted: Mutex<bool>,
 }
 
 /// One detached command.
@@ -294,6 +301,39 @@ impl Job {
 
     pub fn pid(&self) -> u32 {
         self.shared.pid
+    }
+
+    /// Whether the job was stopped by a steering submission rather than by an
+    /// explicit `job_kill`. `job_read` turns this into `Interrupted` so the
+    /// engine knows a steered message is waiting to be answered.
+    pub fn interrupted(&self) -> bool {
+        *lock(&self.shared.interrupted)
+    }
+
+    /// Stop the job because a steering submission tripped its interrupt token.
+    ///
+    /// Same signal ladder as a manual kill, but marks the job as interrupted: a
+    /// `job_read` on it reports `ToolStatus::Interrupted`, which the engine
+    /// reads as "a steered message is waiting" — so the turn keeps going and
+    /// answers it at the next step boundary, instead of reading `Cancelled`
+    /// and ending the run.
+    pub async fn kill_interrupted(&self) -> Phase {
+        *lock(&self.shared.interrupted) = true;
+        if !self.phase().is_running() {
+            return self.phase();
+        }
+        // Set first, so a process that dies from the SIGTERM is not recorded as
+        // having exited on its own.
+        self.set_phase_if_running(Phase::Killed);
+        let pid = self.pid();
+        if pid != 0 {
+            crate::shell::signal_group(pid, crate::shell::SIGTERM);
+            if !self.wait_done(TERM_GRACE).await {
+                crate::shell::signal_group(pid, crate::shell::SIGKILL);
+                let _ = self.wait_done(KILL_GRACE).await;
+            }
+        }
+        self.phase()
     }
 
     pub fn elapsed(&self) -> Duration {
@@ -482,6 +522,7 @@ impl JobRegistry {
                     err,
                     phase: Mutex::new(Phase::Running),
                     done: watch::channel(false).0,
+                    interrupted: Mutex::new(false),
                 }),
             });
             state.live.insert(key, job.clone());
@@ -634,6 +675,7 @@ mod tests {
                 err,
                 phase: Mutex::new(Phase::Running),
                 done: watch::channel(false).0,
+                interrupted: Mutex::new(false),
             }),
         }
     }

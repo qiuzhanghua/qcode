@@ -24,6 +24,11 @@ pub struct App {
     /// Text streamed for the message currently being generated. Cleared when
     /// the authoritative `assistant_message` event arrives.
     pub streaming: String,
+    /// The turn whose `streaming` / `reasoning_streaming` text is live. With
+    /// steering, several turns can be open at once (A and the steered B); each
+    /// turn renders only the streaming that belongs to it, so B's answer does
+    /// not duplicate into A's card.
+    pub streaming_turn: Option<usize>,
     /// Multi-line composer. Editing is toolkit-neutral; the renderer draws it.
     /// cursor movement; the app only decides when Enter submits (Ctrl-N and
     /// Shift/Alt+Enter insert a newline).
@@ -102,6 +107,7 @@ impl App {
             retry: None,
             streaming_reasoning_block: None,
             streaming: String::new(),
+            streaming_turn: None,
             composer: Composer::new(),
             scroll: 0,
             status: Status {
@@ -161,6 +167,7 @@ impl App {
         self.reasoning_streaming.clear();
         self.streaming_reasoning_block = None;
         self.streaming.clear();
+        self.streaming_turn = None;
         self.scroll = 0;
         self.status.turn = 0;
         self.status.cost_usd = 0.0;

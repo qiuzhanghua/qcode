@@ -994,7 +994,10 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 units = units.child(step_header).children(open.then_some(step_body));
             }
             // 流式中的新内容预览显示在序列末尾（紧跟最后一段过程/结果）。
-            if turn.running() && !shell.ui.app.streaming.is_empty() {
+            if turn.running()
+                && shell.ui.app.streaming_turn == Some(index)
+                && !shell.ui.app.streaming.is_empty()
+            {
                 units = units.child(
                     div()
                         .w_full()
@@ -1139,7 +1142,10 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 block_row(*block, shell, entity)
             });
         }
-        if turn.running() && !shell.ui.app.streaming.is_empty() {
+        if turn.running()
+            && shell.ui.app.streaming_turn == Some(index)
+            && !shell.ui.app.streaming.is_empty()
+        {
             card = card.child(
                 div()
                     .px_6()
