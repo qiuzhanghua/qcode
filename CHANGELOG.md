@@ -1,5 +1,122 @@
 # Changelog
 
+## 0.27.0 — 2026-12-18
+
+**输入框能上下键翻历史了**（TUI + GUI，本会话已提交的问题）、**默认上下文窗口
+128k → 512k**、**写盘统一行尾**（新文件 LF、已有文件保持原风格）、**tool 参数解析
+失败的诊断带原文片段**、**会话标题生成后实时预览**、**任务切换不再全量读日志**
+（590ms → 24ms）。另有一批折叠/滚动/子代理的界面修复。**没有破坏性变更**：
+`CONFIG_VERSION` 仍是 2，`EVENT_SCHEMA_VERSION` 仍是 14（`event.rs` 这批零改动）。
+
+### 为什么是 minor 而不是 patch
+
+- **新增用户可见功能**：聊天输入框 Up/Down 翻阅本会话已提交的问题（`395ed9b`，
+  配套设计文档 `docs/design/PROMPT-HISTORY.md`）——新能力，不是修错。
+- **默认上下文窗口 128k → 512k**（`2108575`）：未显式配置 `[context] window_tokens`、
+  模型也没声明 `context_window` 时，落到的默认值变了。这是行为变化（虽然配置键
+  schema 没动）。
+- 另有两处新能力：子代理展开态的正文框滚动上限 + 收起按钮、tool 参数解析失败的
+  原文片段诊断。
+
+### 输入框上下键翻历史（TUI + GUI）
+
+本会话已提交的问题可以像 shell 历史那样捞回来，改个措辞再问一次不用重打。
+
+- **TUI**（`qcode-ui-state`）：`App::prompt_history()` 从 blocks 反推已提交问题
+  （新→旧，跳过 scheduled / question_reply）；`history_cursor` 0 = 空输入框，
+  k>0 显示 `history[k-1]`。
+- **GUI**（`qcode-gui`）：`HistoryUp` / `HistoryDown` 仅绑在聊天输入框；焦点不在
+  那里或草稿非空时，把 `MoveUp` / `MoveDown` 派给焦点元素（多行草稿照样移光标，
+  设置/搜索框行为不变）。游标随任务 park/install 交换，发送后归零。
+- **触发矩阵**（`aec8d4d` 修）：Up/Down 只在「草稿为空」或「当前是未编辑的回显」
+  时翻阅；用户在编辑回显或新输入时，只移光标。仅改动文本的事件清除历史标记，
+  移光标不清。
+
+### 默认上下文窗口 128k → 512k
+
+`[context] window_tokens` 未配置时取模型声明的 `context_window`（硬上限）；两者
+都缺才落到默认值，这个默认值现在是 **512000**（原 128000）。老配置里显式写了
+`window_tokens` 的完全不受影响。
+
+### 写盘统一行尾
+
+`WriteFile` / `EditFile` / `patch` 落盘前做 `normalize_line_endings`：**新文件用
+LF，已有文件保持它现有的风格**，替换文本自带的 CRLF 不会把整个文件的行尾翻一遍。
+diff 按规范化后的内容计算。补了 3 条行尾归一测试。
+
+### tool 参数解析失败：诊断带原文片段
+
+流式 tool arguments 在流末一次性解析，失败时 serde 只告诉你停在哪、不说现场是
+什么。新增 `diagnose::tool_arguments_error`：在错误与 `warn` 日志里嵌入错误位置
+前后各 200 字符的窗口（按字符边界切，不会切碎多字节字符），区分两种失败形态——
+`EOF while parsing`（流被截断）与 `trailing characters`（网关重放完整参数 /
+模型收尾后继续说话）。`openai_compat` 与 `anthropic` 都改用它。
+
+### 会话标题生成后实时预览 + 侧栏刷新
+
+- 标题生成器在模型调用完成后、等锁落盘之前先把标题推给 UI（新增
+  `UiEvent::TitlePreview` + `generate_title` 的 `on_title` 回调），侧栏立即显示；
+  落盘后由 `TasksChanged` 权威刷新。CLI 无 UI 传 `None`。
+- store 索引的 `last_seq` 覆盖 `TitleGenerated` / `RootsChanged` / `TaskRenamed`：
+  `575a915` 的 `(id, last_seq)` 缓存依赖「日志增长即失效」，而索引此前只随
+  `SessionStarted` / `TurnEnded` 更新，于是添加文件夹、改名、标题落盘后缓存命中
+  旧条目、侧栏不刷新。只推进 `last_seq`、不动 `last_active`，不引起侧栏重排。
+- 路径选择器不再静默吞掉对话框错误：记录日志并提示，区分「没选上」与「没显示」。
+
+### 任务切换 / 列表刷新不再全量读日志
+
+任务列表每次刷新（含每次切换任务）都曾对每个任务做整日志 `store.load()`。三个
+结果按 `(id, last_seq)` 缓存（`last_seq` 来自 SQLite 索引，日志没增长就复用）：
+
+- `store.task()` 的 roots/标题重建
+- `has_scheduled_message` 扫描
+- 无持久化标题时的 `title()`
+
+实测 `refresh_tasks` 590ms → 24ms。
+
+### 界面修复
+
+- **折叠摘要按显示列宽截断**：CJK 全角计 2 列，统一 76 列后中英文摘要视觉长度
+  一致（≈76 拉丁字符 / ≈38 汉字）。
+- **中断回合全部收进宏观折叠**：最终答案的判定抽成 `final_answer_block`——只有
+  正常收口（`Completed`，或老日志无 status）的回合才有最终答案；运行中 / `Cancelled`
+  / `Failed` / `Paused` 的最后一个 answer block 是中途结果，必须跟宏观折叠收起。
+- **折叠预览行补 `min_w_0`**：flex 子项不再用内容宽度把行撑出对话框，省略号正常触发。
+- **子代理展开态正文框加滚动上限与收起按钮**：摘要 / 运行细节只在折叠态显示。
+- **右侧内容区任意处滚轮滚动 transcript**（`d1a1553`）。
+
+### steer 的两处修复
+
+- `job_read` 现在也观察 steer 的中断 token：模型在轮询一个 detached 后台命令时
+  收到 steer，会按同一条 SIGTERM/SIGKILL 阶梯杀掉它并报 `ToolStatus::Interrupted`，
+  回合继续在下一步边界回答新指令，而不是等命令跑完。手动 `job_kill` 语义不变
+  （`ToolStatus::Ok`）。
+- 流式文本归属到它自己的 turn（`streaming_turn`）：steer 会同时打开两个 turn
+  （A 与被插入的 B），每张卡片只渲染自己那份 live 文本，B 的回答不再重复写进 A
+  的卡片。GUI 渲染侧用 `streaming_turn == Some(index)` 门控标题/折叠/live 行。
+
+### 这批提交又只推了 gitee（第五次）
+
+`3bc9851`…`d1a1553` 这 14 个提交只推了 gitee，GitHub 的 `main` 停在 `cde242c`
+（0.26.0），CI 一次没跑过——两处 clippy（`cloned_ref_to_slice_refs`，`-D warnings`
+直接红）和两条 `diagnose` 测试一直红着：
+
+- `title.rs` / `platform.rs` 的 `&[x.clone()]` → `std::slice::from_ref(x)`
+- `diagnose.rs::long_payload_is_clipped_with_ellipses`：载荷以 `"a"` 开头，serde
+  不会报它断言的 `trailing characters`
+- `diagnose.rs::byte_offset_reproduces_serde_columns`：断言 `contains("{{}}")` 是
+  把 format-string 转义写进了字面量（真实载荷只有 `{}`）
+
+已在 `da90605` 修。0.24.1、0.25.0、0.26.0 之后这是第五次——「只推 gitee 等于没跑
+CI」这条账还在涨，**tag 之前确认两端 `main` 指同一 commit**。
+
+### 验证
+
+- workspace 全量：**1790** 项通过（0.26.0 时 1755）
+- `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources / advisories 四项全过
+- 双语 golden 92 项通过
+
 ## 0.26.0 — 2026-12-16
 
 **消息可以打断正在跑的命令了**（steer：`run_shell` 立刻杀掉进程组、回合不结束、下一步

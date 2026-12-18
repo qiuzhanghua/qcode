@@ -14879,3 +14879,61 @@ CI 必跑」那一半：`scripts/ci-cross-check.sh` 保留（`make check-platfor
   scripts/ci-cross-check.sh`。
 - 真 runner：推 main 后的 `ci` run——`macos-latest` 多出 `x86_64-apple-darwin type-check`
   一步，`ubuntu-latest` 少掉 21 分钟的那步。`release.yml` 只在 tag 触发，下次发版见分晓。
+
+## ADR-0115：输入框上下键翻历史，历史来源是事件投影（不新增持久化）（2026-12-18）
+
+**状态**：已实施（2026-12-18）。实现规格见 [PROMPT-HISTORY.md](./PROMPT-HISTORY.md)。
+
+### 背景
+
+对话流里经常重复提问相近的问题（改个措辞再问一次）。没有机制把本会话已提交的
+问题捞回来：用户要么往上翻 transcript 复制，要么重打。
+
+### §1 历史来源是 `App::blocks` 的投影，不是新存储
+
+`Block::User { text, .. }` 里已有一个用户提交过的问题。重放（`app.apply`）会重建
+这些 block，所以 `App::prompt_history()` 只需从 blocks 反推（新→旧），跳过
+`scheduled` 与 `question_reply`（定时投递与 ask_user 的迟到回答不是手打的）。
+`App` 保持纯状态机，**不新增持久化字段**：退出即忘是设计目标，不是妥协——
+跨会话历史是另一件需要存储与隐私边界的事。
+
+### §2 触发矩阵：草稿非空就不翻历史
+
+用户明确要求「只要草稿不为空，就不能翻阅历史——上下键优先处理输入框里的内容」，
+并补充「调出历史后编辑过这条，也算用户输入」。据此：
+
+| 草稿 | Up / Down |
+|---|---|
+| 空 | 翻历史（越界 clamp） |
+| 未编辑的历史回显（`history_cursor > 0`） | 继续翻历史 |
+| 用户输入（新输入或编辑过的回显） | 输入框内移光标 |
+
+「标记」就是历史游标；任何**改动文本**的编辑清除它，仅移动光标不清。这正是
+`aec8d4d` 修掉的那条：初版把「草稿非空」一律当成用户输入，调出历史后按 Up
+翻不动——与补充要求相悖。
+
+### §3 GUI 走 action + 派发，不改其它输入框的 Up/Down
+
+`HistoryUp` / `HistoryDown` 只绑在聊天输入框焦点；不满足条件时把 `MoveUp` /
+`MoveDown` 派给焦点元素，所以多行草稿照旧移光标、设置/搜索框行为不变。游标随
+任务 park/install 交换、发送后归零。
+
+### 验证
+
+- TUI 历史用例共 7 条，`qcode-ui-state` 共 89 项通过：
+  `prompt_history_returns_submitted_questions_newest_first`、
+  `prompt_history_skips_scheduled_and_question_replies`、
+  `empty_draft_up_down_walks_history_and_clamps`、
+  `nonempty_draft_up_down_does_not_walk_history`、
+  `typing_after_walking_history_resets_cursor`、
+  `editing_a_recalled_history_entry_stops_the_walk`、
+  `cursor_movement_keeps_the_history_walk`（均在 `qcode-ui-state/src/tests.rs`）
+- GUI：判定与 TUI 同一张表——`qcode-gui/src/shell/session.rs::prompt_history_step`
+  用法与 TUI 一致（无独立自动化用例：需要真实窗口焦点）
+- 触发矩阵文档同步更新（`PROMPT-HISTORY.md`）
+
+### 不做
+
+- 不跨会话持久化历史（见 §1）
+- 不做模糊匹配 / 前缀搜索（Ctrl-R 类，另立设计）
+- 不记录 slash 命令
