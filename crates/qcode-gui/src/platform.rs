@@ -219,7 +219,7 @@ pub(crate) fn pick_path_into(
                     tracing::warn!(%error, "native path picker failed");
                     shell.ui.app.push_notice(qcode_i18n::trp(
                         "gui.notice.picker_failed",
-                        &[error.clone()],
+                        std::slice::from_ref(error),
                     ));
                 }
                 on_picked(shell, cx, picked.ok().flatten());

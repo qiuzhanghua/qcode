@@ -842,7 +842,10 @@ mod tests {
             config.fallback_max_words,
             config.fallback_max_bytes,
         );
-        assert_eq!(seen.lock().unwrap().as_slice(), &[expected.clone()]);
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            std::slice::from_ref(&expected)
+        );
         let event = event.expect("a fallback title event was appended");
         let EventKind::TitleGenerated(generated) = &event.kind else {
             panic!("expected TitleGenerated, got {:?}", event.kind);

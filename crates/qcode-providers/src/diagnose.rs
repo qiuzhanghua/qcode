@@ -136,8 +136,11 @@ mod tests {
 
     #[test]
     fn long_payload_is_clipped_with_ellipses() {
-        let prefix = "a".repeat(SNIPPET_HALF + 50);
-        let raw = format!("{prefix}{{}}{{\"x\": 1}}");
+        // 错误位置在**远离起点**的地方：先是一个完整的值，再是足够长的空白
+        // （serde 允许尾随空白），最后才是让 serde 报 trailing characters 的 `{}`。
+        // 这样窗口左端被截断，摘要必须带省略号。
+        let padding = " ".repeat(SNIPPET_HALF + 50);
+        let raw = format!("{{\"x\": 1}}{padding}{{}}");
         let err = serde_json::from_str::<serde_json::Value>(&raw).unwrap_err();
         assert!(err.to_string().contains("trailing characters"), "{err}");
 
@@ -185,6 +188,9 @@ mod tests {
         let offset = byte_offset(&raw, err.line(), err.column());
         assert_eq!(offset, 700, "byte offset must land on the trailing `{{`");
         let snippet = window_around(&raw, offset);
-        assert!(snippet.contains("{{}}"), "{snippet}");
+        // 载荷里是字面的 `{}`（不是 format-string 的 `{{}}`）；窗口左端被截断，
+        // 因此带省略号。
+        assert!(snippet.contains("{}"), "{snippet}");
+        assert!(snippet.contains('…'), "{snippet}");
     }
 }
