@@ -49,11 +49,36 @@ impl Shell {
         });
         match self.backend.tasks() {
             Ok(tasks) => {
-                self.titles = task_titles(&tasks, self.backend.as_ref());
+                // 标题缓存：只有「无持久化标题 + 日志比上次增长」的任务才重新
+                // 全量读日志算标题，否则直接复用——此前每次刷新（含每次切换
+                // 任务）都对这类任务重读整个日志。
+                let mut titles = std::collections::BTreeMap::new();
+                for row in &tasks {
+                    if let Some(title) = &row.task.title {
+                        titles.insert(row.task.id.clone(), title.clone());
+                        continue;
+                    }
+                    let key = (row.task.id.clone(), row.summary.last_seq);
+                    if let Some(cached) = self.title_cache.get(&key).cloned().flatten() {
+                        titles.insert(row.task.id.clone(), cached);
+                    } else {
+                        let title = self.backend.title(&row.task.id);
+                        self.title_cache.insert(key, title.clone());
+                        if let Some(title) = title {
+                            titles.insert(row.task.id.clone(), title);
+                        }
+                    }
+                }
+                // 清理已删除任务的缓存条目，避免无限增长。
+                let alive: std::collections::HashSet<&str> =
+                    tasks.iter().map(|row| row.task.id.as_str()).collect();
+                self.title_cache
+                    .retain(|(id, _), _| alive.contains(id.as_str()));
                 // 运行中改名的乐观显示：重新拉取任务时不能把新标题冲掉。
                 for (id, title) in &self.pending_task_renames {
-                    self.titles.insert(id.clone(), title.clone());
+                    titles.insert(id.clone(), title.clone());
                 }
+                self.titles = titles;
                 self.tasks = tasks;
             }
             Err(error) => self.ui.app.push_notice(qcode_i18n::trp(

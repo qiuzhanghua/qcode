@@ -286,6 +286,11 @@ pub struct UnconfiguredBackend {
     cwd: PathBuf,
     store: SessionStore,
     rebuild: Option<RebuildFn>,
+    /// (id, last_seq) -> 该会话日志里有没有定时投递消息。日志没增长就不重读。
+    scheduled_cache: std::cell::RefCell<std::collections::HashMap<String, (u64, bool)>>,
+    /// (id, last_seq) -> 从日志重建的 Task。`store.task` 每次都要全量 load
+    /// 整个日志；日志没增长就直接复用（否则每个任务一次完整读盘+解析）。
+    task_cache: std::cell::RefCell<std::collections::HashMap<String, (u64, Task)>>,
 }
 
 impl UnconfiguredBackend {
@@ -294,12 +299,51 @@ impl UnconfiguredBackend {
             cwd,
             store,
             rebuild: None,
+            scheduled_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            task_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
         }
     }
 
     pub fn with_rebuild(mut self, rebuild: RebuildFn) -> Self {
         self.rebuild = Some(rebuild);
         self
+    }
+
+    /// 会话日志里是否有定时投递消息，按 (id, last_seq) 缓存。
+    ///
+    /// 没有缓存时 `has_scheduled_message` 要 `store.load` 整个日志再逐事件扫
+    /// 描；此前每次刷新任务列表都对每个任务全量读一遍（日志大、任务多时一次
+    /// 切换几百毫秒都耗在这）。日志的 `last_seq` 没变就直接复用上次的结果。
+    fn scheduled(&self, id: &str, last_seq: u64) -> bool {
+        let cached = self.scheduled_cache.borrow().get(id).copied();
+        if let Some((seq, value)) = cached
+            && seq == last_seq
+        {
+            return value;
+        }
+        let value = has_scheduled_message(&self.store, id);
+        self.scheduled_cache
+            .borrow_mut()
+            .insert(id.to_string(), (last_seq, value));
+        value
+    }
+
+    /// 从日志重建的 Task，按 (id, last_seq) 缓存——语义同 `scheduled`：
+    /// `store.task` 全量 load 日志重建，日志没增长就复用，避免每个任务
+    /// 每次刷新都完整读盘。日志里没有 task 事件时返回 `None`，调用方退回
+    /// legacy 摘要任务（那不需要 load）。
+    fn cached_task(&self, id: &str, last_seq: u64) -> Option<Task> {
+        let cached = self.task_cache.borrow().get(id).cloned();
+        if let Some((seq, task)) = cached
+            && seq == last_seq
+        {
+            return Some(task);
+        }
+        let task = self.store.task(id).ok()?;
+        self.task_cache
+            .borrow_mut()
+            .insert(id.to_string(), (last_seq, task.clone()));
+        Some(task)
     }
 }
 
@@ -314,13 +358,11 @@ impl Backend for UnconfiguredBackend {
             .into_iter()
             .filter_map(|summary| {
                 let task = self
-                    .store
-                    .task(&summary.id)
-                    .or_else(|_| summary.legacy_task())
-                    .ok()?;
+                    .cached_task(&summary.id, summary.last_seq)
+                    .or_else(|| summary.legacy_task().ok())?;
                 Some(TaskRow {
                     task,
-                    has_scheduled: has_scheduled_message(&self.store, &summary.id),
+                    has_scheduled: self.scheduled(&summary.id, summary.last_seq),
                     summary,
                 })
             })
@@ -431,6 +473,11 @@ pub struct LocalBackend {
     commands: UnboundedSender<UiCommand>,
     events: UnboundedReceiver<SessionEvent>,
     rebuild: Option<RebuildFn>,
+    /// (id, last_seq) -> 该会话日志里有没有定时投递消息。日志没增长就不重读。
+    scheduled_cache: std::cell::RefCell<std::collections::HashMap<String, (u64, bool)>>,
+    /// (id, last_seq) -> 从日志重建的 Task。`store.task` 每次都要全量 load
+    /// 整个日志；日志没增长就直接复用（否则每个任务一次完整读盘+解析）。
+    task_cache: std::cell::RefCell<std::collections::HashMap<String, (u64, Task)>>,
     /// Kept so the settings window can list what this session actually has
     /// (ADR-0110 §2) — including skills served over MCP, which only exist
     /// after this backend's handshake.
@@ -499,6 +546,8 @@ impl LocalBackend {
             commands: ui.commands,
             events: ui.events,
             rebuild: None,
+            scheduled_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
+            task_cache: std::cell::RefCell::new(std::collections::HashMap::new()),
             skill_index,
         }
     }
@@ -507,6 +556,38 @@ impl LocalBackend {
     pub fn with_rebuild(mut self, rebuild: RebuildFn) -> Self {
         self.rebuild = Some(rebuild);
         self
+    }
+
+    /// 会话日志里是否有定时投递消息，按 (id, last_seq) 缓存——语义与
+    /// `UnconfiguredBackend::scheduled` 相同，见那里的注释。
+    fn scheduled(&self, id: &str, last_seq: u64) -> bool {
+        let cached = self.scheduled_cache.borrow().get(id).copied();
+        if let Some((seq, value)) = cached
+            && seq == last_seq
+        {
+            return value;
+        }
+        let value = has_scheduled_message(&self.store, id);
+        self.scheduled_cache
+            .borrow_mut()
+            .insert(id.to_string(), (last_seq, value));
+        value
+    }
+
+    /// 从日志重建的 Task，按 (id, last_seq) 缓存——语义同
+    /// `UnconfiguredBackend::cached_task`，见那里的注释。
+    fn cached_task(&self, id: &str, last_seq: u64) -> Option<Task> {
+        let cached = self.task_cache.borrow().get(id).cloned();
+        if let Some((seq, task)) = cached
+            && seq == last_seq
+        {
+            return Some(task);
+        }
+        let task = self.store.task(id).ok()?;
+        self.task_cache
+            .borrow_mut()
+            .insert(id.to_string(), (last_seq, task.clone()));
+        Some(task)
     }
 
     fn send(&self, command: UiCommand) {
@@ -591,13 +672,11 @@ impl Backend for LocalBackend {
             .filter(|summary| summary.started.parent.is_none())
             .filter_map(|summary| {
                 let task = self
-                    .store
-                    .task(&summary.id)
-                    .or_else(|_| summary.legacy_task())
-                    .ok()?;
+                    .cached_task(&summary.id, summary.last_seq)
+                    .or_else(|| summary.legacy_task().ok())?;
                 Some(TaskRow {
                     task,
-                    has_scheduled: has_scheduled_message(&self.store, &summary.id),
+                    has_scheduled: self.scheduled(&summary.id, summary.last_seq),
                     summary,
                 })
             })

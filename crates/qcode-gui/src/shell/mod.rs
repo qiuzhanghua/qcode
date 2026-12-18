@@ -257,6 +257,10 @@ pub(crate) struct Shell {
     pub(crate) backend: Box<dyn Backend>,
     pub(crate) tasks: Vec<TaskRow>,
     pub(crate) titles: std::collections::BTreeMap<String, String>,
+    /// 无持久化标题任务的标题缓存：`(id, last_seq)` -> 计算结果（`None` 表示
+    /// 计算过但没标题，日志没增长就不重试）。此前每次刷新任务列表都对这类
+    /// 任务重新全量读日志 + `display_title`。
+    pub(crate) title_cache: std::collections::HashMap<(String, u64), Option<String>>,
     pub(crate) active: Option<String>,
     pub(crate) cwd: String,
     pub(crate) config_path: PathBuf,
@@ -544,6 +548,7 @@ impl Shell {
             backend,
             tasks,
             titles,
+            title_cache: std::collections::HashMap::new(),
             active,
             cwd,
             round_hint_dismissed_tasks,
