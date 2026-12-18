@@ -230,7 +230,9 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent, round_hint_threshold:
         | UiEvent::ScheduleNotice { .. }
         | UiEvent::ScheduleRunNowRejected { .. }
         // 会话标题变化由 `Shell::poll` 直接刷新任务列表，不进会话视图。
-        | UiEvent::TasksChanged => {}
+        | UiEvent::TasksChanged
+        // 标题实时预览同样由 `Shell::poll` 处理（叠加进任务列表标题）。
+        | UiEvent::TitlePreview { .. } => {}
     }
     applied
 }

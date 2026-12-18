@@ -85,6 +85,13 @@ pub enum UiEvent {
     /// 会话标题已自动生成（会话标题自动生成设计）：任务列表里的标题变了，
     /// UI 应刷新任务列表。host 级，与具体会话无关——标题挂在任务行上。
     TasksChanged,
+    /// 会话标题已生成但尚未落盘（会话标题自动生成设计）：模型调用先于回合
+    /// 结束完成，锁未释放时先以预览形式实时展示，落盘后再由 `TasksChanged`
+    /// 权威刷新。`title: None` = 清除预览（生成终止 / 已落盘）。
+    TitlePreview {
+        session: String,
+        title: Option<String>,
+    },
 }
 
 /// Which session an event belongs to (ADR-0058 §2).
@@ -626,6 +633,17 @@ impl TaggedPort {
     /// 会话标题已自动生成：UI 刷新任务列表以显示新标题。
     pub fn send_tasks_changed(&self) {
         self.port.emit(&self.target, UiEvent::TasksChanged);
+    }
+
+    /// 会话标题已生成但尚未落盘：先实时预览；`None` 清除预览（生成终止或
+    /// 已落盘，随后由 `TasksChanged` 权威刷新）。
+    pub fn send_title_preview(&self, title: Option<String>) {
+        let session = match &self.target {
+            SessionTarget::Session(id) => id.clone(),
+            SessionTarget::Draft => return,
+        };
+        self.port
+            .emit(&self.target, UiEvent::TitlePreview { session, title });
     }
 
     /// The approver the engine should be given: prompts are tagged with this

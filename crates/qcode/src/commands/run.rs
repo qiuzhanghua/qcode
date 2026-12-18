@@ -323,6 +323,7 @@ pub(crate) async fn cmd_run(
                 &title_config,
                 &title_cancel,
                 Some(&gen_prompt),
+                None,
             )
             .await
         }))

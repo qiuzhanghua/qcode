@@ -186,6 +186,21 @@ pub(crate) fn pick_path_into(
         cx.spawn(async move |this, cx| {
             let picked = match picked_rx.await {
                 Ok(Ok(Some(mut paths))) => paths.drain(..).next(),
+                Ok(Err(error)) => {
+                    // 对话框自身失败：最常见是选中「此电脑」/库/网络位置等
+                    // 虚拟项，`SIGDN_FILESYSPATH` 取不到路径（gpui-pre-windows
+                    // 的 file_open_dialog）。不能静默当取消——记日志并提示，
+                    // 让「没选上」与「没显示」可区分。
+                    tracing::warn!(%error, "native path picker failed");
+                    let _ = this.update(cx, |shell, _cx| {
+                        shell.ui.app.push_notice(qcode_i18n::trp(
+                            "gui.notice.picker_failed",
+                            &[error.to_string()],
+                        ));
+                    });
+                    None
+                }
+                // 用户取消（空结果）静默；Receiver 被 drop 几乎不发生，也静默。
                 _ => None,
             };
             let _ = this.update(cx, |shell, cx| on_picked(shell, cx, picked));
@@ -199,7 +214,16 @@ pub(crate) fn pick_path_into(
                 PickKind::File => pick_file(),
                 PickKind::Directory => pick_directory(),
             };
-            let _ = this.update(cx, |shell, cx| on_picked(shell, cx, picked.ok().flatten()));
+            let _ = this.update(cx, |shell, cx| {
+                if let Err(error) = &picked {
+                    tracing::warn!(%error, "native path picker failed");
+                    shell.ui.app.push_notice(qcode_i18n::trp(
+                        "gui.notice.picker_failed",
+                        &[error.clone()],
+                    ));
+                }
+                on_picked(shell, cx, picked.ok().flatten());
+            });
         })
         .detach();
     }

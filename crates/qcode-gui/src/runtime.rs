@@ -765,18 +765,29 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                         let gen_port = title_port.clone();
                         tokio::spawn(async move {
                             let gen_cancel = tokio_util::sync::CancellationToken::new();
-                            match qcode_core::title::generate_title(
+                            // 模型一完成就把标题实时预览给 UI（不等锁、不等落盘）；
+                            // 落盘后清预览再权威刷新。任何终止路径都先清预览，
+                            // 防取消/失败在侧栏留下永不落盘的标题。
+                            let preview_port = gen_port.clone();
+                            let result = qcode_core::title::generate_title(
                                 gen_provider.as_ref(),
                                 &gen_store,
                                 &gen_session,
                                 &title_config,
                                 &gen_cancel,
                                 Some(&gen_prompt),
+                                Some(&move |title: &str| {
+                                    preview_port.send_title_preview(Some(title.to_string()));
+                                }),
                             )
-                            .await
-                            {
+                            .await;
+                            gen_port.send_title_preview(None);
+                            match result {
                                 Ok(Some(_)) => gen_port.send_tasks_changed(),
-                                Ok(None) | Err(_) => {}
+                                Ok(None) => {}
+                                // 终止（如等锁时被取消）：清预览后也刷新一次，
+                                // 侧栏回落到 store 推导的 fallback，不留脏预览。
+                                Err(_) => gen_port.send_tasks_changed(),
                             }
                         });
                     }

@@ -336,6 +336,12 @@ impl std::fmt::Display for TitleError {
 /// Pure log semantics: the generator reloads the log before appending, so a
 /// rename that lands while the call is in flight aborts the append instead of
 /// overwriting the user's choice.
+///
+/// `on_title` fires exactly once with the text that is about to be written
+/// (model title, or the deterministic fallback on provider failure), **after**
+/// the pre-append re-check passed but **before** the append waits for the
+/// session lock. 前端用它把标题实时预览给 UI，落盘后的权威刷新由调用方自己
+/// 触发；不关心实时预览的调用方（CLI）传 `None`。
 pub async fn generate_title(
     provider: &dyn crate::provider::Provider,
     store: &SessionStore,
@@ -343,6 +349,7 @@ pub async fn generate_title(
     config: &TitleConfig,
     cancel: &CancellationToken,
     pending_input: Option<&str>,
+    on_title: Option<&(dyn Fn(&str) + Sync)>,
 ) -> Result<Option<Event>, TitleError> {
     let events = store
         .load(session_id)
@@ -394,6 +401,9 @@ pub async fn generate_title(
 
     match generated {
         Ok(title) => {
+            if let Some(on_title) = on_title {
+                on_title(&title);
+            }
             let event = append_title_waiting_lock(
                 store,
                 session_id,
@@ -425,6 +435,9 @@ pub async fn generate_title(
             );
             if fallback.is_empty() {
                 return Ok(None);
+            }
+            if let Some(on_title) = on_title {
+                on_title(&fallback);
             }
             let event = append_title_waiting_lock(
                 store,
@@ -669,5 +682,172 @@ mod tests {
         };
         message.starts_segment = true;
         assert!(!is_eligible_message(message));
+    }
+
+    // ---- generate_title / on_title 实时预览回调 ----
+
+    use crate::provider::{
+        Capabilities, CompletionRequest, EventStream, Provider, ProviderError, StopReason,
+        StreamEvent,
+    };
+    use async_trait::async_trait;
+
+    /// 直接回一段文本的假 provider；`deltas` 为空 = 空输出（触发 fallback 路径）。
+    struct TitleMockProvider {
+        deltas: Vec<&'static str>,
+    }
+
+    #[async_trait]
+    impl Provider for TitleMockProvider {
+        fn name(&self) -> &str {
+            "mock"
+        }
+        fn capabilities(&self) -> Capabilities {
+            Capabilities::default()
+        }
+        async fn stream(
+            &self,
+            _request: CompletionRequest,
+            _cancel: CancellationToken,
+        ) -> Result<EventStream, ProviderError> {
+            let mut events: Vec<Result<StreamEvent, ProviderError>> =
+                vec![Ok(StreamEvent::Started)];
+            events.extend(
+                self.deltas
+                    .iter()
+                    .map(|d| Ok(StreamEvent::TextDelta(d.to_string()))),
+            );
+            events.push(Ok(StreamEvent::Ended {
+                stop_reason: StopReason::EndTurn,
+            }));
+            Ok(Box::pin(futures_util::stream::iter(events)))
+        }
+    }
+
+    fn started_meta() -> crate::event::SessionStarted {
+        crate::event::SessionStarted {
+            model: "mock-1".to_string(),
+            provider: "mock".to_string(),
+            cwd: "/tmp".to_string(),
+            version: "test".to_string(),
+            parent: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn on_title_fires_with_the_title_that_is_written() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let created = store.create_task(&started_meta()).expect("create task");
+        let config = TitleConfig::default();
+        let cancel = CancellationToken::new();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+
+        let event = generate_title(
+            &TitleMockProvider {
+                deltas: vec!["修复登录 Bug"],
+            },
+            &store,
+            &created.id,
+            &config,
+            &cancel,
+            Some("帮我看看这个 bug"),
+            Some(&move |title: &str| record.lock().unwrap().push(title.to_string())),
+        )
+        .await
+        .expect("generate title");
+
+        // 回调在落盘前触发、且只触发一次，内容与写入的标题一致。
+        assert_eq!(
+            seen.lock().unwrap().as_slice(),
+            &["修复登录 Bug".to_string()]
+        );
+        let event = event.expect("a title event was appended");
+        let EventKind::TitleGenerated(generated) = &event.kind else {
+            panic!("expected TitleGenerated, got {:?}", event.kind);
+        };
+        assert_eq!(generated.title, "修复登录 Bug");
+    }
+
+    #[tokio::test]
+    async fn on_title_is_not_called_when_already_titled_or_no_input() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let created = store.create_task(&started_meta()).expect("create task");
+        let config = TitleConfig::default();
+        let cancel = CancellationToken::new();
+
+        // 已被改名：落盘前检查拦截，回调不得触发。
+        store
+            .rename_task(&created.id, "用户改名".to_string())
+            .expect("rename");
+        let event = generate_title(
+            &TitleMockProvider {
+                deltas: vec!["不该出现的标题"],
+            },
+            &store,
+            &created.id,
+            &config,
+            &cancel,
+            Some("帮我看看这个 bug"),
+            Some(&|_title: &str| panic!("on_title must not fire for an already-titled session")),
+        )
+        .await
+        .expect("generate");
+        assert!(event.is_none());
+
+        // 无输入来源：直接 Ok(None)，回调同样不触发。
+        let fresh = store.create_task(&started_meta()).expect("create task");
+        let event = generate_title(
+            &TitleMockProvider {
+                deltas: vec!["不该出现的标题"],
+            },
+            &store,
+            &fresh.id,
+            &config,
+            &cancel,
+            None,
+            Some(&|_title: &str| panic!("on_title must not fire without input")),
+        )
+        .await
+        .expect("generate");
+        assert!(event.is_none());
+    }
+
+    #[tokio::test]
+    async fn on_title_fires_with_the_fallback_when_the_model_output_is_empty() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let created = store.create_task(&started_meta()).expect("create task");
+        let config = TitleConfig::default();
+        let cancel = CancellationToken::new();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = seen.clone();
+
+        let event = generate_title(
+            &TitleMockProvider { deltas: vec![] },
+            &store,
+            &created.id,
+            &config,
+            &cancel,
+            Some("帮我看看这个 bug"),
+            Some(&move |title: &str| record.lock().unwrap().push(title.to_string())),
+        )
+        .await
+        .expect("generate title");
+
+        let expected = fallback_title(
+            "帮我看看这个 bug",
+            config.fallback_max_words,
+            config.fallback_max_bytes,
+        );
+        assert_eq!(seen.lock().unwrap().as_slice(), &[expected.clone()]);
+        let event = event.expect("a fallback title event was appended");
+        let EventKind::TitleGenerated(generated) = &event.kind else {
+            panic!("expected TitleGenerated, got {:?}", event.kind);
+        };
+        assert!(matches!(generated.source, TitleSource::Fallback));
+        assert_eq!(generated.title, expected);
     }
 }

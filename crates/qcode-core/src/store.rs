@@ -613,9 +613,18 @@ impl SessionStore {
             file.sync_all()?;
         }
         // The index is a cache: a failure must never fail a session write.
+        // 索引 last_seq 是 UI 侧 `(id, last_seq)` 缓存（task_cache / title_cache /
+        // scheduled_cache）的失效信号，必须覆盖**回合外**修改 Task 聚合的事件：
+        // 改 roots（RootsChanged）、重命名（TaskRenamed）、标题落盘（TitleGenerated）。
+        // 只靠 SessionStarted/TurnEnded 的话，添加文件夹/改名后 UI 缓存命中旧
+        // 条目，侧栏永远看不到新内容（575a915 引入的缓存就栽在这里）。
         if matches!(
             &event.kind,
-            EventKind::SessionStarted(_) | EventKind::TurnEnded(_)
+            EventKind::SessionStarted(_)
+                | EventKind::TurnEnded(_)
+                | EventKind::TitleGenerated(_)
+                | EventKind::RootsChanged(_)
+                | EventKind::TaskRenamed(_)
         ) && let Err(err) = self.index_event(event)
         {
             tracing::warn!(%err, session = %event.session, "failed to update session index");
@@ -976,6 +985,17 @@ impl SessionStore {
                         ended.cost_usd,
                         event.session,
                     ],
+                )?;
+            }
+            EventKind::TitleGenerated(_)
+            | EventKind::RootsChanged(_)
+            | EventKind::TaskRenamed(_) => {
+                // 只推进 last_seq、不改 last_active：这些是回合外的收尾写
+                // （标题落盘 / 改 roots / 重命名），「活动」仍由回合决定，
+                // 避免它们让侧栏会话意外重排。
+                conn.execute(
+                    "UPDATE sessions SET last_seq = ?1 WHERE id = ?2",
+                    params![event.seq, event.session],
                 )?;
             }
             // Any event is activity: a user message, an answer, a tool call or
@@ -1771,6 +1791,75 @@ mod tests {
         );
         // 生成标题不动 Task 聚合：`task()` 仍无标题，用户重命名语义不受污染。
         assert_eq!(store.task(&created.id).expect("task").title(), None);
+        // 标题事件推进索引 last_seq：UI 侧以 (id, last_seq) 为键的标题缓存
+        // 因此失效，落盘后刷新必然重算并显示模型标题。
+        let before = store
+            .list()
+            .expect("list")
+            .iter()
+            .find(|s| s.id == created.id)
+            .map(|s| s.last_seq)
+            .expect("session listed");
+        store
+            .append_title_generated(
+                &created.id,
+                "又一条标题".to_string(),
+                vec![3],
+                TitleSource::Auto {
+                    provider: "mock".to_string(),
+                    model: "mock-1".to_string(),
+                },
+            )
+            .expect("append another title");
+        let after = store
+            .list()
+            .expect("list")
+            .iter()
+            .find(|s| s.id == created.id)
+            .map(|s| s.last_seq)
+            .expect("session listed");
+        assert!(after > before, "title event must advance index last_seq");
+    }
+
+    #[test]
+    fn roots_and_rename_advance_the_index_last_seq() {
+        // 575a915 的 (id, last_seq) 缓存假设「改 roots/重命名会推进 last_seq
+        // 自动失效」——索引必须真的推进，否则 UI 侧缓存命中旧 Task，侧栏
+        // 添加文件夹 / 改名后看不到变化。
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let created = store.create_task(&meta()).expect("create task");
+
+        let last_seq = |store: &SessionStore| {
+            store
+                .list()
+                .expect("list")
+                .iter()
+                .find(|s| s.id == created.id)
+                .map(|s| s.last_seq)
+                .expect("session listed")
+        };
+        let before = last_seq(&store);
+
+        store
+            .replace_roots(
+                &created.id,
+                vec![root("code", "/src", RootAccess::ReadWrite, true)],
+            )
+            .expect("replace roots");
+        assert!(
+            last_seq(&store) > before,
+            "RootsChanged must advance index last_seq"
+        );
+
+        let after_roots = last_seq(&store);
+        store
+            .rename_task(&created.id, "新名字".to_string())
+            .expect("rename");
+        assert!(
+            last_seq(&store) > after_roots,
+            "TaskRenamed must advance index last_seq"
+        );
     }
 
     #[test]

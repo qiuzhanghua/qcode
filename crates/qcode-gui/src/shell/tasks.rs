@@ -74,6 +74,14 @@ impl Shell {
                     tasks.iter().map(|row| row.task.id.as_str()).collect();
                 self.title_cache
                     .retain(|(id, _), _| alive.contains(id.as_str()));
+                self.title_previews
+                    .retain(|id, _| alive.contains(id.as_str()));
+                // 标题实时预览（会话标题自动生成设计）：模型已完成但尚未落盘，
+                // 叠加显示；落盘/终止后由 `TitlePreview(None)` 清除。放在改名
+                // 叠加之前——用户改名优先于自动预览。
+                for (id, title) in &self.title_previews {
+                    titles.insert(id.clone(), title.clone());
+                }
                 // 运行中改名的乐观显示：重新拉取任务时不能把新标题冲掉。
                 for (id, title) in &self.pending_task_renames {
                     titles.insert(id.clone(), title.clone());

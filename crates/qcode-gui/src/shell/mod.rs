@@ -261,6 +261,9 @@ pub(crate) struct Shell {
     /// 计算过但没标题，日志没增长就不重试）。此前每次刷新任务列表都对这类
     /// 任务重新全量读日志 + `display_title`。
     pub(crate) title_cache: std::collections::HashMap<(String, u64), Option<String>>,
+    /// 标题实时预览（会话标题自动生成设计）：`id` -> 预览标题。模型已完成但
+    /// 尚未落盘时先显示，落盘/终止后由 `TitlePreview(None)` 清除，权威刷新接管。
+    pub(crate) title_previews: std::collections::BTreeMap<String, String>,
     pub(crate) active: Option<String>,
     pub(crate) cwd: String,
     pub(crate) config_path: PathBuf,
@@ -549,6 +552,7 @@ impl Shell {
             tasks,
             titles,
             title_cache: std::collections::HashMap::new(),
+            title_previews: std::collections::BTreeMap::new(),
             active,
             cwd,
             round_hint_dismissed_tasks,
@@ -794,6 +798,24 @@ impl Shell {
                 }
                 // 会话标题自动生成后任务行上的标题变了：刷新列表并重绘。
                 UiEvent::TasksChanged => {
+                    self.refresh_tasks();
+                    repaint = true;
+                    continue;
+                }
+                // 标题实时预览（会话标题自动生成设计）：模型已生成但尚未落盘，
+                // 先显示预览；`None` 清除（生成终止或已落盘，权威刷新接管）。
+                // 必须连同 `refresh_tasks` 一起重建 `titles`——侧栏渲染读的是
+                // `self.titles`，只插 `title_previews` 而不刷新的话，预览永远
+                // 进不了侧栏，得等回合结束那次刷新才显示（标题还是"生成得很晚"）。
+                UiEvent::TitlePreview { session, title } => {
+                    match title {
+                        Some(title) => {
+                            self.title_previews.insert(session.clone(), title.clone());
+                        }
+                        None => {
+                            self.title_previews.remove(session);
+                        }
+                    }
                     self.refresh_tasks();
                     repaint = true;
                     continue;

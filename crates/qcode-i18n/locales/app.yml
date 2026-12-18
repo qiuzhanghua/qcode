@@ -1035,6 +1035,12 @@ gui:
     cannot_refresh_tasks:
       en: "cannot refresh tasks: %{0}"
       zh-CN: "刷新不了任务：%{0}"
+    # 原生路径选择器（GPUI IFileOpenDialog / osascript / zenity）自身失败，如
+    # 选中「此电脑」、库等虚拟位置时取不到文件系统路径。不能静默当取消，
+    # 否则用户分不清「没选上」还是「没显示」（`platform.rs`）。
+    picker_failed:
+      en: "path picker failed: %{0}"
+      zh-CN: "选择器出错了：%{0}"
   # 新建 / 切换任务时的提示（`shell/session.rs`）。
   session:
     no_provider:
