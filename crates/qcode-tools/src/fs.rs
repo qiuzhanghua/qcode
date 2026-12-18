@@ -61,6 +61,32 @@ fn atomic_write(path: &Path, contents: &str) -> Result<(), ToolError> {
     Ok(())
 }
 
+/// Normalize a text to the target file's dominant line ending before it is
+/// written: new files get LF; existing files keep whichever style already
+/// dominates (a CRLF file stays CRLF). Without this, an agent that emits
+/// `\r\n` (or rewrites a CRLF file wholesale) silently flips the whole
+/// file's line endings and pollutes the next diff with a full-file change.
+pub(crate) fn normalize_line_endings(path: &Path, contents: String) -> Result<String, ToolError> {
+    // Collapse to LF first, so converting back to CRLF cannot double the
+    // carriage returns into `\r\r\n`.
+    let lf = contents.replace("\r\n", "\n");
+    let keep_crlf = match std::fs::read(path) {
+        Ok(bytes) => {
+            let crlf = bytes.windows(2).filter(|window| *window == b"\r\n").count();
+            let lf_only = bytes.iter().filter(|byte| **byte == b'\n').count() - crlf;
+            crlf > lf_only
+        }
+        // 读不到（不存在/不可读）按新文件处理：LF。不可读的写盘本来
+        // 就会失败，这里只是决定行尾口径。
+        Err(_) => false,
+    };
+    if keep_crlf {
+        Ok(lf.replace('\n', "\r\n"))
+    } else {
+        Ok(lf)
+    }
+}
+
 // ---------------------------------------------------------------------------
 // read_file
 // ---------------------------------------------------------------------------
@@ -241,12 +267,14 @@ impl Tool for WriteFile {
         let target = resolved.path.clone();
         let before_path = target.clone();
         let before = blocking(move || Ok(crate::diff::read_source(&before_path))).await?;
+        // 落盘前统一行尾（新文件 LF，已有文件保持现有风格），diff 基于
+        // 规范化后的内容计算，避免模型输出 `\r\n` 时整文件行尾翻转。
+        let contents = normalize_line_endings(&target, args.content)?;
         let diff = crate::diff::file(
             &path::diff_path(&resolved),
             before.as_deref(),
-            Some(&args.content),
+            Some(&contents),
         );
-        let contents = args.content;
         let written = contents.len();
         blocking(move || atomic_write(&target, &contents)).await?;
         Ok(ToolOutput::ok(
@@ -353,6 +381,9 @@ impl Tool for EditFile {
         } else {
             original.replacen(&args.old_string, &args.new_string, 1)
         };
+        // 替换文本可能自带 `\r\n`：写盘前统一到文件现有行尾，diff 也是
+        // 规范化后的内容，替换本身不会再把文件的行尾翻一遍。
+        let updated = normalize_line_endings(path, updated)?;
         let diff = crate::diff::file(&path::diff_path(&resolved), Some(&original), Some(&updated));
         let write_path = path.clone();
         blocking(move || atomic_write(&write_path, &updated)).await?;
@@ -444,5 +475,43 @@ impl Tool for ListDir {
             images: Vec::new(),
             diff: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_files_get_lf() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("new.txt");
+        assert_eq!(
+            normalize_line_endings(&path, "a\r\nb\r\n".to_string()).unwrap(),
+            "a\nb\n"
+        );
+    }
+
+    #[test]
+    fn existing_crlf_files_stay_crlf() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("crlf.txt");
+        std::fs::write(&path, "one\r\ntwo\r\n").unwrap();
+        // 输入混用行尾：统一到文件现有的 CRLF，且不能翻成 \r\r\n。
+        assert_eq!(
+            normalize_line_endings(&path, "a\r\nb\nc".to_string()).unwrap(),
+            "a\r\nb\r\nc"
+        );
+    }
+
+    #[test]
+    fn existing_lf_files_are_not_flipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lf.txt");
+        std::fs::write(&path, "one\ntwo\n").unwrap();
+        assert_eq!(
+            normalize_line_endings(&path, "a\r\nb\n".to_string()).unwrap(),
+            "a\nb\n"
+        );
     }
 }

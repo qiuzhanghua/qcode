@@ -650,7 +650,14 @@ fn commit(ops: Vec<PlannedOp>) -> Result<(String, Option<ToolDiff>), ToolError> 
     let mut changed = Vec::with_capacity(ops.len());
 
     for (index, op) in ops.into_iter().enumerate() {
-        if let Some(diff) = crate::diff::file(&op.path, op.before.as_deref(), op.content.as_deref())
+        // 落盘前统一行尾（新文件 LF，已有文件保持现有风格）：patch 自带
+        // 的行尾与文件不一致时，diff 按规范化后的内容计算，写盘也不会把
+        // 文件的行尾整文件翻转。
+        let content = match op.content {
+            Some(text) => Some(crate::fs::normalize_line_endings(&op.target, text)?),
+            None => None,
+        };
+        if let Some(diff) = crate::diff::file(&op.path, op.before.as_deref(), content.as_deref())
         {
             changed.push(diff);
         }
@@ -661,7 +668,7 @@ fn commit(ops: Vec<PlannedOp>) -> Result<(String, Option<ToolDiff>), ToolError> 
                 .and_then(|name| name.to_str())
                 .unwrap_or("file")
         ));
-        if let Some(content) = &op.content {
+        if let Some(content) = &content {
             if let Some(parent) = op.target.parent() {
                 std::fs::create_dir_all(parent)?;
             }
@@ -669,10 +676,10 @@ fn commit(ops: Vec<PlannedOp>) -> Result<(String, Option<ToolDiff>), ToolError> 
         }
         staged.push(StagedOp {
             target: op.target,
-            temp: op.content.as_ref().map(|_| temp),
+            temp: content.as_ref().map(|_| temp),
             backup: None,
             existed: op.existed,
-            delete: op.content.is_none(),
+            delete: content.is_none(),
         });
     }
 
