@@ -497,12 +497,12 @@ pub struct ContextConfig {
 }
 
 fn default_context_window() -> u64 {
-    128_000
+    512_000
 }
 
 /// 运行窗口：显式 `[context] window_tokens` 优先且不超模型能力（模型声明的
 /// `context_window` 是硬上限，超了会被 provider 拒收）；未配置时取模型能力；
-/// 两者都缺才落到默认 128000。
+/// 两者都缺才落到默认 512000。
 pub fn effective_context_window(
     window_tokens: Option<u64>,
     model_context_window: Option<u64>,
