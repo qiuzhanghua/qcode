@@ -657,8 +657,7 @@ fn commit(ops: Vec<PlannedOp>) -> Result<(String, Option<ToolDiff>), ToolError> 
             Some(text) => Some(crate::fs::normalize_line_endings(&op.target, text)?),
             None => None,
         };
-        if let Some(diff) = crate::diff::file(&op.path, op.before.as_deref(), content.as_deref())
-        {
+        if let Some(diff) = crate::diff::file(&op.path, op.before.as_deref(), content.as_deref()) {
             changed.push(diff);
         }
         let temp = op.target.with_file_name(format!(

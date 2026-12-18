@@ -972,6 +972,13 @@ impl Shell {
         }
         let entity = cx.entity();
         let drop_entity = cx.entity();
+        // 对话展示框列（transcript-scroll）的窗口 bounds。滚轮事件落在
+        // rail / 浮动按钮 / 输入框等非对话区时，会冒泡到右侧内容区容器；
+        // 这里记录对话列的 bounds，用于把这些滚轮事件转发回对话内容。
+        let transcript_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> =
+            std::rc::Rc::new(std::cell::Cell::new(None));
+        let tb_for_prepaint = transcript_bounds.clone();
+        let tb_for_scroll = transcript_bounds.clone();
         let theme = cx.theme();
         let popover = theme.popover;
         let border = theme.border;
@@ -1043,6 +1050,26 @@ impl Shell {
             .min_w_0()
             .pl(px(MAIN_PAD_L))
             .pr(px(MAIN_PAD_R))
+            // 整个右侧内容区绑定滚轮事件：wheel 落在 rail / 浮动按钮 /
+            // 输入框等任何区域时，事件冒泡到这里（对话展示框自己的滚轮
+            // 由 MessageScroller 处理并停止冒泡，不会到达这里）。响应的
+            // 是对话内容：把滚轮事件转发到对话展示框列内，让 MessageScroller
+            // 滚动对话内容。
+            .on_scroll(move |event, window, _cx| {
+                if let Some(bounds) = tb_for_scroll.get() {
+                    let forwarded = ScrollEvent {
+                        position: bounds.center(),
+                        delta: event.delta,
+                        modifiers: event.modifiers,
+                        touch_phase: event.touch_phase,
+                        source: event.source,
+                    };
+                    window.refresh();
+                    window.on_next_frame(move |window, cx| {
+                        window.dispatch_event(PlatformInput::Scroll(forwarded), cx);
+                    });
+                }
+            })
             .child(header)
             .child({
                 let rail = self.render_turn_rail(window, cx);
@@ -1063,6 +1090,7 @@ impl Shell {
                     .on_children_prepainted(move |bounds, _window, _cx| {
                         if let Some(scroll) = bounds.first() {
                             measured.set(scroll.size.height.as_f32());
+                            tb_for_prepaint.set(Some(*scroll));
                         }
                     })
                     .child(
