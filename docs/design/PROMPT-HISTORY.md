@@ -29,17 +29,22 @@
 
 > 只要草稿不为空，则不能滚动翻阅历史问题，也就是只能在输入框中动，
 > 保证上下键优先处理的是输入框中的内容；当输入框中没有内容时才能翻阅历史。
+>
+> 补充（2026-12-18）：调出历史后，只要用户编辑过这条历史，也视为用户输入
+> 而不是历史——此时上下键回到「只在输入框内移动光标」；未编辑的回显条目
+> 带「标记」，上下键继续翻阅历史。
 
 据此，Up/Down 的行为矩阵：
 
 | 草稿 | Up / Down 行为 |
 | --- | --- |
 | 空 | 翻历史（Up 上一条，Down 下一条；越界 clamp） |
-| 非空且多行 | 输入框内移光标（MoveUp / MoveDown） |
-| 非空且单行 | **无操作**（现状是滚动 transcript，本设计移除） |
+| 未编辑的历史回显（带标记） | 继续翻历史 |
+| 用户输入（新输入或编辑过的回显） | 输入框内移光标（多行跨行；单行无效果） |
 
-> 注意：非空单行从「滚动 transcript」改为「无操作」，是行为变化。滚动保留在
-> Ctrl-U / Ctrl-D（TUI 已有；GUI 若没有需补上，见 GUI 节）。
+> 标记 = 历史游标（`history_cursor > 0`）。任何「改动文本」的编辑清除标记
+> （TUI 在 `handle_input` 中按 `InputEvent::changes_text()` 判定；GUI 在输入框
+> 的 `Change` 事件里比对当前值是否仍是回显条目）。仅移动光标不清标记。
 
 ## 数据层（`crates/qcode-ui-state`）
 
@@ -66,38 +71,38 @@ pub fn prompt_history(&self) -> Vec<&str>;
 改动点：`crates/qcode-ui-state/src/app.rs` 的 `handle_action`（`AppAction::Up` /
 `AppAction::Down` 分支，当前约 267–282 行）。
 
-**新逻辑**：
+**新逻辑**（2026-12-18 定稿：回显条目带标记，编辑后清除）：
 
 ```rust
 AppAction::Up => {
-    if self.composer.is_empty() {
-        self.history_back(1);          // 上一条
-    } else if self.composer.line_count() > 1 {
-        self.composer.apply(InputEvent::MoveUp);
-    } // 非空单行：无操作
+    if self.composer.is_empty() || self.history_cursor > 0 {
+        self.history_step(-1);           // 上一条
+    } else {
+        self.composer.apply(InputEvent::MoveUp);   // 用户输入：只移光标
+    }
     None
 }
 AppAction::Down => {
-    if self.composer.is_empty() {
-        self.history_forward(1);       // 下一条
-    } else if self.composer.line_count() > 1 {
-        self.composer.apply(InputEvent::MoveDown);
-    } // 非空单行：无操作
+    if self.composer.is_empty() || self.history_cursor > 0 {
+        self.history_step(1);            // 下一条
+    } else {
+        self.composer.apply(InputEvent::MoveDown); // 用户输入：只移光标
+    }
     None
 }
 ```
 
-**历史游标**：`App` 新增 `history_cursor: usize`（语义：`prompt_history()` 的
-下标，`0` = 最新一条；`== len()` = 回到空输入框）。TUI 只有一个输入框，游标放
-`App` 即可，GUI 每任务一个 `App` 实例天然隔离。
+**历史游标**：`App` 新增 `history_cursor: usize`（语义：`0` = 空输入框；
+`k > 0` 显示 `prompt_history()[k - 1]`；`== len()` = 翻到最深一条，再 Up clamp）。
+TUI 只有一个输入框，游标放 `App` 即可，GUI 每任务一个 `App` 实例天然隔离。
 
-- `history_back(1)`：`cursor = (cursor + 1).min(len)`，然后把 `composer` 设为
-  `prompt_history()[cursor]`（`cursor == len` 时清空输入框）。
-- `history_forward(1)`：`cursor = cursor.saturating_sub(1)`，同样回填
-  `composer`。
-- **任何输入事件（`InputEvent::Insert` 等）重置 `history_cursor = len()`**：
-  翻阅中开始打字，游标回到最新位置，避免「翻到旧问题后继续 Up 又跳到更旧」
-  的错乱。`handle_input` 里 `self.composer.apply(event)` 前重置。
+- `history_step(dir)`：`cursor = (cursor + dir).min(len)` / `saturating_sub(1)`，
+  然后把 `composer` 设为 `prompt_history()[cursor - 1]`（`cursor == 0` 时清空
+  输入框）。
+- **回显条目带标记（`cursor > 0`），上下键继续翻历史，直到用户改动文本或提交**。
+  改动文本（`InputEvent::changes_text()` 的事件：输入/删除/粘贴/换行）重置
+  `history_cursor = 0`——编辑过的回显视为用户输入；仅移动光标不清标记。
+  `handle_input` 里 `self.composer.apply(event)` 前判定。
 
 **TUI 滚动**：保留 `AppAction::PageUp / PageDown`（`scroll ±= SCROLL_STEP`）与
 `ScrollToTail`；Ctrl-U/Ctrl-D 若映射到 PageUp/PageDown 则行为不变（keys.rs 需
@@ -106,11 +111,13 @@ AppAction::Down => {
 **TUI 测试**：`crates/qcode-ui-state/src/tests.rs` 已有 `handle_action` 的测试
 辅助（`"up" / "down"`），补充：
 
-- 空草稿 + 历史 2 条：Up → 最新；Up → 更旧；Down → 回到最新；Down → 空输入框；
-  再 Down → 保持空（clamp）。
-- 非空单行：Up/Down 不滚动（`scroll` 不变）。
+- 空草稿 + 历史 2 条：Up → 最新；Up → 更旧；Up → clamp；Down → 回到最新；
+  Down → 空输入框；再 Down → 保持空（clamp）。
+- 非空单行：Up/Down 不滚动（`scroll` 不变）、不动内容。
 - 非空多行：Up/Down 移光标（`composer` 光标变化）。
-- 翻阅中插入字符：游标重置。
+- 回显历史后插入字符：标记清除，再 Up/Down 只移光标、不覆盖草稿。
+- 编辑回显内容后：不再翻历史（回归用例）。
+- 翻阅中仅移动光标：标记保留，继续翻历史。
 
 ## GUI（`crates/qcode-gui`）
 
@@ -140,30 +147,31 @@ AppAction::Down => {
 
 2. `lib.rs`（actions 宏）新增 `HistoryUp` / `HistoryDown`。
 
-3. 根视图（`render/mod.rs`）`.on_action` 注册两个 handler：
+3. 根视图（`render/mod.rs`）`.on_action` 注册两个 handler，统一走
+   `Shell::prompt_history_step`（`session.rs`，2026-12-18 定稿）：
 
    ```rust
-   .on_action(cx.listener(|shell, _action: &HistoryUp, window, cx| {
-       if shell.is_chat_composer_focused(cx) && shell.ui.input.read(cx).value().is_empty() {
-           shell.prompt_history_back(window, cx);
-       } else {
-           window.dispatch_action(Box::new(gpui_kit::base::actions::MoveUp), cx);
-       }
+   .on_action(cx.listener(|this, _: &HistoryUp, window, cx| {
+       this.prompt_history_step(-1, window, cx);
    }))
    ```
 
-   判断「焦点在聊天 composer」：`shell.ui.input.focus_handle(cx).is_focused()`
-   （`ui.input` 是聊天输入框的 `InputState`）。非聊天输入框（设置/搜索）焦点
-   不在此，走转发分支，行为不变。
+   `prompt_history_step` 判定：焦点在聊天 composer 且（草稿为空或当前内容仍是
+   未编辑的回显条目、`prompt_history_cursor > 0`）→ 翻历史；否则把
+   `MoveUp/MoveDown` 派发给焦点元素（用户输入移光标、设置/搜索输入框保持原
+   行为）。非聊天输入框（设置/搜索）焦点不在此，走转发分支，行为不变。
 
-4. **转发**：非聊天输入框 / 草稿非空时 `window.dispatch_action(Box::new(MoveUp/MoveDown), cx)`
+4. **转发**：草稿是用户输入时 `window.dispatch_action(Box::new(MoveUp/MoveDown), cx)`
    手动派发 gpui 的原始 action，保持光标移动。`dispatch_action` 按 action 类型
    派发到 `on_action` 处理器，不重新走 keystroke 绑定，**无递归**。
 
-5. `Shell` 新增 `prompt_history_cursor: usize`（语义同 TUI）。翻历史回填
-   composer：`shell.ui.input.update(cx, |input, cx| input.set_value(text, window, cx))`；
-   越界 clamp；`cursor == len` 清空。**提交成功（`send_prompt`）后重置 cursor**，
-   或在 `send_prompt` 里任何输入发生时重置。
+5. `Shell` 新增 `prompt_history_cursor: usize`（语义同 TUI：`0` = 空输入框；
+   `k > 0` 显示 `prompt_history()[k - 1]`）。翻历史回填 composer：
+   `shell.ui.input.update(cx, |input, cx| input.set_value(text, window, cx))`；
+   越界 clamp；`cursor == 0` 清空。**提交成功（`send_prompt`）后重置 cursor**。
+   标记清除：composer 输入框的 `Change` 事件里比对当前值是否仍是回显条目
+   （`task_ui.rs` 的 `input_subscription`），不是则 `prompt_history_cursor = 0`——编辑过
+   的回显视为用户输入。
 
 6. **Ctrl-U/Ctrl-D 滚动**：GUI 若无滚动 transcript 的快捷键，本设计补上
    （`PageUp/PageDown` 或 `ctrl-u/ctrl-d` 绑到现有滚动 action，见实现计划核对）。
@@ -182,9 +190,9 @@ AppAction::Down => {
 - `/rollback` 回滚掉的 turn：`blocks` 已被回滚剔除，自然不进历史。
 - 多任务（GUI）：每个任务的 `TaskUi.app` 独立，各翻各的历史。TUI 单会话。
 - 翻阅中的回填会替换整个草稿，光标置于末尾。
-- 历史条目为多行文本时，回填后 Up/Down 进入「非空多行」分支移光标，不再翻
-  历史——与 shell 的「回填后 Up 继续翻更旧」不同，但这是用户明确要求的规则
-  （草稿非空即锁死输入框），**接受此差异**。
+- 回填的历史条目带「标记」（`history_cursor > 0`），Up/Down 继续翻历史直到
+  编辑或提交；与 shell 的「回填后 Up 继续翻更旧」一致。一旦用户改动文本
+  （输入、删除、粘贴等），标记清除，内容视为用户输入，上下键只移光标。
 
 ## 测试
 

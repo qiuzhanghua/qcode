@@ -217,8 +217,11 @@ impl App {
         }
         // Typing while scrolled up returns to the live tail.
         self.scroll = 0;
-        // 开始输入：历史游标回到 0（空输入框），避免翻阅中打字错乱。
-        self.history_cursor = 0;
+        // 编辑（真正改动文本）清除历史标记：被编辑过的历史回显视为用户输入，
+        // 上下键不再翻历史；仅移动光标不清标记，翻阅可继续（PROMPT-HISTORY）。
+        if event.changes_text() {
+            self.history_cursor = 0;
+        }
         self.composer.apply(event);
         None
     }
@@ -269,22 +272,22 @@ impl App {
                 self.scroll = self.scroll.saturating_sub(SCROLL_STEP);
                 None
             }
-            // Up：多行草稿移光标；否则翻历史（无历史时 history_step 内部 return，无操作）。
-            // Down：多行草稿移光标；空草稿或翻历史中（cursor>0）翻历史；
-            // 用户刚输入的单行草稿（cursor==0 且非空）不动，避免 Down 清空草稿。
+            // Up/Down：草稿为空或当前是未编辑的历史回显（游标>0）→ 翻历史（越界
+            // clamp）；草稿是用户输入（新输入或编辑过的回显，游标==0）→ 只在输入框
+            // 内移光标（多行跨行移动，单行 move_vertical 无效果）。
             AppAction::Up => {
-                if self.composer.line_count() > 1 {
-                    self.composer.apply(InputEvent::MoveUp);
-                } else {
+                if self.composer.is_empty() || self.history_cursor > 0 {
                     self.history_step(-1);
+                } else {
+                    self.composer.apply(InputEvent::MoveUp);
                 }
                 None
             }
             AppAction::Down => {
-                if self.composer.line_count() > 1 {
-                    self.composer.apply(InputEvent::MoveDown);
-                } else if self.composer.is_empty() || self.history_cursor > 0 {
+                if self.composer.is_empty() || self.history_cursor > 0 {
                     self.history_step(1);
+                } else {
+                    self.composer.apply(InputEvent::MoveDown);
                 }
                 None
             }

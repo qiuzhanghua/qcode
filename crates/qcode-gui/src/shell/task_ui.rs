@@ -162,15 +162,33 @@ impl TaskUi {
                 if shell.ui.id != id {
                     return;
                 }
-                if matches!(
-                    event,
+                match event {
+                    InputEvent::Change => {
+                        // 用户在输入框内编辑：若当前内容不再是回显的历史条目，清除
+                        // 翻历史标记——编辑过的历史视为用户输入，上下键不再翻历史
+                        // （PROMPT-HISTORY：仅编辑清除标记，回显内容本身保留标记）。
+                        let cursor = shell.ui.prompt_history_cursor;
+                        if cursor > 0 {
+                            let value = shell.ui.input.read(cx).value();
+                            let is_echo = shell
+                                .ui
+                                .app
+                                .prompt_history()
+                                .get(cursor - 1)
+                                .is_some_and(|entry| *entry == value.as_str());
+                            if !is_echo {
+                                shell.ui.prompt_history_cursor = 0;
+                            }
+                        }
+                    }
                     InputEvent::PressEnter {
                         secondary: false,
-                        shift: false
+                        shift: false,
+                    } => {
+                        shell.pending_send = true;
+                        cx.notify();
                     }
-                ) {
-                    shell.pending_send = true;
-                    cx.notify();
+                    _ => {}
                 }
             });
         Self {

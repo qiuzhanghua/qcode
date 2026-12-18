@@ -2050,7 +2050,7 @@ fn prompt_history_skips_scheduled_and_question_replies() {
 #[test]
 fn empty_draft_up_down_walks_history_and_clamps() {
     let mut app = app_with_history("first", "second");
-    // 草稿为空：Up 回显最新一条。
+    // 草稿为空：Up 回显最新一条（带历史标记，可继续翻阅）。
     assert_eq!(press(&mut app, "up"), None);
     assert_eq!(app.composer.text(), "second");
     // 再 Up：更旧一条。
@@ -2073,7 +2073,7 @@ fn empty_draft_up_down_walks_history_and_clamps() {
 #[test]
 fn nonempty_single_line_draft_up_down_does_not_scroll() {
     // 无历史时：非空单行草稿 Up/Down 不滚动 transcript、不动内容
-    // （翻历史只在有历史或空草稿时发生，见 typing_after_walking_history_resets_cursor）。
+    // （翻历史只在空草稿时发生，见 nonempty_draft_up_down_does_not_walk_history）。
     let mut app = App::new("mock", "mock-1");
     app.composer
         .apply(InputEvent::InsertStr("draft".to_string()));
@@ -2082,6 +2082,23 @@ fn nonempty_single_line_draft_up_down_does_not_scroll() {
     press(&mut app, "down");
     assert_eq!(app.scroll, 5, "非空单行草稿不滚动 transcript");
     assert_eq!(app.composer.text(), "draft", "非空单行草稿不动内容");
+}
+
+#[test]
+fn nonempty_draft_up_down_does_not_walk_history() {
+    // 回归（用户设计）：草稿非空时上下键只在输入框内移动光标，不翻阅历史；
+    // 只有空草稿才翻历史。单行草稿 move_vertical 无效果，草稿必须保持原样。
+    let mut app = app_with_history("first", "second");
+    app.composer
+        .apply(InputEvent::InsertStr("draft".to_string()));
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "draft", "非空草稿不被历史条目覆盖");
+    press(&mut app, "down");
+    assert_eq!(app.composer.text(), "draft");
+    // 清空后再 Up：才回到翻历史（回显最新一条）。
+    app.composer.apply(InputEvent::Clear);
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "second");
 }
 
 #[test]
@@ -2101,13 +2118,46 @@ fn nonempty_multi_line_draft_up_down_moves_cursor() {
 #[test]
 fn typing_after_walking_history_resets_cursor() {
     let mut app = app_with_history("first", "second");
-    press(&mut app, "up"); // 回显 "second"
-    press(&mut app, "up"); // 回显 "first"
+    // 空草稿 Up 回显最新，再 Up 更旧（回显内容带标记，可连续翻）。
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "second");
+    press(&mut app, "up");
     assert_eq!(app.composer.text(), "first");
-    // 开始打字：历史游标重置（再 Up 应从最新开始，而不是停在 first 的上一格）。
+    // 开始打字：历史标记清除，草稿视为用户输入——再 Up 只移光标、不翻历史。
     press(&mut app, "x");
     press(&mut app, "up");
-    assert_eq!(app.composer.text(), "second", "打字后 Up 回到最新一条");
+    assert_eq!(app.composer.text(), "firstx", "打字后 Up 不再翻历史");
+    // 清空后再 Up：从最新一条开始翻阅。
+    app.composer.apply(InputEvent::Clear);
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "second", "重新翻历史从最新开始");
+}
+
+#[test]
+fn editing_a_recalled_history_entry_stops_the_walk() {
+    // 用户明确要求：调出历史后只要编辑过它，就视为用户输入，上下键不再翻历史。
+    let mut app = app_with_history("first", "second");
+    press(&mut app, "up"); // 回显 "second"（带标记）
+    press(&mut app, "up"); // 连续翻到 "first"（带标记）
+    assert_eq!(app.composer.text(), "first");
+    // 编辑回显内容：标记清除，再 Up/Down 只在输入框内动。
+    press(&mut app, "x");
+    press(&mut app, "up");
+    assert_eq!(app.composer.text(), "firstx", "编辑过的历史不再被覆盖");
+    press(&mut app, "down");
+    assert_eq!(app.composer.text(), "firstx");
+}
+
+#[test]
+fn cursor_movement_keeps_the_history_walk() {
+    // 仅移动光标不算编辑，不打断翻阅（PROMPT-HISTORY：编辑才清除标记）。
+    let mut app = app_with_history("first", "second");
+    press(&mut app, "up"); // 回显 "second"（带标记）
+    app.handle_input(InputEvent::MoveLeft); // 只移动光标
+    press(&mut app, "up"); // 仍继续翻历史
+    assert_eq!(app.composer.text(), "first");
+    press(&mut app, "down");
+    assert_eq!(app.composer.text(), "second");
 }
 
 #[test]

@@ -394,10 +394,11 @@ impl Shell {
 
     /// Up/Down history walk or cursor-move forwarding (HistoryUp/HistoryDown handler).
     ///
-    /// Focus on the chat composer: single-line draft Up walks history (empty draft or
-    /// cursor>0 both walk; no-op when there is no history). Down walks only when the
-    /// draft is empty or we are mid-walk (cursor>0), so a freshly typed single-line
-    /// draft is not cleared by Down. Multi-line drafts dispatch MoveUp/MoveDown.
+    /// Focus on the chat composer: an empty draft, or a draft that still holds an
+    /// unedited recalled history entry (prompt_history_cursor > 0), walks history
+    /// (Up older, Down newer, clamped at both ends; no-op when there is no
+    /// history). Editing the recalled entry clears the marker, so a user-typed
+    /// draft only moves the cursor inside the input box (PROMPT-HISTORY §触发规则).
     /// Focus elsewhere: forward MoveUp/MoveDown to the focused element.
     pub(crate) fn prompt_history_step(
         &mut self,
@@ -423,30 +424,28 @@ impl Shell {
             return;
         }
         let value = self.ui.input.read(cx).value();
-        if value.contains('\n') {
-            // Multi-line draft: move the cursor.
+        let cursor = self.ui.prompt_history_cursor;
+        if cursor == 0 && !value.trim().is_empty() {
+            // 用户输入（新输入或编辑过的历史回显，标记已清除）：上下键只在输入框
+            // 内移动光标，不翻阅历史。
             if dir < 0 {
                 composer_focus.dispatch_action(&gpui_kit::base::input::MoveUp, window, cx);
             } else {
                 composer_focus.dispatch_action(&gpui_kit::base::input::MoveDown, window, cx);
-                return;
             }
+            return;
         }
-        // Single-line draft: Up walks unconditionally; Down walks only when the draft
-        // is empty or we are already mid-walk (cursor>0).
-        let empty = value.trim().is_empty();
-        if dir > 0 && !empty && self.ui.prompt_history_cursor == 0 {
-            return; // Freshly typed single-line draft: Down does nothing, avoids clearing.
-        }
+        // 草稿为空，或当前内容仍是未编辑的历史回显（游标 > 0，见任务换入时订阅的
+        // Change 清除标记）：翻阅历史（Up 上一条，Down 下一条；越界 clamp）。
         let history = self.ui.app.prompt_history();
         let len = history.len();
         if len == 0 {
             return; // No history, no-op.
         }
         let target = if dir < 0 {
-            (self.ui.prompt_history_cursor + 1).min(len)
+            (cursor + 1).min(len)
         } else {
-            self.ui.prompt_history_cursor.saturating_sub(1)
+            cursor.saturating_sub(1)
         };
         self.ui.prompt_history_cursor = target;
         // Fetch the text to echo first (borrows app blocks), then edit the input, so the
