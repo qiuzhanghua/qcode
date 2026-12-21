@@ -14,6 +14,7 @@ use crate::{
 };
 use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::ElementExt as _;
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::InteractiveElementExt as _;
@@ -245,7 +246,7 @@ impl Render for Shell {
                         // Only when there is text to select: the transcript is
                         // the only selectable surface in this window, and the
                         // composer's own Cmd+A never reaches here.
-                        gpui_kit::base::TextSelection::select_all(window, cx);
+                        select_all_transcript(window, cx);
                     }
                 }
             })
@@ -478,6 +479,12 @@ impl Shell {
             .min((bounds.size.width.as_f32() - width - 8.0).max(0.0));
         div()
             .id("transcript-context-menu")
+            // 点菜单项时，gpui-base 的窗口级选中会在左键按下（capture 阶段）
+            // 清掉现有文本选中（prepare_for_mouse_down），菜单项的复制/全选
+            // 于是读到空选中、什么都不做（键盘快捷键没有这次按下，所以没事）。
+            // `keep_text_selection` 把整个菜单标记为「作用于选中」的区域：
+            // 按在菜单上既不清选中也不开新选中，on_click 里仍能读到原选中。
+            .keep_text_selection("ctx-menu-keep-region")
             .absolute()
             .left(px(x))
             .top(px(menu.y))
@@ -514,7 +521,7 @@ impl Shell {
                 qcode_i18n::tr("gui.edit.menu.select_all"),
                 qcode_i18n::tr("gui.edit.menu.key_select_all"),
                 Box::new(|_this, window, cx| {
-                    gpui_kit::base::TextSelection::select_all(window, cx);
+                    select_all_transcript(window, cx);
                 }),
             ))
             .into_any_element()
@@ -1231,6 +1238,22 @@ fn copy_selection(window: &mut Window, cx: &mut gpui_kit::App) {
     }
     cx.write_to_clipboard(ClipboardItem::new_string(text.to_string()));
     cx.stop_propagation();
+}
+
+/// 全选：把 `SelectAll` 动作派发到当前持有焦点的元素。
+///
+/// 拖选开始时 `TextView` 的 selection adapter 会把焦点交给起点所在的那段文字，
+/// 所以「右键菜单 / 快捷键全选」里 `window.focused()` 拿到的正是刚被选中的那个
+/// `TextView`，`SelectAll` 会选中它的全部文本。不再用 `TextSelection::select_all`：
+/// 那只是给触摸长按产生的选区（`touch.active`）准备的，桌面鼠标拖选永远不会
+/// 激活它，右键菜单里的「全选」因此什么都不做（ADR-0072 描述的窗口级全选在
+/// gpui-base 1.0 里已不可达）。
+fn select_all_transcript(window: &mut Window, cx: &mut gpui_kit::App) {
+    if let Some(focus) = window.focused(cx) {
+        focus.dispatch_action(&gpui_kit::base::input::SelectAll, window, cx);
+    } else {
+        gpui_kit::base::TextSelection::select_all(window, cx);
+    }
 }
 
 #[cfg(test)]

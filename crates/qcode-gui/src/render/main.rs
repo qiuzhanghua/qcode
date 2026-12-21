@@ -1056,19 +1056,28 @@ impl Shell {
             // 是对话内容：把滚轮事件转发到对话展示框列内，让 MessageScroller
             // 滚动对话内容。
             .on_scroll(move |event, window, _cx| {
-                if let Some(bounds) = tb_for_scroll.get() {
-                    let forwarded = ScrollEvent {
-                        position: bounds.center(),
-                        delta: event.delta,
-                        modifiers: event.modifiers,
-                        touch_phase: event.touch_phase,
-                        source: event.source,
-                    };
-                    window.refresh();
-                    window.on_next_frame(move |window, cx| {
-                        window.dispatch_event(PlatformInput::Scroll(forwarded), cx);
-                    });
+                let Some(bounds) = tb_for_scroll.get() else {
+                    return;
+                };
+                // 对话展示框在顶部/底部到顶时会「放弃认领」该方向的滚轮，事件
+                // 继续冒泡到这里；若不甄别来源，把它再转回展示框中心，就会形成
+                // 每帧一次的重新派发回路——顶部/底部滚轮要滚一段才真的滚、点击
+                // 还会把正在做的选中一路拉长。只转发真正落在对话列之外
+                // （rail / 浮动按钮 / 输入框）的滚轮，展示框自己的边缘事件不碰。
+                if bounds.contains(&event.position) {
+                    return;
                 }
+                let forwarded = ScrollEvent {
+                    position: bounds.center(),
+                    delta: event.delta,
+                    modifiers: event.modifiers,
+                    touch_phase: event.touch_phase,
+                    source: event.source,
+                };
+                window.refresh();
+                window.on_next_frame(move |window, cx| {
+                    window.dispatch_event(PlatformInput::Scroll(forwarded), cx);
+                });
             })
             .child(header)
             .child({
@@ -1104,15 +1113,12 @@ impl Shell {
                             .pr(px(TRANSCRIPT_PAD_R))
                             .pt(px(8.0))
                             .pb(px(32.0))
-                            // GPUI keeps a text selection live until the mouse
-                            // button-up arrives, and a wheel scroll then
-                            // drags/extends it along the pointer — so a
-                            // phantom button state (or a lost mouse-up) makes
-                            // mere scrolling select text. Cancel the selection
-                            // on scroll, the way browsers do.
-                            .on_scroll(|_, window, cx| {
-                                gpui_kit::base::TextSelection::clear(window, cx);
-                            })
+                            // gpui-base 1.0 的窗口级选中在边缘拖拽时靠合成 ScrollEvent
+                            // 做 auto-scroll；这里再挂一个 on_scroll→clear 会把正在做的
+                            // 选中清掉（滚动到顶部/底部时选中失灵）。1.0 的选中系统
+                            // 自己处理滚动与选中的关系（只在拖拽中扩展选中，完成的
+                            // 选中不会被滚动扭曲），这个 pre-1.0 时代的防御已不再需要。
+                            // 见 ADR-0051 2026-12-21 注记附近的排查记录。
                             .child(list)
                             .into_any_element(),
                     )

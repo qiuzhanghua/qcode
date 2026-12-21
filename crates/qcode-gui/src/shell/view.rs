@@ -413,7 +413,14 @@ impl Shell {
             return;
         }
         self.ui.selected_turn = Some(turn_index);
-        if let Some(unit) = self.turn_unit_index(turn_index) {
+        // 最后一轮：直接钉到对话尾部（最新内容在底部）。把这一轮的顶部钉到
+        // 视口顶会从尾部跳开——列表正跟随尾部时，视口已经在这轮内部，
+        // 点击「最底下」的刻度反而上滚一段，看起来像「跳一下」。
+        if turn_index + 1 == self.ui.app.turns.len() {
+            self.ui
+                .scroller
+                .update(cx, |state, cx| state.scroll_to_end(cx));
+        } else if let Some(unit) = self.turn_unit_index(turn_index) {
             self.ui
                 .scroller
                 .update(cx, |state, cx| state.scroll_to_item(unit, cx));
@@ -446,6 +453,11 @@ impl Shell {
 
     /// Follow the transcript scroll: when the user scrolls so a different
     /// turn reaches the viewport, that turn's rail dot becomes active.
+    ///
+    /// Called from the render path as well as the scroller observer: the view
+    /// redraws on every scroll (MessageScroller's ScrollBounce notifies the
+    /// current view per frame), so the highlight follows the scroll
+    /// continuously instead of only when the scrolled-state flips.
     pub(crate) fn sync_active_turn_from_scroll(&mut self, cx: &mut Context<Self>) {
         let state = self.ui.scroller.read(cx);
         let target = if state.is_following_tail() {
@@ -453,11 +465,17 @@ impl Shell {
             self.ui.app.turns.len().checked_sub(1)
         } else {
             let top = state.logical_scroll_top().item_ix;
-            self.ui.units.iter().skip(top).find_map(|unit| match unit {
-                DisplayUnit::Turn(index) => Some(*index),
-                DisplayUnit::Loose(_) => None,
-                DisplayUnit::Pending { .. } => None,
-            })
+            self.ui
+                .units
+                .iter()
+                .skip(top)
+                .find_map(|unit| match unit {
+                    DisplayUnit::Turn(index) => Some(*index),
+                    DisplayUnit::Loose(_) => None,
+                    DisplayUnit::Pending { .. } => None,
+                })
+                // 视口已经滚过最后一轮（落在尾部打字行/空白行）：高亮最后一轮。
+                .or_else(|| self.ui.app.turns.len().checked_sub(1))
         };
         if let Some(target) = target
             && target < self.ui.app.turns.len()

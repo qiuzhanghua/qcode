@@ -16,6 +16,11 @@ impl Shell {
         if self.ui.app.turns.len() < 2 || window.bounds().size.width.as_f32() < 900.0 {
             return div().into_any_element();
         }
+        // 滚动时高亮跟着视口走。MessageScroller 的 ScrollBounce 逐帧 notify
+        // 当前视图（Shell），所以每次滚动这里都会重渲染；在渲染里直接从
+        // scroller 的当前位置重算高亮轮次。只靠 scrolled 状态翻转的观察者
+        // 通知会在滚动中段漏掉——高亮停在原地（或只在几个刻度之间跳一下）。
+        self.sync_active_turn_from_scroll(cx);
         let total = self.ui.app.turns.len();
         let active = self.active_turn_index();
         // The rail is a ruler: every turn gets a tick, right-aligned, at a
@@ -84,6 +89,10 @@ impl Shell {
                     cx.notify();
                 }))
                 .on_click(cx.listener(move |this, _, _window, cx| {
+                    // 点刻度时顺手关掉悬停预览卡：卡片留在原地会把后续其它
+                    // 刻度的点击吞掉（见上方 offset 注释），点了就该消失。
+                    this.rail_popup = None;
+                    this.rail_popup_close_at = None;
                     this.jump_to_turn(index, cx);
                 }))
                 .child(
@@ -96,11 +105,13 @@ impl Shell {
                 );
             let popup =
                 gpui_kit::base::Popup::new(format!("rail-popup-{index}"), dot.into_any_element())
-                    // RightCenter: the popover's right edge snaps to the dot's
-                    // left centre, so the card appears on the *left* side of
-                    // the rail (over the transcript).
+                    // RightCenter + 足够大的 offset：卡片整体落在刻度条左侧。
+                    // offset 若太小，卡片会压住刻度条本身（trigger 是整行
+                    // 34px 宽，卡片右缘 = 行右缘 − offset）——卡片的 occlude
+                    // 面把下面刻度（包括正要点的那个）的点击抢走，跳到卡片
+                    // 所属的那一轮而不是被点的那一轮，整个刻度条都点不动。
                     .anchor(gpui_kit::Anchor::RightCenter)
-                    .offset(px(6.0));
+                    .offset(px(40.0));
             let popup = if show_popover {
                 popup.content(self.build_rail_popover(cx, index))
             } else {
