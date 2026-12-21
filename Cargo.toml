@@ -28,8 +28,9 @@ members = [
   # Shell detection + cwd probing shared by the terminal and `run_shell`; ADR-0064.
   "crates/qcode-shell",
   # Patched xim-ctext (upstream 0.5.1, re-badged 0.3.0); see [patch.crates-io]
-  # below and ADR-0051.
-  "vendor/xim-ctext",
+  # below and ADR-0051. gpui-kit 1.0 起链到 zed-xim-ctext（zed-xim 0.3.0 的
+  # `=0.3.0` 要求），vendor 目录随之改名，补丁内容不变。
+  "vendor/zed-xim-ctext",
 ]
 
 [patch.crates-io]
@@ -38,12 +39,15 @@ members = [
 # loop, so one `Err` is one dead window. Upstream 0.5.1 fixed the 0.3.0 crash
 # (it now decodes GB 2312, JIS X 0208/0212, KS C 5601 and the ISO 8859 sets),
 # but it documents two `Err` cases as contract and those still panic zed-xim.
-# The copy under vendor/ is 0.5.1 with exactly those two sites made lossy.
+# The copy under vendor/ is 0.5.1 with exactly those two sites made lossy,
+# re-badged as `zed-xim-ctext 0.3.0`: gpui-kit 1.0 起 zed-xim 0.3.0 要求
+# `zed-xim-ctext =0.3.0`（crates.io 那个 0.3.0 是裁剪版解码器），zed-xim 0.4.0-zed
+# 和 `xim-ctext` 已退出依赖树（2026-12-21，见 ADR-0051 注记）。
 #
-# It says `version = "0.3.0"` because zed-xim requires `^0.3.0` and cargo
+# It says `version = "0.3.0"` because zed-xim requires `=0.3.0` and cargo
 # silently ignores a patch outside the requirement — the build would succeed and
-# the Chinese-IME crash would come back. See ADR-0051's 2026-12-08 note.
-xim-ctext = { path = "vendor/xim-ctext" }
+# the Chinese-IME crash would come back. See ADR-0051's 2026-12-21 note.
+zed-xim-ctext = { path = "vendor/zed-xim-ctext" }
 # gpui-pre-windows 不再 vendored：0.3.16 起渲染管线抽到 gpui-pre-d3d11（build.rs
 # 已用 CARGO_CFG_TARGET_OS 修正 HLSL 交叉编译门控），且 WindowsWindow::drop 改为
 # 先 unregister 再异步 DestroyWindow，VSync 线程不再对已销毁句柄调用 RedrawWindow，

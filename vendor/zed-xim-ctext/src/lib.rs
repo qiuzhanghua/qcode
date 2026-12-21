@@ -7,14 +7,17 @@
 //! # qcode patch (ADR-0051)
 //!
 //! Two `return Err` sites are lossy here, because the only caller — `zed-xim`
-//! 0.4.0 — writes `xim_ctext::compound_text_to_utf8(..).expect("Encoding Error")`
+//! 0.3.0 — writes `xim_ctext::compound_text_to_utf8(..).expect("Encoding Error")`
 //! and that `.expect()` runs on the event loop, so one `Err` is one dead window:
 //!
 //! 1. a UTF-8 segment (`ESC % G` … ) whose bytes are not valid UTF-8
 //! 2. an unknown multibyte set designated to GL (`ESC $ ( X`)
 //!
-//! Everything else is upstream 0.5.1 verbatim. The exhaustive test
-//! `qcode_never_fails` is the contract: no input may return `Err`.
+//! Everything else is upstream `xim-ctext` 0.5.1 verbatim, re-badged as
+//! `zed-xim-ctext 0.3.0` to satisfy the requirement of `zed-xim 0.3.0` (the
+//! crates.io `zed-xim-ctext 0.3.0` it was published against is a trimmed
+//! decoder without the GL/GR tracking — see README.qcode.md). The exhaustive
+//! test `qcode_never_fails` is the contract: no input may return `Err`.
 
 #![no_std]
 #![allow(clippy::uninlined_format_args)]

@@ -3190,6 +3190,31 @@ fork 里那套在 0.3.0 上重写的解码器因此作废。
 **留给真机**：本文上面那段 Ubuntu + IBus 的复现步骤需要在 Linux 上重跑一遍——
 本地只能证明「解出的字符串对」，证明不了「IBus 送的字节走这条路」。
 
+**修订注记：gpui-kit 1.0，包名换成 `zed-xim-ctext`（2026-12-21）**
+
+`gpui-kit 0.13 → 1.0` 把整个 GPUI 后端换到官方 `gpui` crate 族（`gpui_platform_linux`
+替代 `gpui-pre-linux`），XIM 链路随之变成：
+
+```
+gpui_platform_linux → zed-xim 0.3.0 → zed-xim-ctext 0.3.0（crates.io）
+```
+
+`zed-xim 0.3.0` 改依赖包 **`zed-xim-ctext`**（Riey 把 xim-rs 里的解码器改名重出版），
+旧的 `zed-xim 0.4.0-zed` 与 `xim-ctext` 退出依赖图。cargo 的 `[patch.crates-io]` 按
+包名挂钩，所以 §1 那个 vendor 目录跟着改名：`vendor/xim-ctext` → `vendor/zed-xim-ctext`，
+**代码一份没换**（仍是 0.5.1 完整解码器 + 那两处有损），只是包名和版本号对准新要求
+（`zed-xim 0.3.0` 声明 `zed-xim-ctext = "=0.3.0"`，vendored Cargo.toml 写 `0.3.0`）。
+
+两点补充：
+
+- crates.io 的 `zed-xim-ctext 0.3.0` 是**裁剪解码器**：没有 GL/GR 跟踪、`ESC ( B`/`ESC ( J`
+  回 ASCII 处理和 `decode_jis_roman`，混合 CJK+ASCII 提交（搜狗日期短语）会漏 `(B`/`(J`
+  文本（乱码，不崩）；GB 2312 / JIS / KS C 5601 / ISO 8859-1…16 仍在，两处 `Err` 也仍在，
+  且 `zed-xim 0.3.0` 照旧在事件循环上 `.expect("Encoding Error")`——**所以 fork 的理由没变**。
+- 验证命令与 CI 检查同步改名：`cargo tree -e normal -p qcode-gui -i zed-xim-ctext
+  --target x86_64-unknown-linux-gnu` 必须指向 `vendor/zed-xim-ctext`；ci.yml 的
+  `zed-xim-ctext patch is in effect` 步守着这条。真机复现步骤同上，尚未在 Linux 重跑。
+
 ## ADR-0052：系统托盘——Linux 用 `ksni`，关闭最小化而不是退出（2026-10-28）
 
 **背景**

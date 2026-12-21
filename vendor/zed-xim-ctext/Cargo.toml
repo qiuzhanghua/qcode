@@ -1,15 +1,17 @@
-# qcode's copy of `xim-ctext`, MIT, from https://github.com/Riey/xim-rs.
+# qcode's copy of `zed-xim-ctext`, MIT, from https://github.com/Riey/xim-rs.
 #
 # Substituted for the crates.io copy through `[patch.crates-io]` in the
 # workspace manifest. See ADR-0051 and README.qcode.md.
 #
-# **Basis: upstream 0.5.1, re-badged `0.3.0`.** The version number is a lie and
-# it has to stay one: `zed-xim 0.4.0-zed` (the only `zed-xim` on crates.io)
-# requires `xim-ctext = "0.3.0"`, i.e. `^0.3.0 = >=0.3.0, <0.4.0`. A patch whose
-# version falls outside that range is silently *not used* — cargo only warns
-# "patch was not used in the crate graph", the build succeeds, and the GUI is
-# back to crashing on a Chinese preedit. The `xim-ctext patch is in effect` step
-# in ci.yml is what turns that silent fallback into a red run.
+# **Basis: upstream `xim-ctext` 0.5.1 (the full GL/GR decoder), re-badged
+# `zed-xim-ctext 0.3.0`.** The name and version are chosen to satisfy the
+# crates.io `zed-xim-ctext 0.3.0` (the trimmed decoder zed-xim 0.3.0 was
+# published against, required `=0.3.0`); the code here is the richer 0.5.1
+# decoder with the same two `return Err` sites made lossy. A patch whose
+# version falls outside the requirement is silently *not used* — cargo only
+# warns "patch was not used in the crate graph", the build succeeds, and the
+# GUI is back to crashing on a Chinese preedit. The `zed-xim-ctext patch is in
+# effect` step in ci.yml is what turns that silent fallback into a red run.
 #
 # Only two lines of `src/lib.rs` differ from upstream 0.5.1: both `return Err`
 # sites are lossy, because zed-xim writes
@@ -18,13 +20,13 @@
 # JIS X 0212, JIS X 0201 Katakana, ISO 8859-11 the fork's 0.3.0 rewrite had to
 # hand-roll — is upstream's.
 [package]
-name = "xim-ctext"
+name = "zed-xim-ctext"
 version = "0.3.0"
 edition = "2024"
 # 0.5.1's own floor. Well under the workspace MSRV (1.100), so the `msrv` job is
 # unaffected.
 rust-version = "1.88"
-description = "compound text en/decoder (qcode patch of 0.5.1, re-badged 0.3.0)"
+description = "compound text en/decoder (qcode patch of xim-ctext 0.5.1, re-badged zed-xim-ctext 0.3.0)"
 readme = "README.qcode.md"
 license = "MIT"
 repository = "https://github.com/Riey/xim-rs"

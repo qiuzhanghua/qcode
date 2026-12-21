@@ -229,20 +229,23 @@ pkg-config --modversion fontconfig freetype2 xcb xkbcommon xkbcommon-x11
 
 ### 中文输入（X11 / XIM）
 
-Linux GUI 的输入法走 XIM（`gpui-pre-linux` → `zed-xim`）。中文 preedit 是 GB 2312 编码的
+Linux GUI 的输入法走 XIM（`gpui_platform_linux` → `zed-xim`）。中文 preedit 是 GB 2312 编码的
 COMPOUND_TEXT，而 `zed-xim` 把解码结果 `.expect()` 在事件循环上——一个 `Err` 就是一次
 主线程 panic。上游 `xim-ctext` 0.3.0 只认 UTF-8/ISO-2022-JP（这是最初那次崩），0.5.1 已经
 修掉，但仍**把两个 `Err` 写成契约**（坏 UTF-8 段、未知多字节字符集置到 GL）。
-仓库里 vendor 的是 0.5.1 + 这两处改有损（`vendor/xim-ctext`，见 ADR-0051）：
+仓库里 vendor 的是 0.5.1 + 这两处改有损（`vendor/zed-xim-ctext`，见 ADR-0051）：
 
 ```bash
-# 确认补丁生效：输出里应是 vendor/xim-ctext 而不是 crates.io
-cargo tree -e normal -p qcode-gui -i xim-ctext --target x86_64-unknown-linux-gnu
+# 确认补丁生效：输出里应是 vendor/zed-xim-ctext 而不是 crates.io
+cargo tree -e normal -p qcode-gui -i zed-xim-ctext --target x86_64-unknown-linux-gnu
 ```
 
-`vendor/xim-ctext/Cargo.toml` 里的 `version = "0.3.0"` 是**故意写低的**：
-`zed-xim` 要求 `^0.3.0`，patch 版本落在区间外时 cargo 只 warn 一句就静默回落到
-crates.io 的 0.3.0，构建成功而崩溃回归。改版本号之前先读 ADR-0051 的 2026-12-08 注记。
+`vendor/zed-xim-ctext/Cargo.toml` 里的 `version = "0.3.0"` 是**故意写低的**：
+`zed-xim 0.3.0` 要求 `zed-xim-ctext = "0.3.0"`（精确钉版），patch 版本落在区间外时 cargo
+只 warn 一句就静默回落到 crates.io 的 0.3.0，构建成功而崩溃回归。gpui-kit 1.0 起依赖链从
+`xim-ctext` 改到 `zed-xim-ctext`（同一位作者的改名重出版，crates.io 那版是裁剪解码器）；
+vendor 目录跟着改名，代码仍是 0.5.1 完整版 + 两处有损。改版本号之前先读 ADR-0051 的
+2026-12-21 注记。
 
 IBus 需要 `XMODIFIERS=@im=ibus`（`ibus-daemon --xim`），Wayland 会话下 GPUI 走的是
 wayland 后端，不经过 XIM。

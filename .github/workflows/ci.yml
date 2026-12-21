@@ -152,13 +152,14 @@ jobs:
           cargo test -p qcode-tools --lib sandbox::tests::landlock_runtime -- --nocapture
       # ADR-0051: the GUI's XIM client decodes preedit text with
       # `xim_ctext::..expect("Encoding Error")`, which panics on the GB 2312
-      # COMPOUND_TEXT every Chinese IME sends. `vendor/xim-ctext` fixes it via
-      # [patch.crates-io]; a GPUI/zed-xim bump could silently drop the patch.
-      - name: xim-ctext patch is in effect
+      # COMPOUND_TEXT every Chinese IME sends. `vendor/zed-xim-ctext` fixes it
+      # via [patch.crates-io]; a GPUI/zed-xim bump could silently drop the patch
+      # (2026-12-21: gpui-kit 1.0 起链到 `zed-xim-ctext`，包名跟着改).
+      - name: zed-xim-ctext patch is in effect
         if: runner.os == 'Linux'
         run: |
-          cargo tree -e normal -p qcode-gui -i xim-ctext | tee /tmp/xim-tree.txt
-          grep -q 'vendor/xim-ctext' /tmp/xim-tree.txt
+          cargo tree -e normal -p qcode-gui -i zed-xim-ctext | tee /tmp/xim-tree.txt
+          grep -q 'vendor/zed-xim-ctext' /tmp/xim-tree.txt
       # ADR-0114（取代 ADR-0095 的「接进 CI」那一半）：`macos-latest` 是 arm64，
       # 所以 `x86_64-apple-darwin` 是三端里唯一没有原生编译器的目标。以前在
       # ubuntu 上用 zig 供 macOS SDK 查它——21 分钟，而且只覆盖 15/17 个 crate：
