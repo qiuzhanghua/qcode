@@ -108,6 +108,7 @@ fn tj_provider(
         extra_body: Default::default(),
         headers: Default::default(),
         images: false,
+        max_output_tokens: None,
     };
     qcode_providers::TjProvider::new(config).map_err(|error| error.to_string())
 }

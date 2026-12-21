@@ -197,6 +197,9 @@ pub struct OAuth2ProviderConfig {
     pub extra_body: serde_json::Map<String, serde_json::Value>,
     pub headers: BTreeMap<String, String>,
     pub images: bool,
+    /// Default request `max_tokens` (the model catalog's `max_tokens`); absent
+    /// lets the OpenAI-compatible adapter fall back to its own default.
+    pub max_output_tokens: Option<u64>,
 }
 
 // `AuthPrompt`（`Arc<dyn Fn …>`）不实现 Debug，手写跳过。
@@ -211,6 +214,7 @@ impl std::fmt::Debug for OAuth2ProviderConfig {
             .field("proxy_url", &self.proxy_url)
             .field("stream_usage", &self.stream_usage)
             .field("images", &self.images)
+            .field("max_output_tokens", &self.max_output_tokens)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -364,7 +368,7 @@ impl Provider for OAuth2Provider {
                 extra_body: self.config.extra_body.clone(),
                 headers: self.config.headers.clone(),
                 images: self.config.images,
-                max_output_tokens: None,
+                max_output_tokens: self.config.max_output_tokens,
             })?;
             match inner.stream(request.clone(), cancel.clone()).await {
                 Err(ProviderError::Auth(_)) => match self.refresh_or_reauth().await {

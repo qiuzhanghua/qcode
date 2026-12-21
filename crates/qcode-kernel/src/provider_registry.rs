@@ -138,6 +138,7 @@ impl ProviderRegistry {
                     extra_body: resolved.extra_body.clone(),
                     headers: resolved.headers.clone(),
                     images: resolved.images,
+                    max_output_tokens: resolved.model_max_output_tokens,
                 })?)
             }
             // 可配置 OAuth2 统一认证：端点/客户端标识来自 `providers.<route>.
@@ -169,6 +170,7 @@ impl ProviderRegistry {
                     extra_body: resolved.extra_body.clone(),
                     headers: resolved.headers.clone(),
                     images: resolved.images,
+                    max_output_tokens: resolved.model_max_output_tokens,
                 })?)
             }
             Protocol::OpenAi => Box::new(OpenAiCompatProvider::new(OpenAiCompatConfig {

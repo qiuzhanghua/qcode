@@ -96,6 +96,7 @@ fn oauth2_provider(
         extra_body: Default::default(),
         headers: Default::default(),
         images: false,
+        max_output_tokens: None,
     };
     qcode_providers::OAuth2Provider::new(config).map_err(|error| error.to_string())
 }

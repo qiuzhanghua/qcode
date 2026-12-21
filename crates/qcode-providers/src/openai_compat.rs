@@ -131,13 +131,23 @@ impl Provider for OpenAiCompatProvider {
         cancel: CancellationToken,
     ) -> Result<EventStream, ProviderError> {
         let mut include_usage = self.config.stream_usage;
+        // A gateway's own output ceiling, learned from a 400 like vLLM's
+        // "max_tokens=393216 cannot be greater than max_model_len=262144".
+        // The request is retried once with the reported value instead of
+        // failing the turn: the default is only a guess, the gateway's is fact.
+        let mut max_tokens_cap: Option<u64> = None;
         let response = loop {
-            let body = build_body(
+            let mut body = build_body(
                 &request,
                 include_usage,
                 &self.config.extra_body,
                 self.config.max_output_tokens,
             )?;
+            if let Some(cap) = max_tokens_cap
+                && let Some(current) = body.get("max_tokens").and_then(Value::as_u64)
+            {
+                body["max_tokens"] = json!(current.min(cap));
+            }
             let mut builder = self.client.post(self.endpoint());
             // Deployment-level headers first; the mandatory headers below are
             // applied with replace semantics, so reserved names (authorization,
@@ -193,6 +203,22 @@ impl Provider for OpenAiCompatProvider {
             if status.as_u16() == 400 && include_usage && text.contains("stream_options") {
                 include_usage = false;
                 continue;
+            }
+
+            // vLLM-style gateways reject a max_tokens above the model's
+            // max_model_len. The ceiling is only knowable from this 400, so
+            // retry with it once; a second rejection falls through to the error.
+            if status.as_u16() == 400
+                && let Some(limit) = max_model_len_from_error(&text)
+            {
+                let current = body
+                    .get("max_tokens")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(u64::MAX);
+                if current > limit && max_tokens_cap != Some(limit) {
+                    max_tokens_cap = Some(limit);
+                    continue;
+                }
             }
 
             return Err(map_status(status.as_u16(), &text, retry_after));
@@ -543,6 +569,18 @@ fn parse_usage(value: &Value) -> Usage {
     }
 }
 
+/// The model's context ceiling a gateway names in a rejected `max_tokens`:
+/// vLLM answers `max_tokens=393216 cannot be greater than max_model_len=262144`.
+fn max_model_len_from_error(body: &str) -> Option<u64> {
+    let marker = "max_model_len=";
+    let start = body.find(marker)? + marker.len();
+    let digits: String = body[start..]
+        .chars()
+        .take_while(|character| character.is_ascii_digit())
+        .collect();
+    digits.parse().ok()
+}
+
 fn map_status(status: u16, body: &str, retry_after: Option<u64>) -> ProviderError {
     match status {
         401 | 403 => ProviderError::Auth(body.to_string()),
@@ -667,6 +705,16 @@ mod tests {
                 stop_reason: StopReason::ToolUse
             })
         ));
+    }
+
+    #[test]
+    fn a_max_model_len_400_reports_the_gateway_ceiling() {
+        let text = r#"{"error":{"message":"max_tokens=393216 cannot be greater than max_model_len=262144. Please request fewer output tokens. (parameter=max_tokens, value=393216)","type":"BadRequestError","param":"max_tokens","code":400}}"#;
+        assert_eq!(max_model_len_from_error(text), Some(262144));
+        assert_eq!(
+            max_model_len_from_error("maximum context length exceeded"),
+            None
+        );
     }
 
     #[test]
