@@ -200,6 +200,18 @@ pub const FIELDS: &[FieldSpec] = &[
     // target_cjk_chars / provider / model）不再展示：界面走内置默认值。键仍
     // 留在 `known_keys()` 里（老配置不告警、手改文件仍生效），schema 测试的
     // `auto_managed` 例外表登记了它们，与 `[network] mode/enabled` 同待遇。
+    //
+    // 界面语言放在 `FIELDS`（config.toml）而不是 `GUI_FIELDS`（gui.json）：CLI
+    // 与 daemon 也要读它，gui.json 它们看不见。按用户要求在「外观」页**首位**
+    // 展示——与 SETTINGS-UI-V2.md §4.2 的原始拆分不同（该页现在不限于
+    // gui.json 字段）；保存仍走 config.toml 的 `apply_scalar` 路径。
+    FieldSpec {
+        path: &["ui", "language"],
+        label: "gui.setup.spec.ui.language.label",
+        page: Page::Appearance,
+        kind: FieldKind::Select(&["auto", "zh-CN", "en"]),
+        help: "gui.setup.spec.ui.language.help",
+    },
     FieldSpec {
         path: &["terminal", "shell"],
         label: "gui.setup.spec.terminal.shell.label",
@@ -297,19 +309,6 @@ pub const FIELDS: &[FieldSpec] = &[
         page: Page::Agent,
         kind: FieldKind::Select(&["queue", "steer"]),
         help: "gui.setup.spec.ui.busy_delivery.help",
-    },
-    // 语言放在 `FIELDS`（config.toml）而不是 `GUI_FIELDS`（gui.json）：CLI 与
-    // daemon 也要读它，gui.json 它们看不见。
-    //
-    // 页面选 Agent 而不是 Appearance：`Appearance` 按设计只收 `gui.json` 的字段
-    // （见 SETTINGS-UI-V2.md §4.2 的拆分理由），把一条 config.toml 字段放进去会
-    // 让那一页出现两种保存位置。这里和 `busy_delivery` 挨着——同属 `[ui]`。
-    FieldSpec {
-        path: &["ui", "language"],
-        label: "gui.setup.spec.ui.language.label",
-        page: Page::Agent,
-        kind: FieldKind::Select(&["auto", "zh-CN", "en"]),
-        help: "gui.setup.spec.ui.language.help",
     },
     FieldSpec {
         path: &["agent", "snapshot_shell"],
