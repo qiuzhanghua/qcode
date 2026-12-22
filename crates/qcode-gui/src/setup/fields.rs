@@ -74,6 +74,7 @@ pub(crate) fn scalar_string(config: &Config, path: &[&str], options: &[&str]) ->
             .label()
             .to_string(),
         ["agent", "max_turns"] => config.agent.max_turns.to_string(),
+        ["session_title", "max_title_bytes"] => config.session_title.max_title_bytes.to_string(),
         ["goal", "max_goal_rounds"] => config.goal.max_goal_rounds.to_string(),
         ["agent", "max_cost_usd"] => config
             .agent
@@ -161,6 +162,7 @@ pub(crate) fn scalar_string(config: &Config, path: &[&str], options: &[&str]) ->
 pub(crate) fn scalar_bool(config: &Config, path: &[&str]) -> bool {
     match path {
         ["agent", "snapshot_shell"] => config.agent.snapshot_shell,
+        ["session_title", "enabled"] => config.session_title.enabled,
         ["network", "enabled"] => config.network.enabled,
         ["network", "allow_private"] => config.network.allow_private,
         ["network", "audit"] => config.network.audit,
@@ -191,6 +193,14 @@ pub(crate) fn apply_scalar(config: &mut Config, path: &[&str], value: &str) -> R
             };
         }
         ["agent", "snapshot_shell"] => config.agent.snapshot_shell = value == "true",
+        // 会话标题组只剩这两个可配置项：`enabled` 与 `max_title_bytes`。
+        // 其它 9 项不在设置页（见 forms.rs），无需写回分支。
+        ["session_title", "enabled"] => config.session_title.enabled = value == "true",
+        ["session_title", "max_title_bytes"] => apply_num(
+            value,
+            "session_title.max_title_bytes",
+            &mut config.session_title.max_title_bytes,
+        )?,
         // 0 会让「续跑」等于「不续跑」，那正是「不建 goal」的意思；钳到 1
         // 而不是拒绝保存，因为这里的值只决定默认轮次，不值得为它报错。
         ["goal", "max_goal_rounds"] => {

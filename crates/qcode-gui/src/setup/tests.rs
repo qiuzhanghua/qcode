@@ -1353,3 +1353,24 @@ fn ui_language_writes_auto_as_absent() {
     super::apply_scalar(&mut config, &["ui", "language"], "").expect("写空");
     assert_eq!(config.ui.language, None);
 }
+
+/// 会话标题组只剩 `enabled` 与 `max_title_bytes` 两条可配置。读方向与写方向
+/// 都要真的走 config，否则界面改了不落盘——`scalar_bool` / `scalar_string` /
+/// `apply_scalar` 缺臂时静默失效（历史教训同 `[ui] busy_delivery`）。
+#[test]
+fn session_title_kept_fields_round_trip() {
+    use qcode_kernel::config::Config;
+
+    let mut config = Config::default();
+    // 读方向：开关种成配置值、字节上限种成数字，而不是 `_ => false` / 空串。
+    assert!(super::scalar_bool(&config, &["session_title", "enabled"]));
+    assert_eq!(
+        super::scalar_string(&config, &["session_title", "max_title_bytes"], &[]),
+        "80"
+    );
+    // 写方向：改完落进 draft config，保存才能写盘。
+    super::apply_scalar(&mut config, &["session_title", "enabled"], "false").expect("关掉");
+    assert!(!config.session_title.enabled);
+    super::apply_scalar(&mut config, &["session_title", "max_title_bytes"], "64").expect("改上限");
+    assert_eq!(config.session_title.max_title_bytes, 64);
+}

@@ -38,7 +38,23 @@ fn every_known_config_key_has_a_control() {
                 // per-skill switches, not by a field — it is a set of names
                 // discovered at runtime, which `FieldSpec` cannot express
                 // (a text box would be a worse editor than the switches).
-                || (*section == "skills" && *key == "disabled");
+                || (*section == "skills" && *key == "disabled")
+                // 会话标题的调参旋钮：设置页只留 `enabled` 与 `max_title_bytes`
+                // 两个控件，其余 9 项走内置默认值。键仍留在 known_keys 里：
+                // 老配置不告警，手改 config.toml 仍生效（同 `[network] mode`）。
+                || (*section == "session_title"
+                    && matches!(
+                        *key,
+                        "fallback_max_words"
+                            | "fallback_max_bytes"
+                            | "max_input_bytes"
+                            | "max_output_tokens"
+                            | "timeout_ms"
+                            | "target_words"
+                            | "target_cjk_chars"
+                            | "provider"
+                            | "model"
+                    ));
             if auto_managed {
                 continue;
             }

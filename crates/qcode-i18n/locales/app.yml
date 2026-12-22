@@ -1445,69 +1445,6 @@ gui:
         help:
           en: "Hard UTF-8 byte limit for any accepted title (80 ≈ 26 CJK chars)"
           zh-CN: "接受标题的硬性 UTF-8 字节上限（80 ≈ 26 个汉字）"
-      session_title.fallback_max_words:
-        label:
-          en: "Fallback words"
-          zh-CN: "兜底词数"
-        help:
-          en: "Word cap for the deterministic first-message fallback"
-          zh-CN: "确定性兜底（截第一条消息）的词数上限"
-      session_title.fallback_max_bytes:
-        label:
-          en: "Fallback bytes"
-          zh-CN: "兜底字节数"
-        help:
-          en: "Byte cap for the fallback; must not exceed the title byte cap"
-          zh-CN: "兜底的字节上限；不得超过标题字节上限"
-      session_title.max_input_bytes:
-        label:
-          en: "Input byte cap"
-          zh-CN: "输入字节上限"
-        help:
-          en: "First message larger than this skips generation"
-          zh-CN: "第一条消息超过这个大小就跳过生成"
-      session_title.max_output_tokens:
-        label:
-          en: "Output token cap"
-          zh-CN: "输出 token 上限"
-        help:
-          en: "Independent of conversation calls"
-          zh-CN: "与对话调用无关，单独计"
-      session_title.timeout_ms:
-        label:
-          en: "Timeout (ms)"
-          zh-CN: "超时（毫秒）"
-        help:
-          en: "Title call past this fails silently and keeps the fallback"
-          zh-CN: "取标题的调用超过这个时间就静默放弃、保留兜底"
-      session_title.target_words:
-        label:
-          en: "Target words"
-          zh-CN: "目标词数"
-        help:
-          en: "Prompt target for non-CJK titles"
-          zh-CN: "非 CJK 标题在提示里给的目标"
-      session_title.target_cjk_chars:
-        label:
-          en: "Target CJK chars"
-          zh-CN: "目标汉字数"
-        help:
-          en: "Prompt target for CJK titles"
-          zh-CN: "CJK 标题在提示里给的目标"
-      session_title.provider:
-        label:
-          en: "Title provider"
-          zh-CN: "标题供应商"
-        help:
-          en: "Explicit route override; pair with the model. Empty follows the session's own route"
-          zh-CN: "显式指定路由；要和标题模型成对。留空则跟随会话自身的路由"
-      session_title.model:
-        label:
-          en: "Title model"
-          zh-CN: "标题模型"
-        help:
-          en: "Pair with the title provider"
-          zh-CN: "与标题供应商成对指定"
       terminal.shell:
         label:
           en: "Shell"

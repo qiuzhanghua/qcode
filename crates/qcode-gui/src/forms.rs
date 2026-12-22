@@ -194,69 +194,12 @@ pub const FIELDS: &[FieldSpec] = &[
         kind: FieldKind::Integer,
         help: "gui.setup.spec.session_title.max_title_bytes.help",
     },
-    FieldSpec {
-        path: &["session_title", "fallback_max_words"],
-        label: "gui.setup.spec.session_title.fallback_max_words.label",
-        page: Page::Agent,
-        kind: FieldKind::Integer,
-        help: "gui.setup.spec.session_title.fallback_max_words.help",
-    },
-    FieldSpec {
-        path: &["session_title", "fallback_max_bytes"],
-        label: "gui.setup.spec.session_title.fallback_max_bytes.label",
-        page: Page::Agent,
-        kind: FieldKind::Integer,
-        help: "gui.setup.spec.session_title.fallback_max_bytes.help",
-    },
-    FieldSpec {
-        path: &["session_title", "max_input_bytes"],
-        label: "gui.setup.spec.session_title.max_input_bytes.label",
-        page: Page::Agent,
-        kind: FieldKind::Integer,
-        help: "gui.setup.spec.session_title.max_input_bytes.help",
-    },
-    FieldSpec {
-        path: &["session_title", "max_output_tokens"],
-        label: "gui.setup.spec.session_title.max_output_tokens.label",
-        page: Page::Agent,
-        kind: FieldKind::Integer,
-        help: "gui.setup.spec.session_title.max_output_tokens.help",
-    },
-    FieldSpec {
-        path: &["session_title", "timeout_ms"],
-        label: "gui.setup.spec.session_title.timeout_ms.label",
-        page: Page::Agent,
-        kind: FieldKind::Integer,
-        help: "gui.setup.spec.session_title.timeout_ms.help",
-    },
-    FieldSpec {
-        path: &["session_title", "target_words"],
-        label: "gui.setup.spec.session_title.target_words.label",
-        page: Page::Agent,
-        kind: FieldKind::Integer,
-        help: "gui.setup.spec.session_title.target_words.help",
-    },
-    FieldSpec {
-        path: &["session_title", "target_cjk_chars"],
-        label: "gui.setup.spec.session_title.target_cjk_chars.label",
-        page: Page::Agent,
-        kind: FieldKind::Integer,
-        help: "gui.setup.spec.session_title.target_cjk_chars.help",
-    },
-    FieldSpec {
-        path: &["session_title", "provider"],
-        label: "gui.setup.spec.session_title.provider.label",
-        page: Page::Agent,
-        kind: FieldKind::OptionalText,
-        help: "gui.setup.spec.session_title.provider.help",
-    },
-    FieldSpec {
-        path: &["session_title", "model"],
-        label: "gui.setup.spec.session_title.model.label",
-        page: Page::Agent,
-        kind: FieldKind::OptionalText,
-        help: "gui.setup.spec.session_title.model.help",
-    },
+    // 会话标题组只留两个开关：`enabled`（总闸）与 `max_title_bytes`（硬字节
+    // 上限）。其余 9 项（fallback_max_words / fallback_max_bytes /
+    // max_input_bytes / max_output_tokens / timeout_ms / target_words /
+    // target_cjk_chars / provider / model）不再展示：界面走内置默认值。键仍
+    // 留在 `known_keys()` 里（老配置不告警、手改文件仍生效），schema 测试的
+    // `auto_managed` 例外表登记了它们，与 `[network] mode/enabled` 同待遇。
     FieldSpec {
         path: &["terminal", "shell"],
         label: "gui.setup.spec.terminal.shell.label",
