@@ -202,8 +202,10 @@ pub fn run(
             // 自绘标题栏：隐藏系统标题栏（Windows/macOS），由 `render::TitleBar`
             // 绘制并处理拖拽与最小化/最大化/关闭。Windows 走 `window_control_area`
             // hit-test，macOS 走 traffic lights + `app_owns_titlebar_drag`。
+            // 这里的 `title` 是**原生**窗口标题（任务栏缩略图 / Alt-Tab 用它），
+            // 与设置窗口的 `gui.setup.window_title` 区分开（ADR 主窗口不叫设置）。
             window_options.titlebar = Some(TitlebarOptions {
-                title: Some(qcode_i18n::tr("gui.setup.window_title").into()),
+                title: Some(qcode_i18n::tr("gui.main.window_title").into()),
                 appears_transparent: true,
                 traffic_light_position: Some(point(px(9.0), px(9.0))),
             });

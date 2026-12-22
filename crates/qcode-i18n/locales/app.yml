@@ -250,6 +250,10 @@ gui:
 
   # 主区（`render/main.rs`）：状态栏、审批/提问面板、超限提示、覆盖层。
   main:
+    # 主窗口的原生标题（任务栏缩略图 / Alt-Tab 显示；自绘标题栏里不展示）。
+    window_title:
+      en: QCode
+      zh-CN: QCode
     # 模型下拉里的一行：`使用「provider」（model）`。
     use_model:
       en: "Use \"%{0}\" (%{1})"
