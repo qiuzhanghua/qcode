@@ -81,7 +81,7 @@ fn clear_approvals_and_questions_empty_the_arbiter() {
 fn a_present_but_unstamped_slot_is_not_front() {
     let mut arbiter = AlertArbiter::default();
     arbiter.stamp(AlertSlot::Error);
-    let present = [true; 7];
+    let present = all_present();
     assert_eq!(arbiter.front(present), Some(AlertSlot::Error));
     arbiter.clear(AlertSlot::Error);
     assert!(arbiter.front(present).is_none());
