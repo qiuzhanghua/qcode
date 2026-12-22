@@ -61,6 +61,10 @@ const MAX_SCAN_DEPTH: usize = 8;
 /// `serverInfo.name`. Do not "simplify" this by reading the latter.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum SkillSource {
+    /// A skill shipped with qcode itself (`template/skill/<name>/`), materialized
+    /// under `<data_dir>/skills/builtin/`. Lowest precedence: a skill from any
+    /// other source with the same name wins over it.
+    Builtin,
     Global,
     User,
     Config,
@@ -81,6 +85,7 @@ impl SkillSource {
     /// use [`Self::origin_label`] instead.
     pub fn label(&self) -> &str {
         match self {
+            Self::Builtin => "builtin",
             Self::Global => "global",
             Self::User => "user",
             Self::Config => "config",

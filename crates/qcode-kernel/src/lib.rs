@@ -687,11 +687,40 @@ impl qcode_tools::skills::RemoteSkillReader for McpSkillReader {
     }
 }
 
-/// All discovery roots in increasing precedence: global, user, configured,
-/// imported, project. The `.agents/skills` paths are what `npx skills` manages.
+/// Materialize the built-in skill packages (TEMPLATES.md §5.3) under
+/// `<data_dir>/skills/builtin/` so they participate in discovery as the
+/// lowest-precedence source. Idempotent: a name that already exists there is left
+/// alone, so neither a user-edited copy nor an earlier run is overwritten.
+/// Returns the builtin root, regardless of how many packages were written.
+fn ensure_builtin_skills(data_dir: &Path) -> PathBuf {
+    let root = data_dir.join("skills").join("builtin");
+    for name in template::builtin_skill_names() {
+        let dest = root.join(&name);
+        if dest.exists() {
+            continue;
+        }
+        match template::materialize_builtin_skill(&name, &dest) {
+            Ok(files) => tracing::debug!(skill = %name, files, "materialized built-in skill"),
+            Err(error) => {
+                tracing::warn!(skill = %name, %error, "failed to materialize built-in skill")
+            }
+        }
+    }
+    root
+}
+
+/// All discovery roots in increasing precedence: builtin, global, user,
+/// configured, imported, project. The `.agents/skills` paths are what
+/// `npx skills` manages.
 pub fn skill_roots(config: &config::SkillsConfig, workspace: &Path) -> Vec<(SkillSource, PathBuf)> {
     let mut roots = Vec::new();
     if let Some(home) = config::home_dir() {
+        // Built-in skills ship with qcode and are the lowest-precedence source:
+        // a skill of the same name from any later root wins.
+        roots.push((
+            SkillSource::Builtin,
+            ensure_builtin_skills(&crate::data_dir_hint(None)),
+        ));
         roots.push((SkillSource::Global, home.join(".agents/skills")));
         roots.push((SkillSource::Global, home.join(".config/agents/skills")));
         roots.push((SkillSource::User, home.join(".config/qcode/skills")));
@@ -1206,6 +1235,57 @@ mod skill_load_tests {
             .find(|entry| entry.path.ends_with("oops"))
             .expect("the broken directory is reported");
         assert!(!oops.reason.is_empty(), "the reason must be printable");
+    }
+
+    /// Built-in skills (`template/skill/<name>/`) materialize into
+    /// `<data_dir>/skills/builtin/`, idempotently, so discovery sees them.
+    #[test]
+    fn ensure_builtin_skills_materializes_idempotently() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = ensure_builtin_skills(tmp.path());
+        assert_eq!(root, tmp.path().join("skills").join("builtin"));
+        let first = root.join("brainstorming").join("SKILL.md");
+        assert!(first.exists(), "builtin skill is materialized");
+
+        // Idempotent: a second call leaves the existing copy alone.
+        ensure_builtin_skills(tmp.path());
+        assert!(first.exists());
+    }
+
+    /// Builtin is the lowest-precedence root: listed first, so every later root
+    /// of the same name wins.
+    #[test]
+    fn skill_roots_lists_builtin_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let roots = skill_roots(&config::SkillsConfig::default(), tmp.path());
+        assert!(
+            matches!(roots.first(), Some((SkillSource::Builtin, _))),
+            "builtin is the lowest-precedence source"
+        );
+    }
+
+    /// A project skill of the same name as a built-in one wins over it.
+    #[test]
+    fn project_skill_overrides_same_named_builtin() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join(".qcode/skills/brainstorming");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("SKILL.md"),
+            "---\nname: brainstorming\ndescription: project override\n---\n\nproject body\n",
+        )
+        .unwrap();
+
+        let (set, _) = load_skills_reporting(&config::SkillsConfig::default(), tmp.path());
+        let skill = set
+            .iter()
+            .find(|skill| skill.name == "brainstorming")
+            .expect("the skill is discovered");
+        assert_eq!(
+            skill.source,
+            SkillSource::Project,
+            "an external skill of the same name overrides the built-in"
+        );
     }
 }
 
