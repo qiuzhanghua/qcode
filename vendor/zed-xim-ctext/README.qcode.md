@@ -3,7 +3,8 @@
 Upstream: [`xim-ctext` 0.5.1](https://crates.io/crates/xim-ctext/0.5.1), MIT,
 sources from <https://github.com/Riey/xim-rs>. Only `Cargo.toml` and
 `src/lib.rs` are local; `src/lib.rs` is upstream `xim-ctext` 0.5.1 with
-**two lines changed**, re-badged as `zed-xim-ctext 0.3.0`.
+**two non-test lines changed** (plus one flipped upstream assertion and two
+qcode-only tests), re-badged as `zed-xim-ctext 0.3.0`.
 
 ## Why it is still vendored
 

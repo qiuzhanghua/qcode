@@ -1,11 +1,5 @@
-# rsproxy.cn（全局 config 的默认源）当前 DNS 不可用；本项目改用中科大 crates.io
-# 镜像作为项目级覆盖。只影响 qcode，不影响全局。全局 config 恢复后删掉本段。
-[source.crates-io]
-replace-with = "qcode-ustc"
-
-[source.qcode-ustc]
-registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"
-
+# 镜像源已从这里移除：rsproxy.cn 恢复可用（2026-12-21 实测 download 200），
+# 依赖源交给全局 `$CARGO_HOME/config.toml`，本项目不再做项目级换源覆盖。
 [target.x86_64-pc-windows-msvc]
 # The GPUI desktop GUI runs its event loop on the main thread. In debug
 # builds the (unoptimized) GPUI frames are big enough to overflow the

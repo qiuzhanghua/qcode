@@ -160,6 +160,16 @@ jobs:
         run: |
           cargo tree -e normal -p qcode-gui -i zed-xim-ctext | tee /tmp/xim-tree.txt
           grep -q 'vendor/zed-xim-ctext' /tmp/xim-tree.txt
+          # 反面也要守：只有「vendor 在树里」不等于「没有第二个未打补丁的解码器」。
+          # gpui-kit 1.0 的可选特性 gpui-fast 会经 gpui-fast-linux 拉 zed-xim
+          # 0.4.0-zed -> 未打补丁的 xim-ctext 0.3.0，同样在事件循环上 .expect()
+          # （gpui-kit 1.1 / gpui-fast-linux 0.1.24 之后那条链才改到 zed-xim 0.3.0）。
+          # 不在树上时 `cargo tree -i` 退出 101，下面的 if 判定为假就通过。
+          if cargo tree -e normal -p qcode-gui -i xim-ctext >/dev/null 2>&1; then
+            echo "error: 未打补丁的 xim-ctext 也在依赖树里（gpui-fast 那条链？）" >&2
+            cargo tree -e normal -p qcode-gui -i xim-ctext >&2
+            exit 1
+          fi
       # ADR-0114（取代 ADR-0095 的「接进 CI」那一半）：`macos-latest` 是 arm64，
       # 所以 `x86_64-apple-darwin` 是三端里唯一没有原生编译器的目标。以前在
       # ubuntu 上用 zig 供 macOS SDK 查它——21 分钟，而且只覆盖 15/17 个 crate：

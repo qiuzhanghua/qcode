@@ -41,8 +41,13 @@ members = [
 # but it documents two `Err` cases as contract and those still panic zed-xim.
 # The copy under vendor/ is 0.5.1 with exactly those two sites made lossy,
 # re-badged as `zed-xim-ctext 0.3.0`: gpui-kit 1.0 起 zed-xim 0.3.0 要求
-# `zed-xim-ctext =0.3.0`（crates.io 那个 0.3.0 是裁剪版解码器），zed-xim 0.4.0-zed
-# 和 `xim-ctext` 已退出依赖树（2026-12-21，见 ADR-0051 注记）。
+# `zed-xim-ctext =0.3.0`（crates.io 那个 0.3.0 是裁剪版解码器）。
+#
+# 默认特性下 `zed-xim 0.4.0-zed` 与未打补丁的 `xim-ctext` 已不在构建图里；但
+# gpui-kit 1.0 的**可选**特性 `gpui-fast` 仍会经 gpui-fast-linux 0.1.23 把它们
+# 拉回来（那条链同样 `.expect("Encoding Error")`），gpui-kit 1.1 / gpui-fast-linux
+# 0.1.24 之后才改到 zed-xim 0.3.0。ci.yml 的 xim 检查因此两头都守：vendor 必须
+# 在树里，且 `xim-ctext` 不在（2026-12-21，见 ADR-0051 注记）。
 #
 # It says `version = "0.3.0"` because zed-xim requires `=0.3.0` and cargo
 # silently ignores a patch outside the requirement — the build would succeed and

@@ -3200,10 +3200,18 @@ gpui_platform_linux → zed-xim 0.3.0 → zed-xim-ctext 0.3.0（crates.io）
 ```
 
 `zed-xim 0.3.0` 改依赖包 **`zed-xim-ctext`**（Riey 把 xim-rs 里的解码器改名重出版），
-旧的 `zed-xim 0.4.0-zed` 与 `xim-ctext` 退出依赖图。cargo 的 `[patch.crates-io]` 按
-包名挂钩，所以 §1 那个 vendor 目录跟着改名：`vendor/xim-ctext` → `vendor/zed-xim-ctext`，
-**代码一份没换**（仍是 0.5.1 完整解码器 + 那两处有损），只是包名和版本号对准新要求
-（`zed-xim 0.3.0` 声明 `zed-xim-ctext = "=0.3.0"`，vendored Cargo.toml 写 `0.3.0`）。
+默认特性下旧的 `zed-xim 0.4.0-zed` 与 `xim-ctext` 退出构建图。**但不是全部退出**：
+gpui-kit 1.0 的可选特性 `gpui-fast` 会经 `gpui-fast-linux 0.1.23` 拉 `zed-xim 0.4.0-zed`
+→ 未打补丁的 `xim-ctext 0.3.0`（同样在事件循环上 `.expect("Encoding Error")`）；
+`gpui-kit 1.1` / `gpui-fast-linux 0.1.24` 之后那条链才改到 `zed-xim 0.3.0`。
+Cargo.lock 里两者都在，所以光看 lock 或「默认构建能跑」都看不出这层。cargo 的
+`[patch.crates-io]` 按包名挂钩，所以 §1 那个 vendor 目录跟着改名：
+`vendor/xim-ctext` → `vendor/zed-xim-ctext`，**代码一份没换**（仍是 0.5.1 完整解码器 +
+那两处有损），只是包名和版本号对准新要求（`zed-xim 0.3.0` 声明
+`zed-xim-ctext = "=0.3.0"`，vendored Cargo.toml 写 `0.3.0`）。vendor 的 `Cargo.toml`
+补了 `[lib] name = "xim_ctext"`，与上游和 crates.io 0.3.0 一致（库目标名不是包名派生
+的 `zed_xim_ctext`；zed-xim 靠 `package =` 重命名所以两种写法都编得过，按包名直接依赖
+的消费者写的是 `xim_ctext::`）。
 
 两点补充：
 
@@ -3211,9 +3219,11 @@ gpui_platform_linux → zed-xim 0.3.0 → zed-xim-ctext 0.3.0（crates.io）
   回 ASCII 处理和 `decode_jis_roman`，混合 CJK+ASCII 提交（搜狗日期短语）会漏 `(B`/`(J`
   文本（乱码，不崩）；GB 2312 / JIS / KS C 5601 / ISO 8859-1…16 仍在，两处 `Err` 也仍在，
   且 `zed-xim 0.3.0` 照旧在事件循环上 `.expect("Encoding Error")`——**所以 fork 的理由没变**。
-- 验证命令与 CI 检查同步改名：`cargo tree -e normal -p qcode-gui -i zed-xim-ctext
-  --target x86_64-unknown-linux-gnu` 必须指向 `vendor/zed-xim-ctext`；ci.yml 的
-  `zed-xim-ctext patch is in effect` 步守着这条。真机复现步骤同上，尚未在 Linux 重跑。
+- 验证命令与 CI 检查同步改名，并且**两头都守**：`cargo tree -e normal -p qcode-gui -i
+  zed-xim-ctext --target x86_64-unknown-linux-gnu` 必须指向 `vendor/zed-xim-ctext`，
+  同时 `-i xim-ctext` 必须无匹配（否则说明 `gpui-fast` 那条未打补丁的链回来了）。
+  ci.yml 的 `zed-xim-ctext patch is in effect` 步守着这两条。真机复现步骤同上，尚未在
+  Linux 重跑。
 
 ## ADR-0052：系统托盘——Linux 用 `ksni`，关闭最小化而不是退出（2026-10-28）
 
