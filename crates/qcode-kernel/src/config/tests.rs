@@ -576,16 +576,19 @@ fn context_window_defaults_and_overrides() {
 fn the_turn_budget_defaults_to_a_hundred_and_can_be_raised() {
     let config = Config::default();
     assert_eq!(config.agent.max_turns, 100);
+    assert_eq!(config.agent.max_messages, 100);
     assert_eq!(config.agent.max_cost_usd, None);
     assert!(
         config.agent.snapshot_shell,
         "workspace snapshots are on by default"
     );
 
-    let config: Config =
-        toml::from_str("[agent]\nmax_turns = 32\nmax_cost_usd = 0.25\nsnapshot_shell = false\n")
-            .unwrap();
+    let config: Config = toml::from_str(
+        "[agent]\nmax_turns = 32\nmax_messages = 50\nmax_cost_usd = 0.25\nsnapshot_shell = false\n",
+    )
+    .unwrap();
     assert_eq!(config.agent.max_turns, 32);
+    assert_eq!(config.agent.max_messages, 50);
     assert_eq!(config.agent.max_cost_usd, Some(0.25));
     assert!(!config.agent.snapshot_shell);
 }

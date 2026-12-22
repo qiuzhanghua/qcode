@@ -741,57 +741,79 @@ impl Shell {
         }
     }
 
-    /// The value the limit card shows. Two sources, one card:
-    /// 撞上限暂停（轮次或成本，配多少就是多少，pause 补上「已用 N/M 轮」/
-    /// 「$x / $y」），以及长对话轮数达到配置的 `max_turns`（用户消息条数，
-    /// 原「对话超过 N 轮」提示）。成本预算的 75% 预告走 `budget_hint_value`；
-    /// 撞满值暂停时这张「已达上限」卡与对话流的暂停框同时出现。
-    fn round_hint_value(&self) -> Option<qcode_core::event::BudgetHint> {
+    /// 成本已达上限卡（max_cost_usd 暂停）的数值。忽略判定用
+    /// `dismissed_cost_limit`（成本卡自己的字段，独立于轮数墙/长对话卡）。
+    fn cost_limit_value(&self) -> Option<qcode_core::event::BudgetHint> {
         if self
             .active
             .as_ref()
-            .is_some_and(|id| self.round_hint_dismissed_tasks.contains(id))
+            .is_some_and(|id| self.cost_limit_dismissed_tasks.contains(id))
         {
             return None;
         }
-        // 撞上限暂停才显示暂停数值。仅当暂停的 turn 仍是最后一个 turn 时显示——
-        // 其后已有新回合（续跑/新消息）的话，旧暂停卡不该在后续回合结束后
-        // 又冒出来。
-        let index = self.ui.app.paused_turn_index();
-        if let Some(index) = index {
-            if index + 1 != self.ui.app.turns.len() {
-                // 暂停回合已被后续回合盖过，回落到下面的长对话判断。
-            } else if let Some(pause) = &self.ui.app.turns[index].pause {
-                return match pause.limit {
-                    qcode_core::event::PauseLimit::Turns(max) => {
-                        Some(qcode_core::event::BudgetHint {
-                            turns: pause.used.turns,
-                            max_turns: max,
-                            cost_usd: pause.used.cost_usd,
-                            max_cost_usd: None,
-                            window: pause.window,
-                        })
-                    }
-                    qcode_core::event::PauseLimit::Usd(max) => {
-                        Some(qcode_core::event::BudgetHint {
-                            turns: pause.used.turns,
-                            // 纯成本上限没有「轮」可数：`limit_line` 对 0 跳过轮数段。
-                            max_turns: 0,
-                            cost_usd: pause.used.cost_usd,
-                            max_cost_usd: Some(max),
-                            window: pause.window,
-                        })
-                    }
-                };
-            }
+        let index = self.ui.app.paused_turn_index()?;
+        if index + 1 != self.ui.app.turns.len() {
+            return None;
         }
-        // 长对话提示：对话轮数（用户消息条数）达到配置的 max_turns（满值才
-        // 提醒，不提前预告）。
+        let pause = self.ui.app.turns[index].pause.as_ref()?;
+        match pause.limit {
+            // 纯成本上限没有「轮」可数：`limit_line` 对 0 跳过轮数段。
+            qcode_core::event::PauseLimit::Usd(max) => Some(qcode_core::event::BudgetHint {
+                turns: pause.used.turns,
+                max_turns: 0,
+                cost_usd: pause.used.cost_usd,
+                max_cost_usd: Some(max),
+                window: pause.window,
+            }),
+            _ => None,
+        }
+    }
+
+    /// 单条消息轮数墙卡（回合内跑超 max_turns 暂停）的数值。被忽略（卡片 A
+    /// 的「忽略」按钮，持久化 `dismissed_turn_limit`；旧字段兼容）后不再提示。
+    fn turn_limit_value(&self) -> Option<qcode_core::event::BudgetHint> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|id| self.turn_limit_dismissed_tasks.contains(id))
+        {
+            return None;
+        }
+        let index = self.ui.app.paused_turn_index()?;
+        if index + 1 != self.ui.app.turns.len() {
+            return None;
+        }
+        let pause = self.ui.app.turns[index].pause.as_ref()?;
+        match pause.limit {
+            qcode_core::event::PauseLimit::Turns(max) => Some(qcode_core::event::BudgetHint {
+                turns: pause.used.turns,
+                max_turns: max,
+                cost_usd: pause.used.cost_usd,
+                max_cost_usd: None,
+                window: pause.window,
+            }),
+            _ => None,
+        }
+    }
+
+    /// 长对话超限卡（累计用户消息/轮数 ≥ max_turns，纯提醒不暂停）的数值。
+    /// 被忽略（卡片 B 的「忽略」按钮，持久化 `dismissed_conversation_limit`；
+    /// 旧字段兼容）后不再提示。
+    fn conversation_limit_value(&self) -> Option<qcode_core::event::BudgetHint> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|id| self.conversation_limit_dismissed_tasks.contains(id))
+        {
+            return None;
+        }
+        // 长对话提示：对话轮数（用户消息条数）达到配置的
+        // `[agent] max_messages`（满值才提醒，不提前预告）。
         let turns = self.ui.app.turns.len() as u32;
-        if turns >= self.round_hint_threshold {
+        if turns >= self.conversation_message_limit {
             return Some(qcode_core::event::BudgetHint {
                 turns,
-                max_turns: self.round_hint_threshold,
+                max_turns: self.conversation_message_limit,
                 cost_usd: self.ui.app.status.cost_usd,
                 max_cost_usd: None,
                 window: 1,
@@ -800,10 +822,78 @@ impl Shell {
         None
     }
 
-    /// 超限提示的可见条件：撞上限暂停时有提示值，且这个任务没被
-    /// 用户忽略过（只在撞上限时提示，没有提前预告）。
-    fn round_hint_visible(&self) -> bool {
-        self.round_hint_value().is_some()
+    fn cost_limit_visible(&self) -> bool {
+        self.cost_limit_value().is_some()
+    }
+
+    fn turn_limit_visible(&self) -> bool {
+        self.turn_limit_value().is_some()
+    }
+
+    fn conversation_limit_visible(&self) -> bool {
+        self.conversation_limit_value().is_some()
+    }
+
+    /// 三张超限卡的公共骨架：黄色 header + 内容区（用量行 + 正文 + 可选暂停
+    /// 说明）。按钮行由调用方按槽位追加——三张卡的按钮不同（新建任务 /
+    /// 暂停会话 / 新建会话 + 各自的忽略）。
+    fn limit_card_body(
+        &self,
+        title: String,
+        body: String,
+        pause_hint: bool,
+        value: Option<&qcode_core::event::BudgetHint>,
+    ) -> impl IntoElement {
+        div()
+            .child(
+                div()
+                    .rounded_tl(px(10.0))
+                    .rounded_tr(px(10.0))
+                    .bg(rgb(0xfacc15))
+                    .px_3()
+                    .py_1()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_size(sp(16.0))
+                            .line_height(sp(26.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(0x000000))
+                            .child(title),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_2()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    // 内容区约三行文本高度。
+                    .child(
+                        div()
+                            .text_size(sp(15.0))
+                            .line_height(sp(24.0))
+                            .text_color(rgb(0x000000))
+                            .child(limit_line(value)),
+                    )
+                    .child(
+                        div()
+                            .text_size(sp(15.0))
+                            .line_height(sp(24.0))
+                            .text_color(rgb(0x000000))
+                            .child(body),
+                    )
+                    .children(pause_hint.then(|| {
+                        div()
+                            .text_size(sp(15.0))
+                            .line_height(sp(24.0))
+                            .text_color(rgb(0x666666))
+                            .child(qcode_i18n::tr("gui.main.limit_body_pauses"))
+                    })),
+            )
     }
 
     /// The budget card's value: the engine's one-off 75% cost warning. Hidden
@@ -820,7 +910,7 @@ impl Shell {
         self.budget_hint_value().is_some()
     }
 
-    /// 当前应显示哪张提醒卡片：七类卡片各报「现在有没有内容」，仲裁器挑出
+    /// 当前应显示哪张提醒卡片：九类卡片各报「现在有没有内容」，仲裁器挑出
     /// 到达序号最小的那张（其余排队）。供 composer 渲染与全局 Esc 共用。
     pub(crate) fn front_card(&self) -> Option<crate::arbiter::AlertSlot> {
         self.ui.arbiter.front([
@@ -828,7 +918,9 @@ impl Shell {
             self.ui.question.is_some(),
             self.ui.error_banner.is_some(),
             self.budget_hint_visible(),
-            self.round_hint_visible(),
+            self.cost_limit_visible(),
+            self.turn_limit_visible(),
+            self.conversation_limit_visible(),
             self.ui.command_output.is_some(),
             self.ui.restoring.is_some(),
         ])
@@ -863,15 +955,13 @@ impl Shell {
                 .flatten()
             })
             .sum();
-        // 撞上限暂停时提示（配多少就是多少）。此时数值来自暂停信息
-        // （已用 64/64 轮）；长对话超过配置 max_turns 时提示「已用 N/M 轮」
-        // （N = 用户消息条数，M = max_turns）。回放一个几天前暂停过的会话会
-        // 把这时的 `已用 N/M 轮` 挂在界面上，哪怕 `[agent] max_turns` 早已改过、
-        // 当前这一轮一次工具都没调。
-        // 撞轮次上限暂停时提示（配多少就是多少）。此时数值来自暂停信息
-        // （已用 64/64 轮）；长对话超过配置 max_turns 时提示「已用 N/M 轮」
-        // （N = 用户消息条数，M = max_turns）。
-        let round_hint = self.round_hint_value();
+        // 三张超限卡各自的数值：成本已达上限（max_cost_usd 暂停）、单条消息
+        // 轮数墙（回合内跑超 max_turns 暂停）、长对话提醒（累计用户消息
+        // ≥ 配置的 max_messages，纯提醒）。回放一个几天前暂停过的会话会把旧的
+        // 「已用 N/M 轮」挂在界面上——现状保留。
+        let cost_limit = self.cost_limit_value();
+        let turn_limit = self.turn_limit_value();
+        let conversation_limit = self.conversation_limit_value();
         // 数值来自暂停还是长对话：第三行「暂停行为」的说明只在真的暂停时显示。
         let pause_hint = self
             .ui
@@ -1282,142 +1372,80 @@ impl Shell {
                             }),
                     )
                     .children(
-                        // 六类卡片按仲裁器前端门控：只有序号最小的那张渲染。
+                        // 三张超限卡按仲裁器前端门控：只有序号最小的那张渲染。
+                        // - RoundHint（成本已达上限）：新建任务 / 忽略
+                        // - TurnLimit（单条消息轮数墙）：暂停会话 / 忽略
+                        // - ConversationLimit（长对话提醒）：新建会话 / 忽略
+                        // 三张卡文案不同（拆分设计，不再共用一张卡）。
                         (front == Some(crate::arbiter::AlertSlot::RoundHint)).then(|| {
-                                // 和权限问询同款卡片：黄色 title「已达上限」，
-                                // 内容区为当前用量，两个按钮：新建任务 / 忽略。
-                                // 与提问 / 报错框统一宽度（比满宽窄 1/10）。
-                                div()
-                                    .w(relative(0.9))
-                                    .mx_auto()
-                                    .rounded_t(px(10.0))
-                                    .border_1()
-                                    .border_color(border)
-                                    .bg(rgb(0xffffff))
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .rounded_tl(px(10.0))
-                                            .rounded_tr(px(10.0))
-                                            .bg(rgb(0xfacc15))
-                                            .px_3()
-                                            .py_1()
-                                            .flex()
-                                            .flex_row()
-                                            .items_center()
-                                            .child(
-                                                div()
-                                                    .text_size(sp(16.0))
-                                                    .line_height(sp(26.0))
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(rgb(0x000000))
-                                                    .child(qcode_i18n::tr("gui.main.limit_title")),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_3()
-                                            .py_2()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_1()
-                                            // 内容区约三行文本高度。
-                                            .child(
-                                                div()
-                                                    .text_size(sp(15.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x000000))
-                                                    .child(limit_line(
-                                                        round_hint.as_ref(),
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(sp(15.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x000000))
-                                                    .child(qcode_i18n::tr(
-                                                        "gui.main.limit_body_more",
-                                                    )),
-                                            )
-                                            .children(pause_hint.then(|| {
-                                                div()
-                                                    .text_size(sp(15.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x666666))
-                                                    .child(qcode_i18n::tr(
-                                                        "gui.main.limit_body_pauses",
-                                                    ))
-                                            }))
-                                            .child(
-                                                div()
-                                                    .pt_1()
-                                                    .flex()
-                                                    .flex_row()
-                                                    .justify_end()
-                                                    .gap_2()
-                                                    .child(
-                                                        Button::new("round-hint-new-task")
-                                                            .label(qcode_i18n::tr("gui.main.new_task"))
-                                                            .on_click(cx.listener(
-                                                                |this, _, window, cx| {
-                                                                    this.new_session(window, cx);
-                                                                },
-                                                            )),
-                                                    )
-                                                    .child(
-                                                        Button::new("round-hint-ignore")
-                                                            .label(qcode_i18n::tr("gui.main.ignore"))
-                                                            .on_click(cx.listener(
-                                                                |this, _, _window, cx| {
-                                                                    // 每个任务各自记住
-                                                                    // 忽略状态，切走再切回
-                                                                    // 也不会再次提示；
-                                                                    // 并持久化到
-                                                                    // `sessions/<id>/state.json`，
-                                                                    // 重启后同一会话也不再弹。
-                                                                    if let Some(id) =
-                                                                        this.active.clone()
-                                                                    {
-                                                                        this.round_hint_dismissed_tasks
-                                                                            .insert(id.clone());
-                                                                        let _ = this
-                                                                            .backend
-                                                                            .set_session_state(
-                                                                                &id,
-                                                                                qcode_core::store::SessionState {
-                                                                                    dismissed_round_hint: true,
-                                                                                },
-                                                                            );
-                                                                    }
-                                                                    // 已永久隐藏：清号，防
-                                                                    // 旧序号被复用。
-                                                                    this.ui.arbiter.clear(
-                                                                        crate::arbiter::AlertSlot::RoundHint,
-                                                                    );
-                                                                    // 这张卡有两个来源：撞上限
-                                                                    // 暂停（忽略 = 收起提示并继续
-                                                                    // 运行），长对话超限（只是提醒，
-                                                                    // 没有暂停回合可继续）。
-                                                                    if this
-                                                                        .ui
-                                                                        .app
-                                                                        .paused_turn()
-                                                                        .is_some()
-                                                                    {
-                                                                        this.continue_paused_turn(
-                                                                            cx,
-                                                                        );
-                                                                    } else {
-                                                                        cx.notify();
-                                                                    }
-                                                                },
-                                                            )),
-                                                    ),
-                                            ),
-                                    )
-                            })
+                            div()
+                                .w(relative(0.9))
+                                .mx_auto()
+                                .rounded_t(px(10.0))
+                                .border_1()
+                                .border_color(border)
+                                .bg(rgb(0xffffff))
+                                .flex()
+                                .flex_col()
+                                .child(self.limit_card_body(
+                                    qcode_i18n::tr("gui.main.limit_title").to_string(),
+                                    qcode_i18n::tr("gui.main.limit_body_more").to_string(),
+                                    pause_hint,
+                                    cost_limit.as_ref(),
+                                ))
+                                .child(
+                                    div()
+                                        .px_3()
+                                        .pb_2()
+                                        .flex()
+                                        .flex_row()
+                                        .justify_end()
+                                        .gap_2()
+                                        .child(
+                                            Button::new("round-hint-new-task")
+                                                .label(qcode_i18n::tr("gui.main.new_task"))
+                                                .on_click(cx.listener(
+                                                    |this, _, window, cx| {
+                                                        this.new_session(window, cx);
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            Button::new("round-hint-ignore")
+                                                .label(qcode_i18n::tr("gui.main.ignore"))
+                                                .on_click(cx.listener(
+                                                    |this, _, _window, cx| {
+                                                        // 每个任务各自记住忽略状态，
+                                                        // 并持久化到 state.json（合并写，
+                                                        // 不覆盖其它忽略字段），重启后
+                                                        // 同一会话也不再弹。
+                                                        if let Some(id) = this.active.clone() {
+                                                            this.cost_limit_dismissed_tasks
+                                                                .insert(id.clone());
+                                                            let mut state = this
+                                                                .backend
+                                                                .session_state(&id);
+                                                            state.dismissed_cost_limit = true;
+                                                            let _ = this
+                                                                .backend
+                                                                .set_session_state(&id, state);
+                                                        }
+                                                        this.ui.arbiter.clear(
+                                                            crate::arbiter::AlertSlot::RoundHint,
+                                                        );
+                                                        // 成本撞上限暂停：忽略 = 收起提示
+                                                        // 并继续运行（对话流暂停框另有
+                                                        // 继续/收尾按钮）。
+                                                        if this.ui.app.paused_turn().is_some() {
+                                                            this.continue_paused_turn(cx);
+                                                        } else {
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                )),
+                                        ),
+                                )
+                        })
                             // 和权限框 / 报错框同样的内缩量，三者宽度一致。
                             .map(|hint| {
                                 div()
@@ -1427,6 +1455,179 @@ impl Shell {
                                     .child(hint)
                             }),
                     )
+                    // 轮数墙卡（卡片 A）：单条消息内跑超 max_turns 暂停。
+                    // 按钮：暂停会话 / 忽略（忽略 = 豁免并立即继续当前回合）。
+                    // 和权限框 / 报错框同样的内缩量，三者宽度一致。
+                    .children(
+                        (front == Some(crate::arbiter::AlertSlot::TurnLimit))
+                            .then(|| {
+                                    div()
+                                        .w(relative(0.9))
+                                        .mx_auto()
+                                        .rounded_t(px(10.0))
+                                        .border_1()
+                                        .border_color(border)
+                                        .bg(rgb(0xffffff))
+                                        .flex()
+                                        .flex_col()
+                                        .child(self.limit_card_body(
+                                            qcode_i18n::tr("gui.main.limit_turn_title")
+                                                .to_string(),
+                                            qcode_i18n::tr("gui.main.limit_turn_body")
+                                                .to_string(),
+                                            false,
+                                            turn_limit.as_ref(),
+                                        ))
+                                        .child(
+                                            div()
+                                                .px_3()
+                                                .pb_2()
+                                                .flex()
+                                                .flex_row()
+                                                .justify_end()
+                                                .gap_2()
+                                                .child(
+                                                    Button::new("turn-limit-pause")
+                                                        .label(qcode_i18n::tr(
+                                                            "gui.main.pause_session",
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            |this, _, _window, cx| {
+                                                                // 暂停会话：收起卡片、回合
+                                                                // 保持暂停（引擎已暂停），
+                                                                // 用户输入新消息即继续跑。
+                                                                this.ui.arbiter.clear(
+                                                                    crate::arbiter::AlertSlot::TurnLimit,
+                                                                );
+                                                                this.dismiss_pause();
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new("turn-limit-ignore")
+                                                        .label(qcode_i18n::tr("gui.main.ignore"))
+                                                        .on_click(cx.listener(
+                                                            |this, _, _window, cx| {
+                                                                // 豁免并立即继续（设计：
+                                                                // 忽略 = 本会话以后不再因
+                                                                // max_turns 暂停）。
+                                                                if let Some(id) =
+                                                                    this.active.clone()
+                                                                {
+                                                                    this.turn_limit_dismissed_tasks
+                                                                        .insert(id.clone());
+                                                                    let mut state = this
+                                                                        .backend
+                                                                        .session_state(&id);
+                                                                    state.dismissed_turn_limit =
+                                                                        true;
+                                                                    let _ = this
+                                                                        .backend
+                                                                        .set_session_state(&id, state);
+                                                                }
+                                                                this.ui.arbiter.clear(
+                                                                    crate::arbiter::AlertSlot::TurnLimit,
+                                                                );
+                                                                this.continue_paused_turn(cx);
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                })
+                                .map(|hint| {
+                                    div()
+                                        .w_full()
+                                        .pl(px(PROMPT_INSET))
+                                        .pr(px(PROMPT_INSET))
+                                        .child(hint)
+                                }),
+                        )
+                        // 长对话卡（卡片 B）：累计用户消息 ≥ max_turns，纯提醒。
+                        // 按钮：新建会话 / 忽略（只收起提醒，不豁免引擎）。
+                        .children(
+                            (front == Some(crate::arbiter::AlertSlot::ConversationLimit))
+                                .then(|| {
+                                    div()
+                                        .w(relative(0.9))
+                                        .mx_auto()
+                                        .rounded_t(px(10.0))
+                                        .border_1()
+                                        .border_color(border)
+                                        .bg(rgb(0xffffff))
+                                        .flex()
+                                        .flex_col()
+                                        .child(self.limit_card_body(
+                                            qcode_i18n::tr(
+                                                "gui.main.limit_conversation_title",
+                                            )
+                                            .to_string(),
+                                            qcode_i18n::tr(
+                                                "gui.main.limit_conversation_body",
+                                            )
+                                            .to_string(),
+                                            false,
+                                            conversation_limit.as_ref(),
+                                        ))
+                                        .child(
+                                            div()
+                                                .px_3()
+                                                .pb_2()
+                                                .flex()
+                                                .flex_row()
+                                                .justify_end()
+                                                .gap_2()
+                                                .child(
+                                                    Button::new("conversation-limit-new-task")
+                                                        .label(qcode_i18n::tr(
+                                                            "gui.main.new_task",
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            |this, _, window, cx| {
+                                                                this.new_session(window, cx);
+                                                            },
+                                                        )),
+                                                )
+                                                .child(
+                                                    Button::new("conversation-limit-ignore")
+                                                        .label(qcode_i18n::tr(
+                                                            "gui.main.ignore",
+                                                        ))
+                                                        .on_click(cx.listener(
+                                                            |this, _, _window, cx| {
+                                                                // 只收起提醒、不豁免引擎：
+                                                                // 长对话卡是纯提醒，没有暂停。
+                                                                if let Some(id) =
+                                                                    this.active.clone()
+                                                                {
+                                                                    this.conversation_limit_dismissed_tasks
+                                                                        .insert(id.clone());
+                                                                    let mut state = this
+                                                                        .backend
+                                                                        .session_state(&id);
+                                                                    state.dismissed_conversation_limit =
+                                                                        true;
+                                                                    let _ = this
+                                                                        .backend
+                                                                        .set_session_state(&id, state);
+                                                                }
+                                                                this.ui.arbiter.clear(
+                                                                    crate::arbiter::AlertSlot::ConversationLimit,
+                                                                );
+                                                                cx.notify();
+                                                            },
+                                                        )),
+                                                ),
+                                        )
+                                })
+                                .map(|hint| {
+                                    div()
+                                        .w_full()
+                                        .pl(px(PROMPT_INSET))
+                                        .pr(px(PROMPT_INSET))
+                                        .child(hint)
+                                }),
+                        )
                     .children(
                         // 权限问询：有问询时以提示卡片占位展示（输入框隐藏），
                         // 避免输入框自身的边框/圆角从提示框背后透出来。

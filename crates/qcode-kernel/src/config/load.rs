@@ -552,7 +552,15 @@ const KNOWN_KEYS: &[(&str, &[&str])] = &[
     ("approval", &["rules", "allow", "deny"]),
     ("log", &["level"]),
     ("context", &["window_tokens"]),
-    ("agent", &["max_turns", "max_cost_usd", "snapshot_shell"]),
+    (
+        "agent",
+        &[
+            "max_turns",
+            "max_messages",
+            "max_cost_usd",
+            "snapshot_shell",
+        ],
+    ),
     ("goal", &["max_goal_rounds"]),
     // `sandbox` is the crate-wide default; each server may override it.
     ("mcp", &["servers", "sandbox"]),

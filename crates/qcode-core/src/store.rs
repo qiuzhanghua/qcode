@@ -274,8 +274,14 @@ pub struct CreatedTask {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct SessionState {
-    /// 用户「忽略」过本会话的超限提示（已达上限卡），重启后不再弹。
-    pub dismissed_round_hint: bool,
+    /// 忽略「成本已达上限卡」（max_cost_usd 暂停）：UI 不再弹成本卡。
+    pub dismissed_cost_limit: bool,
+    /// 忽略「单条消息轮数墙」（max_turns 暂停）：引擎撞 max_turns 不再暂停，
+    /// 重置计数继续（会话级豁免）；`no_progress` 与 `max_cost_usd` 仍是兜底。
+    pub dismissed_turn_limit: bool,
+    /// 忽略「长对话提醒卡」（累计用户消息/轮数 ≥ max_turns）：UI 不再弹
+    /// 长对话超限卡（纯提醒，不暂停）。
+    pub dismissed_conversation_limit: bool,
 }
 
 impl SessionSummary {
@@ -315,9 +321,12 @@ impl SessionStore {
     }
 
     /// 会话级 GUI 状态文件（忽略超限提示等）：`sessions/<id>/state.json`。
+    /// 引擎读 `dismissed_turn_limit` 豁免该会话的 `max_turns` 墙；UI 读
+    /// `dismissed_conversation_limit` / `dismissed_cost_limit` 分别豁免长对话
+    /// 卡与成本卡。三个字段独立，互不耦合。
     ///
-    /// 与日志（transcript 权威）分开，随会话目录一起被删除。由 GUI 读写，
-    /// 引擎不碰。
+    /// 与日志（transcript 权威）分开，随会话目录一起被删除。由 GUI 写；
+    /// 引擎在读 `dismissed_turn_limit` 时豁免该会话的 `max_turns` 墙。
     pub fn session_state_path(&self, id: &str) -> PathBuf {
         self.sessions_dir().join(id).join("state.json")
     }
@@ -1547,19 +1556,20 @@ mod tests {
         let (id, _) = store.create(&meta()).expect("create");
 
         assert!(
-            !store.read_session_state(&id).dismissed_round_hint,
+            !store.read_session_state(&id).dismissed_cost_limit,
             "defaults to open"
         );
         store
             .write_session_state(
                 &id,
                 &SessionState {
-                    dismissed_round_hint: true,
+                    dismissed_cost_limit: true,
+                    ..SessionState::default()
                 },
             )
             .expect("write state");
         assert!(
-            store.read_session_state(&id).dismissed_round_hint,
+            store.read_session_state(&id).dismissed_cost_limit,
             "the flag comes back after a write"
         );
         assert!(
@@ -1617,7 +1627,8 @@ mod tests {
             .write_session_state(
                 &id,
                 &SessionState {
-                    dismissed_round_hint: true,
+                    dismissed_cost_limit: true,
+                    ..SessionState::default()
                 },
             )
             .expect("write state");

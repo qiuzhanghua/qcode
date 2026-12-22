@@ -590,6 +590,11 @@ fn shorthand_rule(action: Action, entry: &str, index: usize) -> Rule {
 pub struct AgentConfig {
     #[serde(default = "default_max_turns")]
     pub max_turns: u32,
+    /// 长对话提醒的触发阈值：会话累计**用户消息条数** ≥ 此值时，GUI 弹
+    /// 「对话消息已达上限」提醒卡（纯提醒、不暂停）。与 `max_turns`（单条
+    /// 消息内的模型调用次数上限）相互独立；本值只被 GUI 读取。
+    #[serde(default = "default_max_messages")]
+    pub max_messages: u32,
     /// Stop the turn once the estimated cost passes this many USD. Needs a
     /// `[pricing."<model>"]` entry; the `--max-cost` flag wins over it.
     #[serde(default)]
@@ -605,6 +610,7 @@ impl Default for AgentConfig {
     fn default() -> Self {
         Self {
             max_turns: default_max_turns(),
+            max_messages: default_max_messages(),
             max_cost_usd: None,
             snapshot_shell: true,
         }
@@ -612,6 +618,10 @@ impl Default for AgentConfig {
 }
 
 fn default_max_turns() -> u32 {
+    100
+}
+
+fn default_max_messages() -> u32 {
     100
 }
 

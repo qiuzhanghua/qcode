@@ -1,7 +1,7 @@
 use qcode_gui::arbiter::{AlertArbiter, AlertSlot};
 
-fn all_present() -> [bool; 7] {
-    [true; 7]
+fn all_present() -> [bool; 9] {
+    [true; 9]
 }
 
 /// 跨类型：最早到达者在前。

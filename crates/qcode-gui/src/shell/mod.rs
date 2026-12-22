@@ -35,7 +35,10 @@ pub enum SidebarSection {
 
 /// 长对话提示的默认轮数阈值：配置读不到 `[agent] max_turns` 时用它
 /// （与 `qcode_kernel` 的默认一致）。
-pub(crate) const DEFAULT_MAX_TURNS: u32 = 100;
+/// 长对话卡（卡片 B）的触发阈值缺省值：会话累计用户消息条数 ≥ 此值时提醒。
+/// 真正生效的值来自配置 `[agent] max_messages`（「执行者与上下文」设置页），
+/// 这里只做「配置读不到」时的兜底。
+pub(crate) const DEFAULT_MAX_MESSAGES: u32 = 100;
 
 /// 关于弹窗的展示数据：打开时读一次 config 缓存（渲染时不再做文件系统调用）。
 pub(crate) struct AboutSummary {
@@ -268,11 +271,18 @@ pub(crate) struct Shell {
     pub(crate) cwd: String,
     pub(crate) config_path: PathBuf,
     /// 超限提示已被用户「忽略」的任务 id 集合：每个任务各自记住自己的
-    /// 忽略状态，切换任务再切回也不会再次提示。
-    pub(crate) round_hint_dismissed_tasks: std::collections::HashSet<String>,
-    /// 长对话提示的轮数阈值：来自配置 `[agent] max_turns`（「对话超过配置的
-    /// 最大轮数」的提示），配置变更时同步更新。
-    pub(crate) round_hint_threshold: u32,
+    /// 忽略状态，切换任务再切回也不会再次提示。三张超限卡各自独立：
+    /// - `cost_limit_dismissed_tasks`：成本已达上限卡（`dismissed_cost_limit`）
+    /// - `turn_limit_dismissed_tasks`：单条消息轮数墙（`dismissed_turn_limit`）
+    /// - `conversation_limit_dismissed_tasks`：长对话提醒卡
+    ///   （`dismissed_conversation_limit`）
+    pub(crate) cost_limit_dismissed_tasks: std::collections::HashSet<String>,
+    pub(crate) turn_limit_dismissed_tasks: std::collections::HashSet<String>,
+    pub(crate) conversation_limit_dismissed_tasks: std::collections::HashSet<String>,
+    /// 长对话卡（卡片 B）的触发阈值：会话累计用户消息条数 ≥ 此值提醒。
+    /// 来自配置 `[agent] max_messages`，配置变更时同步更新；与引擎的
+    /// `max_turns`（单条消息轮数墙）相互独立。
+    pub(crate) conversation_message_limit: u32,
     /// Last seen config mtime: a change means Settings was saved, and the
     /// backend has to be rebuilt so the new provider takes effect.
     pub(crate) config_mtime: Option<std::time::SystemTime>,
@@ -358,11 +368,12 @@ impl Shell {
             .as_ref()
             .map(|config| config.ui.busy_delivery)
             .unwrap_or_default();
-        // 长对话提示的阈值跟随 `[agent] max_turns`（对话轮数超过它就提示）。
-        let round_hint_threshold = loaded_config
+        // 长对话卡（卡片 B）的触发阈值来自配置 `[agent] max_messages`
+        // （「执行者与上下文」设置页），与引擎的 max_turns 相互独立。
+        let conversation_message_limit = loaded_config
             .as_ref()
-            .map(|config| config.agent.max_turns)
-            .unwrap_or(DEFAULT_MAX_TURNS);
+            .map(|config| config.agent.max_messages)
+            .unwrap_or(DEFAULT_MAX_MESSAGES);
         let send_hint = crate::send_hint(&send_mode);
         FONT_SIZE_PX.store(prefs.font_size, std::sync::atomic::Ordering::Relaxed);
         prefs.record_workspace(Path::new(&cwd));
@@ -372,8 +383,12 @@ impl Shell {
         let configured_model = backend.model().unwrap_or_else(|| app.status.model.clone());
         let mut active = None;
         // 被忽略过超限提示的任务（持久化在 `sessions/<id>/state.json`）：启动恢复
-        // 时先读进来，避免恢复出的会话再次弹卡。
-        let mut round_hint_dismissed_tasks: std::collections::HashSet<String> =
+        // 时先读进来，避免恢复出的会话再次弹卡。三张超限卡各自独立字段。
+        let mut cost_limit_dismissed_tasks: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut turn_limit_dismissed_tasks: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut conversation_limit_dismissed_tasks: std::collections::HashSet<String> =
             std::collections::HashSet::new();
         // 重启后回到上次结束前所在的任务。`last_session` 缺失（旧版 gui.json、
         // 被其它窗口覆盖）或指向已删除的任务时，退回最近创建的任务，而不是留
@@ -388,8 +403,15 @@ impl Shell {
                     // 重放只回放历史；恢复的会话里可能没有 TurnEnded。
                     app.finish_replay();
                     active = Some(id.clone());
-                    if backend.session_state(&id).dismissed_round_hint {
-                        round_hint_dismissed_tasks.insert(id.clone());
+                    let state = backend.session_state(&id);
+                    if state.dismissed_cost_limit {
+                        cost_limit_dismissed_tasks.insert(id.clone());
+                    }
+                    if state.dismissed_turn_limit {
+                        turn_limit_dismissed_tasks.insert(id.clone());
+                    }
+                    if state.dismissed_conversation_limit {
+                        conversation_limit_dismissed_tasks.insert(id.clone());
                     }
                     if prefs.last_session.as_deref() != Some(id.as_str()) {
                         // 自愈：把退回选中的任务写回去，下次启动不必再猜。
@@ -429,15 +451,35 @@ impl Shell {
         // 恢复的会话若已撞上限暂停、或对话轮数已超配置的 max_turns，启动时也要
         // 给超限卡补打号——重放直接 `app.apply`，没走 routing，仲裁器不会自己
         // 有号，没号 `front_card` 就不选它（重启后卡片要能再次出现）。被该任务
-        // 忽略过（持久化在 `sessions/<id>/state.json`）就不再补打。
+        // 忽略过（持久化在 `sessions/<id>/state.json`）就不再补打。三张卡分开：
+        // 成本 / 轮数墙暂停看暂停类型，长对话看累计轮数。
+        let paused_limit = active
+            .as_deref()
+            .and_then(|_| ui.app.paused_turn_index())
+            .and_then(|index| (index + 1 == ui.app.turns.len()).then_some(index))
+            .and_then(|index| ui.app.turns[index].pause.as_ref())
+            .map(|pause| pause.limit);
         if !active
             .as_deref()
-            .is_some_and(|id| round_hint_dismissed_tasks.contains(id))
-            && (ui.app.paused_turn_index().is_some_and(|index| {
-                index + 1 == ui.app.turns.len() && ui.app.turns[index].pause.is_some()
-            }) || ui.app.turns.len() as u32 > round_hint_threshold)
+            .is_some_and(|id| cost_limit_dismissed_tasks.contains(id))
+            && matches!(paused_limit, Some(qcode_core::event::PauseLimit::Usd(_)))
         {
             ui.arbiter.stamp(crate::arbiter::AlertSlot::RoundHint);
+        }
+        if !active
+            .as_deref()
+            .is_some_and(|id| turn_limit_dismissed_tasks.contains(id))
+            && matches!(paused_limit, Some(qcode_core::event::PauseLimit::Turns(_)))
+        {
+            ui.arbiter.stamp(crate::arbiter::AlertSlot::TurnLimit);
+        }
+        if !active
+            .as_deref()
+            .is_some_and(|id| conversation_limit_dismissed_tasks.contains(id))
+            && ui.app.turns.len() as u32 > conversation_message_limit
+        {
+            ui.arbiter
+                .stamp(crate::arbiter::AlertSlot::ConversationLimit);
         }
         // Provider/Model 菜单的搜索框：Change 事件写入搜索词并重置高亮。
         let model_search_input = cx.new(|cx| {
@@ -555,8 +597,10 @@ impl Shell {
             title_previews: std::collections::BTreeMap::new(),
             active,
             cwd,
-            round_hint_dismissed_tasks,
-            round_hint_threshold,
+            cost_limit_dismissed_tasks,
+            turn_limit_dismissed_tasks,
+            conversation_limit_dismissed_tasks,
+            conversation_message_limit,
             config_mtime: config_mtime_of(&config_path),
             config_watch_armed: false,
             pending_backend: None,
@@ -862,15 +906,15 @@ impl Shell {
                     continue;
                 }
                 task_ops::Destination::OnScreen => {
-                    routing::apply_to_ui(&mut self.ui, event, self.round_hint_threshold)
+                    routing::apply_to_ui(&mut self.ui, event, self.conversation_message_limit)
                 }
                 // A session the user has visited: its own parked view (§4).
                 task_ops::Destination::Parked => {
-                    let threshold = self.round_hint_threshold;
+                    let limit = self.conversation_message_limit;
                     let Some(ui) = target_id.as_deref().and_then(|id| self.parked_mut(id)) else {
                         continue;
                     };
-                    routing::apply_to_ui(ui, event, threshold)
+                    routing::apply_to_ui(ui, event, limit)
                 }
                 // Nothing but status: building a view needs a `Window` this
                 // drain does not have.
@@ -1273,8 +1317,8 @@ impl Shell {
         // [ui] busy_delivery is a shell field, not part of the kernel rebuild.
         if let Ok(config) = qcode_kernel::config::load(&self.config_path) {
             self.busy_delivery = config.ui.busy_delivery;
-            // 长对话提示的阈值跟随 `[agent] max_turns` 配置变化。
-            self.round_hint_threshold = config.agent.max_turns;
+            // 长对话卡（卡片 B）的阈值跟随 `[agent] max_messages` 配置变化。
+            self.conversation_message_limit = config.agent.max_messages;
         }
         if self.backend.rebuild_hook().is_none() {
             self.ui

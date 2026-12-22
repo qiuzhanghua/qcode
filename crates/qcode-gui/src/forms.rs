@@ -160,6 +160,13 @@ pub const FIELDS: &[FieldSpec] = &[
         help: "gui.setup.spec.agent.max_turns.help",
     },
     FieldSpec {
+        path: &["agent", "max_messages"],
+        label: "gui.setup.spec.agent.max_messages.label",
+        page: Page::Agent,
+        kind: FieldKind::Integer,
+        help: "gui.setup.spec.agent.max_messages.help",
+    },
+    FieldSpec {
         path: &["agent", "max_cost_usd"],
         label: "gui.setup.spec.agent.max_cost_usd.label",
         page: Page::Agent,

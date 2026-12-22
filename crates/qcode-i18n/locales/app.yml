@@ -316,6 +316,24 @@ gui:
     ignore:
       en: Ignore
       zh-CN: 忽略
+    # 卡片 A：单条消息轮数墙（回合内跑超 [agent] max_turns 暂停）。文案与
+    # 成本卡 / 长对话卡区分（拆分设计：两张提醒消息不一样）。
+    limit_turn_title:
+      en: Turn limit reached this run
+      zh-CN: 本轮已达轮数上限
+    limit_turn_body:
+      en: The turn is paused. Type a new message to continue; Ignore lifts this limit for this session.
+      zh-CN: 回合已暂停。输入新消息即可继续；忽略后本会话不再受轮数限制。
+    pause_session:
+      en: Pause session
+      zh-CN: 暂停会话
+    # 卡片 B：长对话超限（累计用户消息 ≥ [agent] max_messages，纯提醒不暂停）。
+    limit_conversation_title:
+      en: Conversation reached the message limit
+      zh-CN: 对话消息已达上限
+    limit_conversation_body:
+      en: This conversation has reached the message limit; start a new session to keep going.
+      zh-CN: 对话已达消息上限，建议新建会话继续。
     submitted:
       en: Submitted, waiting for the engine to confirm…
       zh-CN: 已提交，等待引擎确认…
@@ -1399,6 +1417,13 @@ gui:
         help:
           en: "Model calls allowed for one user message"
           zh-CN: "一条用户消息允许的模型调用次数"
+      agent.max_messages:
+        label:
+          en: "Max user messages"
+          zh-CN: "用户消息数上限"
+        help:
+          en: "Remind to start a new session once a conversation has this many user messages (a reminder only, it does not pause)"
+          zh-CN: "对话累计用户消息达到此条数后提醒新建会话（纯提醒，不暂停）"
       agent.max_cost_usd:
         label:
           en: "Max cost (USD)"

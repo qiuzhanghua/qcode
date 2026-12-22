@@ -17,7 +17,11 @@ use crate::dormant::Applied;
 /// The `resetting` gate is per view: while a view waits for its own
 /// `SessionChanged` it drops everything else, so the tail of the session it is
 /// leaving cannot be painted into the one it is entering.
-pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent, round_hint_threshold: u32) -> Applied {
+pub(crate) fn apply_to_ui(
+    ui: &mut TaskUi,
+    event: UiEvent,
+    conversation_message_limit: u32,
+) -> Applied {
     let mut applied = Applied::default();
     if ui.resetting && !matches!(&event, UiEvent::SessionChanged { .. }) {
         return applied;
@@ -46,9 +50,12 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent, round_hint_threshold:
                 .collect();
             ui.app.apply(&event);
             // TurnStarted 清序号：防残留号被后续回合复用（没有提前预告，
-            // 序号只来自撞上限暂停的重新打号）。
+            // 序号只来自撞上限暂停的重新打号）。三张超限卡（成本 / 轮数墙 /
+            // 长对话）一起清，新回合的事件按新状态重新打号。
             if turn_started {
                 ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
+                ui.arbiter.clear(crate::arbiter::AlertSlot::TurnLimit);
+                ui.arbiter.clear(crate::arbiter::AlertSlot::ConversationLimit);
                 // 预算预告属于发出它的那一轮：新一轮开始清掉旧号。
                 ui.arbiter.clear(crate::arbiter::AlertSlot::BudgetHint);
             }
@@ -87,26 +94,42 @@ pub(crate) fn apply_to_ui(ui: &mut TaskUi, event: UiEvent, round_hint_threshold:
                 for index in open_before {
                     ui.process_open_turns.remove(&index);
                 }
-                // 正常收尾清掉 round_hint 序号，防旧号被复用。撞上限暂停则
-                // 重新打号——超限卡在暂停时仍显示（数值由 `round_hint_value`
-                // 从暂停信息合成：轮次与成本满值都补一张「已达上限」卡）；
-                // 对话轮数达到配置的 max_turns 也一样重新打号（长对话提示），
-                // 没有序号仲裁器不会选它。预算预告同样在回合结束清号：撞满值
-                // 暂停时预算卡退场，由「已达上限」卡与对话流暂停框接管。
+                // 正常收尾清号，防旧号被复用；撞上限暂停 / 长对话超限则重新
+                // 打号——超限卡在暂停时仍显示（数值由各卡自己的 value 合成）。
+                // 三张超限卡分开打号、互不干扰（会话标题自动生成设计同款拆分）：
+                // - RoundHint = 成本已达上限（max_cost_usd 暂停，配 继续/收尾）
+                // - TurnLimit = 单条消息轮数墙（回合内跑超 max_turns 暂停）
+                // - ConversationLimit = 长对话提醒（累计用户消息 ≥ max_turns）
+                // 预算预告同样在回合结束清号：撞满值暂停时预算卡退场，由超限卡
+                // 与对话流暂停框接管。
                 ui.arbiter.clear(crate::arbiter::AlertSlot::RoundHint);
+                ui.arbiter.clear(crate::arbiter::AlertSlot::TurnLimit);
+                ui.arbiter.clear(crate::arbiter::AlertSlot::ConversationLimit);
                 ui.arbiter.clear(crate::arbiter::AlertSlot::BudgetHint);
-                let paused_on_limit = matches!(
-                    &event.kind,
-                    EventKind::TurnEnded(ended)
-                        if ended.pause.as_ref().is_some_and(|pause| matches!(
-                            pause.limit,
-                            qcode_core::event::PauseLimit::Turns(_)
-                                | qcode_core::event::PauseLimit::Usd(_)
-                        ))
-                );
-                let over_round_threshold = ui.app.turns.len() as u32 > round_hint_threshold;
-                if paused_on_limit || over_round_threshold {
+                let EventKind::TurnEnded(ended) = &event.kind else {
+                    unreachable!("turn_ended implies TurnEnded")
+                };
+                let pause_limit = ended.pause.as_ref().map(|pause| pause.limit);
+                // 自动化回合（定时任务投递）不弹长对话卡：无人值守、用户没法
+                // 点按钮（设计 §5）。轮数墙与成本暂停由引擎侧处理：scheduled
+                // 回合引擎根本不会因 max_turns 暂停，成本仍是兜底。
+                if matches!(
+                    pause_limit,
+                    Some(qcode_core::event::PauseLimit::Turns(_))
+                ) {
+                    ui.arbiter.stamp(crate::arbiter::AlertSlot::TurnLimit);
+                } else if matches!(
+                    pause_limit,
+                    Some(qcode_core::event::PauseLimit::Usd(_))
+                ) {
                     ui.arbiter.stamp(crate::arbiter::AlertSlot::RoundHint);
+                }
+                // 长对话卡（卡片 B）：累计用户消息条数 ≥ 配置的
+                // `[agent] max_messages`（「执行者与上下文」设置页）。
+                let over_round_threshold =
+                    ui.app.turns.len() as u32 > conversation_message_limit;
+                if over_round_threshold {
+                    ui.arbiter.stamp(crate::arbiter::AlertSlot::ConversationLimit);
                 }
                 applied.turn_ended = true;
                 applied.repaint = true;

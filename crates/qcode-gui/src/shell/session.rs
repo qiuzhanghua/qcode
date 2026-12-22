@@ -240,19 +240,44 @@ impl Shell {
                 .push_notice(qcode_i18n::trp("gui.notice.resumed", &[short_id(&id)]));
         }
         // 持久化的忽略（`sessions/<id>/state.json`）：切任务时读进来，与内存
-        // 忽略合并——否则重启后第一次切回被忽略过的会话，卡片又弹。
-        if self.backend.session_state(&id).dismissed_round_hint {
-            self.round_hint_dismissed_tasks.insert(id.clone());
+        // 忽略合并——否则重启后第一次切回被忽略过的会话，卡片又弹。三张超限
+        // 卡各自独立字段，互不耦合。
+        let state = self.backend.session_state(&id);
+        if state.dismissed_cost_limit {
+            self.cost_limit_dismissed_tasks.insert(id.clone());
+        }
+        if state.dismissed_turn_limit {
+            self.turn_limit_dismissed_tasks.insert(id.clone());
+        }
+        if state.dismissed_conversation_limit {
+            self.conversation_limit_dismissed_tasks.insert(id.clone());
         }
         // 重放直接 `app.apply`，没走 routing，仲裁器不会有号；而 `front_card`
         // 要求「有内容 + 已打号」。恢复出的会话若已撞上限暂停、或对话轮数已超
-        // 配置的 max_turns，给超限卡补打号（该任务被忽略过就不再提示）。
-        if !self.round_hint_dismissed_tasks.contains(&id)
-            && (self.ui.app.paused_turn_index().is_some_and(|index| {
-                index + 1 == self.ui.app.turns.len() && self.ui.app.turns[index].pause.is_some()
-            }) || self.ui.app.turns.len() as u32 > self.round_hint_threshold)
+        // 配置的 max_turns，给对应超限卡补打号（被忽略过就不再提示）。
+        let paused_limit = self
+            .ui
+            .app
+            .paused_turn_index()
+            .filter(|index| index + 1 == self.ui.app.turns.len())
+            .and_then(|index| self.ui.app.turns[index].pause.as_ref())
+            .map(|pause| pause.limit);
+        if !self.cost_limit_dismissed_tasks.contains(&id)
+            && matches!(paused_limit, Some(qcode_core::event::PauseLimit::Usd(_)))
         {
             self.ui.arbiter.stamp(crate::arbiter::AlertSlot::RoundHint);
+        }
+        if !self.turn_limit_dismissed_tasks.contains(&id)
+            && matches!(paused_limit, Some(qcode_core::event::PauseLimit::Turns(_)))
+        {
+            self.ui.arbiter.stamp(crate::arbiter::AlertSlot::TurnLimit);
+        }
+        if !self.conversation_limit_dismissed_tasks.contains(&id)
+            && self.ui.app.turns.len() as u32 > self.conversation_message_limit
+        {
+            self.ui
+                .arbiter
+                .stamp(crate::arbiter::AlertSlot::ConversationLimit);
         }
         if parked_draft {
             // 屏上那份没发出去的新任务被换走了：它还在，但只能从 `+` 回去，

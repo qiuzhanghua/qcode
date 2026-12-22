@@ -289,7 +289,22 @@ where
         // （assistant_message / tool_call / tool_result）都继承它。`context_overflow`
         // 分支会 `turns -= 1` 再重来，因此压缩重试不会产生重复的 step 号。
         writer.set_step(turns);
-        if turns > options.max_turns {
+        if turns > options.max_turns && options.scheduled.is_none() {
+            // 自动化回合（定时任务投递、无人值守）不受轮数墙限制：不暂停、不
+            // 弹卡——用户没法过来点按钮（会话标题自动生成设计同款「无人值守
+            // 无交互」的边界）。手动回合照常受限，与会话归属无关。
+            // 会话级豁免：用户在本会话点过「忽略」轮数墙（持久化在
+            // `sessions/<id>/state.json` 的 `dismissed_turn_limit`），引擎
+            // 不再因 max_turns 暂停，而是重置计数继续跑。`no_progress`
+            // （连续同参调用）与 `max_cost_usd` 仍是兜底，不受影响。
+            if ctx
+                .store
+                .read_session_state(options.session_id)
+                .dismissed_turn_limit
+            {
+                turns = 0;
+                continue;
+            }
             let pause = PauseInfo {
                 reason: PauseReason::MaxTurns,
                 limit: PauseLimit::Turns(options.max_turns),
