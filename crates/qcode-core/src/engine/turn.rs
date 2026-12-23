@@ -510,29 +510,17 @@ where
                         // 不是失败）。摘要预算已放宽，剩下的是真没写。
                         let summary = blocks_text(&summarized.blocks).trim().to_string();
                         if summary.is_empty() {
-                            writer.append(
-                                EventKind::Error(ErrorEvent {
-                                    kind: "compaction_empty".to_string(),
-                                    message: "summarizer returned no text; keeping full context"
-                                        .to_string(),
-                                    retryable: true,
-                                }),
-                                &mut on_event,
-                            )?;
+                            tracing::warn!(
+                                "compaction summarizer returned no text; \
+                                 keeping full context or falling back to elision"
+                            );
                             None
                         } else {
                             Some(summary)
                         }
                     }
                     Err(err) => {
-                        writer.append(
-                            EventKind::Error(ErrorEvent {
-                                kind: "compaction_failed".to_string(),
-                                message: err.to_string(),
-                                retryable: true,
-                            }),
-                            &mut on_event,
-                        )?;
+                        tracing::warn!(%err, "compaction summary call failed");
                         None
                     }
                 };
@@ -599,18 +587,12 @@ where
             {
                 let tokens = compact::estimate_tokens(&messages);
                 let window = options.context_window.unwrap_or(0);
-                writer.append(
-                    EventKind::Error(ErrorEvent {
-                        kind: "compaction_insufficient".to_string(),
-                        message: format!(
-                            "compaction kept {tokens} tokens (threshold {}% of {window}); \
-                             not compacting again this turn",
-                            compact::THRESHOLD_PERCENT
-                        ),
-                        retryable: true,
-                    }),
-                    &mut on_event,
-                )?;
+                tracing::warn!(
+                    tokens,
+                    window,
+                    threshold = compact::THRESHOLD_PERCENT,
+                    "compaction kept too many tokens; not compacting again this turn"
+                );
                 compaction_disabled = true;
             }
         }
@@ -742,16 +724,9 @@ where
                 compact_on_overflow = true;
                 // 被拒的请求不产生 token，这次不算一次模型调用。
                 turns -= 1;
-                writer.append(
-                    EventKind::Error(ErrorEvent {
-                        kind: "context_overflow".to_string(),
-                        message: "provider rejected the context as too large; compacting and \
-                                  retrying once"
-                            .to_string(),
-                        retryable: true,
-                    }),
-                    &mut on_event,
-                )?;
+                // 这是引擎能自行恢复的信号，不写 error 事件：否则前端会弹错误
+                // 提示框，把一次内部压缩重试误报给用户。紧随其后的 compaction
+                // 事件带 trigger = "context_overflow"，日志仍能看出压缩原因。
                 continue;
             }
             Err(error) => return Err(error),

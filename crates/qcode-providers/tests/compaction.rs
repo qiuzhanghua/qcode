@@ -407,11 +407,11 @@ async fn a_context_overflow_compacts_and_retries_instead_of_failing_the_turn() {
         "the forced compaction did not shrink anything"
     );
     assert!(
-        events.iter().any(|event| matches!(
+        !events.iter().any(|event| matches!(
             &event.kind,
             EventKind::Error(error) if error.kind == "context_overflow"
         )),
-        "the log should say why it compacted"
+        "an internal compaction retry must not surface as an error event"
     );
     // 被拒的请求不产生 token，所以那一圈不该算掉一次模型调用。
     assert_eq!(outcome.turns, 1, "the rejected request burned a turn");
@@ -448,11 +448,11 @@ async fn a_forced_compaction_without_a_summary_elides_instead_of_failing() {
         "an empty summary is a dead end here; the old turns have to go anyway"
     );
     assert!(
-        events.iter().any(|event| matches!(
+        !events.iter().any(|event| matches!(
             &event.kind,
             EventKind::Error(error) if error.kind == "compaction_empty"
         )),
-        "the empty summary should still be reported"
+        "an internally handled empty summary must not surface as an error event"
     );
 }
 

@@ -71,8 +71,8 @@ pub(crate) fn apply_to_ui(
             {
                 ui.steering.retain(|item| &item.id != id);
             }
-            // 引擎写进日志的错误（压缩失败、超预算、无进展……）显示在
-            // 输入框上方的提示框里，保留完整信息。
+            // 引擎写进日志、且引擎无法自行处理的错误（输出截断、无进展……）
+            // 显示在输入框上方的提示框里，保留完整信息。
             if let EventKind::Error(error) = &event.kind {
                 ui.set_error_banner(format!("{}: {}", error.kind, error.message));
             }
