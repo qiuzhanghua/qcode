@@ -767,8 +767,8 @@ async fn the_no_progress_stop_leaves_no_call_without_a_result() {
     let store = SessionStore::new(dir.path().join("data"));
     let (id, _) = store.create(&meta()).unwrap();
 
-    // Ten identical rounds trip the guard; one script entry per round.
-    let provider = MockProvider::scripted((0..10).map(|_| tool_response("fake")).collect());
+    // MAX_IDENTICAL_ROUNDS (4) identical rounds trip the guard; one script entry per round.
+    let provider = MockProvider::scripted((0..4).map(|_| tool_response("fake")).collect());
     let tools = ToolRegistry::new(vec![Arc::new(FakeTool)]);
     let policy = Policy::default();
 
@@ -812,7 +812,7 @@ async fn the_no_progress_stop_leaves_no_call_without_a_result() {
     assert!(
         matches!(
             error,
-            qcode_core::engine::EngineError::NoProgress { rounds: 10, .. }
+            qcode_core::engine::EngineError::NoProgress { rounds: 4, .. }
         ),
         "unexpected error: {error:?}"
     );

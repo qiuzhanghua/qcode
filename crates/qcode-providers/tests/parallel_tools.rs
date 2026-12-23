@@ -251,10 +251,11 @@ async fn reads_never_cross_a_write_and_writes_run_alone() {
 }
 
 #[tokio::test]
-async fn read_parallelism_is_capped_at_four() {
+async fn read_parallelism_is_capped_at_ten() {
     let dir = tempfile::tempdir().unwrap();
     let probe = Probe::default();
-    let names: Vec<String> = (0..8).map(|index| format!("r{index}")).collect();
+    // 12 个读：超过上限两个，才看得出上限是在 10 而不是「全都一起跑」。
+    let names: Vec<String> = (0..12).map(|index| format!("r{index}")).collect();
     let tools: Vec<Arc<dyn Tool>> = names
         .iter()
         .map(|name| probe_tool(name, ApprovalClass::Read, 100, &probe))
@@ -268,10 +269,10 @@ async fn read_parallelism_is_capped_at_four() {
     let (outcome, events) = run(&dir, tools, script, CancellationToken::new()).await;
 
     assert!(!outcome.cancelled);
-    // Four in flight at once, never five: the cap is observed from inside the
+    // Ten in flight at once, never eleven: the cap is observed from inside the
     // reads rather than inferred from the clock.
-    assert_eq!(probe.max(), 4, "buffer_unordered(4) is the cap");
-    assert_eq!(result_ids(&events).len(), 8);
+    assert_eq!(probe.max(), 10, "buffer_unordered(10) is the cap");
+    assert_eq!(result_ids(&events).len(), 12);
 }
 
 #[tokio::test]
