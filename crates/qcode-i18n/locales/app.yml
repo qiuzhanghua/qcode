@@ -162,49 +162,6 @@ ui:
     resume_notice:
       en: Continuing the paused task
       zh-CN: 继续上一次暂停的任务
-  # 自动审批（AutoJudge）的 LLM 预审 prompt（`approval.rs` 的
-  # `LlmApprovalJudge`）。`system` 是全系统提示，`tool_desc` 是内部
-  # `judge_approval` 工具的描述；这两条不参与对话翻译，直接以原文下发。
-  judge:
-    system:
-      en: >-
-        You are a permission safety judge. Determine whether the operation
-        described below is dangerous enough to require a human. Call the
-        judge_approval tool with allow=false when in doubt, when the operation
-        touches anything outside the workspace, or when the reason is unclear.
-      zh-CN: >-
-        你是权限安全审批评判器。判断下面描述的操作是否危险到需要人工确认。
-        当操作触及工作区之外的任何内容、理由不明确或无法确定时，调用
-        judge_approval 工具并填写 allow=false。
-    tool_desc:
-      en: Judge whether the described operation requires human approval.
-      zh-CN: 判定所描述的操作是否需要人工审批。
-    # 判断输入里的「标签：值」事实行（`approval.rs` 的 `judge_prompt`）与
-    # reason 参数的说明。模型读的是事实，不带对话上下文。
-    reason_desc:
-      en: One-sentence basis for the verdict
-      zh-CN: 判定依据，一句话
-    line_tool:
-      en: "Tool: %{0}"
-      zh-CN: "工具：%{0}"
-    line_summary:
-      en: "Action: %{0}"
-      zh-CN: "操作摘要：%{0}"
-    line_reason:
-      en: "Why it surfaced: %{0}"
-      zh-CN: "触发原因：%{0}"
-    line_argv:
-      en: "Command/path: %{0}"
-      zh-CN: "命令/路径：%{0}"
-    line_cwd:
-      en: "Working directory: %{0}"
-      zh-CN: "当前目录：%{0}"
-    line_scope:
-      en: "Requested scope: %{0}"
-      zh-CN: "申请权限范围：%{0}"
-    line_justification:
-      en: "Model's stated reason: %{0}"
-      zh-CN: "模型给出的理由：%{0}"
 
 # 配置页（`setup/`）。key 按 `gui.setup.<区域>.<元素>` 分层。
 #
@@ -2758,10 +2715,31 @@ tool:
     cancelled:
       en: web_search cancelled
       zh-CN: web_search 已取消
+  # grep / glob 的诊断输出（`qcode-tools/src/search.rs`）：零命中时说明搜了什么、
+  # 扫了多少、为什么没结果；撞上限时说清是哪个上限。工具输出跟随界面语言
+  # （I18N.md §10.13），所以整段一句话一条 key，不留半句拼接。
   search:
-    no_matches:
-      en: "no matches"
-      zh-CN: 没有匹配
+    glob_no_match:
+      en: "No files matched pattern `%{0}` under %{1}.\nScanned %{2} files; .gitignore, hidden files and build directories are excluded.\nTry a broader pattern (e.g. `**/*`), or check the path."
+      zh-CN: "没有文件匹配模式 `%{0}`（范围 %{1}）。\n扫描了 %{2} 个文件；.gitignore、隐藏文件和构建目录已排除。\n换个更宽的模式（如 `**/*`），或检查一下路径。"
+    glob_truncated:
+      en: "\n... results truncated at %{0} files (narrow pattern or path to see more)"
+      zh-CN: "\n……结果在 %{0} 个文件处被截断（缩小模式或路径可看到更多）"
+    grep_no_match:
+      en: "No matches for pattern `%{0}` under %{1} (glob: %{2}).\nScanned %{3} files; skipped %{4} binary, %{5} larger than 4 MiB, %{6} unreadable.\nNote: .gitignore, hidden files and build directories are excluded.\n%{7}"
+      zh-CN: "没有匹配 `%{0}` 的内容（范围 %{1}，glob：%{2}）。\n扫描了 %{3} 个文件；跳过 %{4} 个二进制、%{5} 个大于 4 MiB、%{6} 个无法读取。\n注意：.gitignore、隐藏文件和构建目录已排除。\n%{7}"
+    grep_hint_shorter:
+      en: "Try a shorter literal (e.g. `%{0}`), narrow the path, or use glob to locate files first."
+      zh-CN: "试试更短的词（如 `%{0}`）、缩小路径，或先用 glob 定位文件。"
+    grep_hint:
+      en: "Try a shorter literal, narrow the path, or use glob to locate files first."
+      zh-CN: "试试更短的词、缩小路径，或先用 glob 定位文件。"
+    grep_truncated_files:
+      en: "... results truncated at %{0} files (narrow path/glob to see more)\n"
+      zh-CN: "……结果在 %{0} 个文件处被截断（缩小路径或 glob 可看到更多）\n"
+    grep_truncated_matches:
+      en: "... results truncated at %{0} matches (narrow path/glob to see more)\n"
+      zh-CN: "……结果在 %{0} 条匹配处被截断（缩小路径或 glob 可看到更多）\n"
   # 引擎与 shell 工具共用：一次工具调用被用户中断时的那句话，概念相同。
   cancelled:
     en: "cancelled by user"
@@ -3511,6 +3489,49 @@ core:
       unknown:
         en: "**Driver unknown**: no frontend that drives scheduled tasks has ever run against this data directory. This task needs a process holding the scheduling clock before it fires: the GUI is open (closing the window only hides to the tray; **only quitting the process stops it**), or `qc daemon start` runs a `qcd` with no interface. While it is not running, triggers never happen and are recorded as missed — they are not replayed."
         zh-CN: "**驱动未知**：这个数据目录还没有会驱动定时任务的前端跑过。该任务需要有进程持有调度时钟才会触发：GUI 开着（关窗只是隐藏到托盘，**退出进程才停**），或者 `qc daemon start` 起一个没有界面的 `qcd`。它没在跑的时候，到点不会发生，并记为错过——不补跑。"
+  # 自动审批（AutoJudge）的 LLM 预审 prompt（`approval.rs` 的
+  # `LlmApprovalJudge`）。`system` 是全系统提示，`tool_desc` 是内部
+  # `judge_approval` 工具的描述；这两条不参与对话翻译，直接以原文下发。
+  judge:
+    system:
+      en: >-
+        You are a permission safety judge. Determine whether the operation
+        described below is dangerous enough to require a human. Call the
+        judge_approval tool with allow=false when in doubt, when the operation
+        touches anything outside the workspace, or when the reason is unclear.
+      zh-CN: >-
+        你是权限安全审批评判器。判断下面描述的操作是否危险到需要人工确认。
+        当操作触及工作区之外的任何内容、理由不明确或无法确定时，调用
+        judge_approval 工具并填写 allow=false。
+    tool_desc:
+      en: Judge whether the described operation requires human approval.
+      zh-CN: 判定所描述的操作是否需要人工审批。
+    # 判断输入里的「标签：值」事实行（`approval.rs` 的 `judge_prompt`）与
+    # reason 参数的说明。模型读的是事实，不带对话上下文。
+    reason_desc:
+      en: One-sentence basis for the verdict
+      zh-CN: 判定依据，一句话
+    line_tool:
+      en: "Tool: %{0}"
+      zh-CN: "工具：%{0}"
+    line_summary:
+      en: "Action: %{0}"
+      zh-CN: "操作摘要：%{0}"
+    line_reason:
+      en: "Why it surfaced: %{0}"
+      zh-CN: "触发原因：%{0}"
+    line_argv:
+      en: "Command/path: %{0}"
+      zh-CN: "命令/路径：%{0}"
+    line_cwd:
+      en: "Working directory: %{0}"
+      zh-CN: "当前目录：%{0}"
+    line_scope:
+      en: "Requested scope: %{0}"
+      zh-CN: "申请权限范围：%{0}"
+    line_justification:
+      en: "Model's stated reason: %{0}"
+      zh-CN: "模型给出的理由：%{0}"
   approval:
     with_timeout:
       en: "Approval: %{0} (auto-rejected on timeout)."

@@ -175,7 +175,7 @@ fn split_alias(requested: &str) -> Option<(&str, &str)> {
 /// model's absolute paths and the folder picker do not. Strip the prefix so
 /// prefix-agnostic `starts_with` comparisons still match. On other platforms
 /// this is the identity.
-fn strip_verbatim(path: &Path) -> PathBuf {
+pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let text = path.to_string_lossy();
@@ -339,28 +339,31 @@ mod tests {
     #[test]
     fn full_access_resolves_outside_every_root() {
         use qcode_core::task::AccessPreset;
-        let dir = tempfile::tempdir().unwrap();
-        let outside = tempfile::tempdir().unwrap();
-        std::fs::write(outside.path().join("secret"), "x").unwrap();
-        let ctx = ToolContext::for_test(dir.path()).with_preset(AccessPreset::FullAccess);
+        // 根是 `<base>/root`，`secret` 在它旁边的 `<base>/secret`：这样 `../secret`
+        // 才真的落到根外的一个已存在文件上（两个平级 tempdir 做不到——`../` 只会走到
+        // 共同的临时目录里）。期望值一律 `canonicalize()`：macOS 上 /var 是
+        // /private/var 的符号链接，resolve 出来的路径是 canonical 的那一份。
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("root");
+        std::fs::create_dir_all(&root).unwrap();
+        let secret = base.path().join("secret");
+        std::fs::write(&secret, "x").unwrap();
+        let ctx = ToolContext::for_test(&root).with_preset(AccessPreset::FullAccess);
 
         // 越界的 ../ 与绝对路径都解析得开，落在所有 roots 之外时 root = None，
         // display 退化为绝对路径。
         let escaped = resolve_ctx(&ctx, "../secret", Access::Read).unwrap();
         assert!(escaped.root.is_none());
-        assert_eq!(escaped.path, strip_verbatim(&outside.path().join("secret")));
+        assert_eq!(escaped.path, secret.canonicalize().unwrap());
         assert!(!escaped.display.starts_with('@'));
 
-        let absolute = outside.path().join("secret").to_str().unwrap().to_string();
+        let absolute = secret.to_str().unwrap().to_string();
         let resolved = resolve_ctx(&ctx, &absolute, Access::Write).unwrap();
         assert!(resolved.root.is_none());
-        assert_eq!(
-            resolved.path,
-            strip_verbatim(&outside.path().join("secret"))
-        );
+        assert_eq!(resolved.path, secret.canonicalize().unwrap());
 
         // 同一个越界目标在非完全访问下仍是 PathEscape —— 完全访问才是唯一开关。
-        let confined = ToolContext::for_test(dir.path());
+        let confined = ToolContext::for_test(&root);
         assert!(matches!(
             resolve_ctx(&confined, &absolute, Access::Read),
             Err(ToolError::PathEscape(_))

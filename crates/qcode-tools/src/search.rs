@@ -47,6 +47,27 @@ fn display_in(root: &Root, path: &Path) -> String {
     }
 }
 
+/// The root with its path canonicalized.
+///
+/// `path::resolve_ctx` resolves against `root.path.canonicalize()`, so every
+/// path a walk yields is canonical while `Root::path` is whatever the task
+/// stored. On macOS those differ whenever a symlink sits in the way — a
+/// tempdir under `/var` canonicalizes to `/private/var` — and then
+/// `strip_prefix` in [`display_in`] misses and the hit is printed as
+/// `@workspace//private/var/…`. Measuring from the canonical root keeps the
+/// `@label/relative` form on every platform.
+fn canonical_root(root: &Root) -> Root {
+    let canonical = root
+        .path
+        .canonicalize()
+        .map(|path| path::strip_verbatim(&path))
+        .unwrap_or_else(|_| root.path.clone());
+    Root {
+        path: canonical,
+        ..root.clone()
+    }
+}
+
 fn spec(name: &str, description: &str, parameters: Value) -> ToolSpec {
     ToolSpec {
         name: name.to_string(),
@@ -123,7 +144,9 @@ impl Tool for GlobTool {
         let resolved = path::resolve_ctx(ctx, args.path.as_deref().unwrap_or("."), Access::Read)?;
 
         let search_path = resolved.path.clone();
-        let root = resolved.root.cloned();
+        // 用 canonical 的根路径：遍历出来的条目是 canonical 的（`resolve_ctx`
+        // 按 `root.path.canonicalize()` 解析），`strip_prefix` 得用同一种形式。
+        let root = resolved.root.map(canonical_root);
         let walk_path = search_path.clone();
         let walk_root = root.clone();
         let (matches, scanned, limit_reached) = tokio::task::spawn_blocking(move || {
@@ -159,12 +182,13 @@ impl Tool for GlobTool {
 
         if matches.is_empty() {
             let under = display_in_option(root.as_ref(), &search_path);
-            let output = format!(
-                "No files matched pattern `{}` under {under}.\n\
-                 Scanned {scanned} files; .gitignore, hidden files and build \
-                 directories are excluded.\n\
-                 Try a broader pattern (e.g. `**/*`), or check the path.",
-                args.pattern
+            let output = qcode_i18n::trp(
+                "tool.search.glob_no_match",
+                &[
+                    args.pattern.as_str(),
+                    under.as_str(),
+                    scanned.to_string().as_str(),
+                ],
             );
             let bytes = output.len() as u64;
             return Ok(ToolOutput {
@@ -185,9 +209,9 @@ impl Tool for GlobTool {
 
         let mut joined = matches.join("\n");
         if limit_reached {
-            joined.push_str(&format!(
-                "\n... results truncated at {MAX_GLOB_RESULTS} files \
-                 (narrow pattern or path to see more)"
+            joined.push_str(&qcode_i18n::trp(
+                "tool.search.glob_truncated",
+                &[MAX_GLOB_RESULTS.to_string().as_str()],
             ));
         }
         let bytes = joined.len() as u64;
@@ -293,7 +317,9 @@ impl Tool for GrepTool {
         let resolved = path::resolve_ctx(ctx, args.path.as_deref().unwrap_or("."), Access::Read)?;
 
         let search_path = resolved.path.clone();
-        let root = resolved.root.cloned();
+        // 用 canonical 的根路径：遍历出来的条目是 canonical 的（`resolve_ctx`
+        // 按 `root.path.canonicalize()` 解析），`strip_prefix` 得用同一种形式。
+        let root = resolved.root.map(canonical_root);
         let walk_path = search_path.clone();
         let walk_root = root.clone();
         // (path, line number, text, is_match)
@@ -409,20 +435,23 @@ impl Tool for GrepTool {
             let glob = glob_text.as_deref().unwrap_or("none");
             let suggestion = suggest_shorter(&pattern_text);
             let hint = match suggestion {
-                Some(shorter) => format!(
-                    "Try a shorter literal (e.g. `{shorter}`), narrow the path, \
-                     or use glob to locate files first."
-                ),
-                None => "Try a shorter literal, narrow the path, or use glob to \
-                         locate files first."
-                    .to_string(),
+                Some(shorter) => {
+                    qcode_i18n::trp("tool.search.grep_hint_shorter", &[shorter.as_str()])
+                }
+                None => qcode_i18n::tr("tool.search.grep_hint").into_owned(),
             };
-            let output = format!(
-                "No matches for pattern `{pattern_text}` under {under} (glob: {glob}).\n\
-                 Scanned {scanned} files; skipped {binary} binary, {large} larger than \
-                 4 MiB, {unreadable} unreadable.\n\
-                 Note: .gitignore, hidden files and build directories are excluded.\n\
-                 {hint}"
+            let output = qcode_i18n::trp(
+                "tool.search.grep_no_match",
+                &[
+                    pattern_text.as_str(),
+                    under.as_str(),
+                    glob,
+                    scanned.to_string().as_str(),
+                    binary.to_string().as_str(),
+                    large.to_string().as_str(),
+                    unreadable.to_string().as_str(),
+                    hint.as_str(),
+                ],
             );
             let bytes = output.len() as u64;
             return Ok(ToolOutput {
@@ -457,10 +486,14 @@ impl Tool for GrepTool {
             }
         }
         if limit_reached {
-            let unit = if files_only { "files" } else { "matches" };
-            raw.push_str(&format!(
-                "... results truncated at {MAX_GREP_MATCHES} {unit} \
-                 (narrow path/glob to see more)\n"
+            let key = if files_only {
+                "tool.search.grep_truncated_files"
+            } else {
+                "tool.search.grep_truncated_matches"
+            };
+            raw.push_str(&qcode_i18n::trp(
+                key,
+                &[MAX_GREP_MATCHES.to_string().as_str()],
             ));
         }
 

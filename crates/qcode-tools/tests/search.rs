@@ -124,11 +124,17 @@ async fn grep_literal_matches_dots_verbatim() {
     let dir = workspace();
     let ctx = context(&dir);
 
+    // `fn main() {` 在 `src/main.rs` 的第 1 行；`(` `)` `{` 作为正则元字符若不转义
+    // 会变成分组与量词，`literal: true` 必须让它们按字面量匹配。
     let output = GrepTool
         .execute(&ctx, json!({"pattern": "fn main() {", "literal": true}))
         .await
         .unwrap();
-    assert!(output.output.contains(&p("src/main.rs:2:")));
+    assert!(
+        output.output.contains(&p("src/main.rs:1:")),
+        "{}",
+        output.output
+    );
     assert!(!output.metadata.no_matches);
 }
 
