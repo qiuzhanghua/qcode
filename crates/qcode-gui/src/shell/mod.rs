@@ -746,9 +746,24 @@ impl Shell {
                 state.append(count - self.ui.last_blocks, cx);
             });
         } else {
-            // A tool result or the authoritative assistant message changes the
-            // height of an existing row.
-            self.ui.scroller.update(cx, |state, cx| state.remeasure(cx));
+            // 流式输出（工具结果、权威回答、过程摘要）只会改变当前回合所在行的
+            // 高度。只重测该行，不能整表 remeasure：后者会把视口上方的已测量行
+            // 清成 Unmeasured（高度按 0 计），向上滚动时锚点/高度树失真导致乱跳。
+            match self
+                .ui
+                .units
+                .iter()
+                .rposition(|unit| matches!(unit, DisplayUnit::Turn(_)))
+            {
+                Some(unit) => {
+                    self.ui
+                        .scroller
+                        .update(cx, |state, cx| state.remeasure_items(unit..unit + 1, cx));
+                }
+                None => {
+                    self.ui.scroller.update(cx, |state, cx| state.remeasure(cx));
+                }
+            }
         }
         self.ui.last_blocks = count;
     }
