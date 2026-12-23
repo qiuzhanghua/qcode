@@ -64,7 +64,9 @@ use crate::task::Root;
 /// v16 adds `AccessPresetChanged` (任务级权限预设，含完全访问) and
 /// `AccessPresetAllowed` (完全访问静默放行一次 Ask). Both additive — a v15
 /// reader skips the unknown kinds and derives its three states from
-/// `approval_mode` plus the roots exactly as before.
+/// `approval_mode` plus the roots exactly as before. `ToolMetadata` also gains
+/// `no_matches` / `limit_reached`, written **only when true** — a tool result
+/// that hit neither keeps the byte shape it had at v15.
 pub const EVENT_SCHEMA_VERSION: u32 = 16;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -521,12 +523,13 @@ pub struct ToolMetadata {
     pub source: Option<String>,
     /// A search tool completed and found nothing. Lets the engine's progress
     /// tracker tell an empty result from a successful one without re-parsing
-    /// the output text.
-    #[serde(default)]
+    /// the output text. Written only when true, so an ordinary tool result keeps
+    /// the byte shape it had before the field existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub no_matches: bool,
     /// A search tool stopped at its hard result cap (`limit` lines or files).
     /// Separate from `truncated`, which only means the byte limit was hit.
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limit_reached: bool,
 }
 
