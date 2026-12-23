@@ -1,5 +1,119 @@
 # Changelog
 
+## 0.29.0 — 2026-12-23
+
+**任务级「完全访问」第四权限预设**（拆围栏、`deny` 仍优先）、**打开 / 切 provider /
+切对话三处检查凭证并弹卡片**（缺密钥红卡、缺 token 黄卡）、**引擎与搜索一批性能
+优化**（reasoning 回放、批处理引导、整树快照增量索引）、流式更新不再抖、引擎内部
+已处理的错误不再弹到桌面端。**协议变更全部 additive**：`EVENT_SCHEMA_VERSION`
+14 → 16（v15：`ApprovalModeChanged` / `ApprovalAutoAllowed`；v16：
+`AccessPresetChanged` / `AccessPresetAllowed`，另加两个只在 `true` 时才写的
+`ToolMetadata` 标志），`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 minor 而不是 patch
+
+- **新能力**：任务级「完全访问」是第四个权限预设（ADR-0117）、主界面凭证检查卡片
+  （ADR-0118）、`[providers.<route>] replay_reasoning` 新配置键。
+- `EVENT_SCHEMA_VERSION` 从 14 前进到 16（两批 additive 事件）。
+
+### 任务级「完全访问」——第四个权限预设（ADR-0117）
+
+原权限是三态菜单（仅可读取 / 工作区可写 / 自动审批），由「每个 root 的 access」
+与「任务级 ApprovalMode」两个旋钮派生；缺「既不受目录边界约束、也不再逐个问询」
+那一态。
+
+- core：`AccessPreset{ReadOnly, WorkspaceWrite, AutoJudge, FullAccess}` 与
+  `Task.preset`；事件 `AccessPresetChanged` / `AccessPresetAllowed`（schema 15→16，
+  additive）；`store::set_access_preset` 写穿 `approval_mode` 与 roots（**完全访问
+  不覆写 roots**）；旧日志走 `from_legacy` 还原三态，**绝不**从旧日志推断出完全访问
+- 执行侧：`ToolContext.preset`；`plan_call` 在完全访问下静默放行 Ask 并落
+  `AccessPresetAllowed`（`deny` 仍优先）；`roots_prompt_for` 注入当前预设说明；
+  `path::Resolved.root` 变 `Option<&Root>`，越界路径可解析、只读根的写拒绝被越过；
+  `run_shell` 不包沙箱
+- gui：菜单四项（工作区可写排第一），当前状态读 `task.preset`；新增
+  `render_full_access_dialog` 风险确认框（勾选后才可确认）；运行中切换延后落盘
+- ui-state：`preset_allowed` 独立放行计数，与 `ai_allowed` 分开显示
+- kernel：子代理继承父预设（`inherit_access_preset`），不覆写逐字继承的 roots
+- 文档：`docs/design/FULL-ACCESS.md`
+
+### 主界面凭证检查（ADR-0118）
+
+打开 qcode、`switch_model`、`resume`、`apply_rebuild` 四处检查当前 provider 的凭证：
+
+- 判定集中在新 `auth.rs`：认证方式对齐 `config::resolve` 的 `auth_mode`，密钥有无走
+  `provider_registry::route_credential_state`（env 可注入），token 读与 `config.toml`
+  同目录的 `tj_auth.json` / `oauth2_auth.json`
+- 缺 API 密钥 → 红标题卡片（配置 API KEY / 关闭）；太极内网与 OAuth2 的 token 缺失
+  或刷新失败 → 黄标题卡片（两个登录按钮文案各自不同 / 关闭）
+- token 过期先在 worker 线程刷新（`tj::refresh` / `oauth2::refresh`：只换
+  refresh_token 并落盘，不打开登录页、不落到授权码流程），刷新失败才弹卡片
+- 「配置 API KEY」弹窗与设置页 provider 编辑框同一条路径：密钥进系统钥匙串，
+  `config.toml` 只落 `api_key_command`
+- `qcode-providers`：新增 `TjProvider::refresh` / `OAuth2Provider::refresh`，
+  `TjTokens::is_valid` 放开为 `pub`；i18n 新增 `gui.auth.*` 六条（en + zh-CN）
+
+### 引擎与搜索的性能优化
+
+- **reasoning 回放**：`[providers.<route>] replay_reasoning`（默认开；端点用 400
+  拒绝回放字段时按 provider 生命周期关闭）。Anthropic 与 OpenAI 兼容两侧都做了流式
+  signature 保留与请求体回放
+- **批处理引导**：系统提示改写（独立查找放同一轮发起、零命中后换策略而不是微调
+  同一调用），连续 3 轮单只读调用后追加一条上下文提示（`BATCH_HINT`，不进事件日志）
+- **并行读上限 4 → 10**（`MAX_PARALLEL_READS`）
+- **无进展保护加强**：同参数重复 10 轮 → 4 轮（`MAX_IDENTICAL_ROUNDS`）；新增
+  「零命中 / 空输出 / 失败」停滞计数——3 轮注入策略提醒，8 轮停止
+  （`MAX_STALLED_ROUNDS`）
+- **整树快照**：含 `run_shell` 的 turn 不再同步阻塞整条工具链——预映像在后台
+  `spawn_blocking` 里跑，`run_shell` 开跑前才 `wait()`（`run_shell` 永不进并行只读
+  批）；新增 cross-turn `tree-index.json`（size + mtime 命中就复用记录的 sha，
+  同一会话后续 turn 不再重复读盘哈希）
+- **grep / glob**：遍历与读文件搬到 `spawn_blocking`；新增 `files_only` 与
+  `literal` 参数；零命中时给出「搜了什么、扫了多少、跳过多少、下一步试什么」的
+  诊断（`metadata.no_matches`），撞上限时给出截断说明（`metadata.limit_reached`）；
+  工具描述重写以引导 glob 先定位文件
+- **shell 环境采样**串行化：后台预热与首个 shell 调用不再各起一个采样进程
+
+### 界面
+
+- **流式更新只重测当前回合那一行**，不再整表重排导致的滚动跳动（`3da16ee`）
+- **引擎内部已处理的错误不再弹到桌面端**（`ab21a5f`）：compaction 摘要失败 / 为空 /
+  压缩不足这些「引擎自己已经消化掉」的情况改走 `tracing::warn!`，不再作为
+  `EventKind::Error` 推到界面上
+
+### Schema 与配置
+
+- `EVENT_SCHEMA_VERSION` 14 → 16（additive）：v15 加 `ApprovalModeChanged` /
+  `ApprovalAutoAllowed`；v16 加 `AccessPresetChanged` / `AccessPresetAllowed`
+- `ToolMetadata` 新增 `no_matches` / `limit_reached`，**只在 `true` 时落盘** ——
+  没发生就一个字节都不变，旧日志照读
+- `CONFIG_VERSION` 不变（仍 2）；新键 `[providers.<route>] replay_reasoning`（有默认值）
+
+### 这批提交的测试修复
+
+这 7 个提交先只推了 gitee（gh 上没跑 CI），补推前本地 `cargo test --workspace`
+有 11 条红，逐条修掉：
+
+- **event_schema ×2**：`ToolMetadata` 的两个新 bool 不带 `skip_serializing_if`，每个
+  tool_result 都多两个 `false`，金标快照当场红 → 改成 `skip_serializing_if = Not::not`
+- **i18n 门禁 ×3**：新搜索诊断是硬编码英文（门禁 2），旧的 `tool.search.no_matches`
+  成了孤儿 key，`ui.judge.*` 与代码里的 `core.judge.*` 对不上 → 七条新 key 接进
+  `tool.search.*`（en 文案与原文逐字相同）、删掉孤儿 key、`judge` 块从 `ui:` 挪到
+  `core:`
+- **qcode-providers ×3**：`MAX_PARALLEL_READS` 4→10 与 `MAX_IDENTICAL_ROUNDS` 10→4
+  的测试跟上新常量；`run_shell` 不再落进并行只读批（整树预映像没落盘就不能开跑）
+- **qcode-tools ×3**：`path::tests::full_access_resolves_outside_every_root` 的布局
+  写错（两个平级 tempdir，`../secret` 到不了 `outside/secret`）+ 期望值没
+  canonicalize；grep 显示路径用非 canonical 根去 `strip_prefix`，macOS 上打成
+  `@workspace//private/var/…`；`grep_literal_matches_dots_verbatim` 把第 1 行断言成
+  第 2 行
+
+### 验证
+
+- workspace 全量：**1823** 项通过（0.28.0 时 1796）
+- `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources / advisories 四项全过
+- 双语 golden 92 项通过
+
 ## 0.28.0 — 2026-12-22
 
 **内置技能包随二进制分发**（20 个外部技能包 + 原有 3 项，最低优先级自动发现）、
