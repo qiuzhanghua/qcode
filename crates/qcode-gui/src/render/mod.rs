@@ -29,7 +29,7 @@ use gpui_kit::component::{Icon, Size, ThemeMode};
 use gpui_kit::prelude::*;
 use gpui_kit::*;
 use qcode_core::event::{ToolDiff, ToolStatus};
-use qcode_core::task::{RootAccess, RootState};
+use qcode_core::task::RootState;
 use qcode_ui_bridge::QueueOp;
 use qcode_ui_state::{App, Block};
 
@@ -400,6 +400,7 @@ impl Render for Shell {
             )
             .child(self.render_delete_dialog(cx))
             .child(self.render_task_delete_dialog(cx))
+            .child(self.render_full_access_dialog(cx))
             .child(self.render_terminal_paste_dialog(cx))
             .child(self.render_rename_dialog(cx))
             .child(self.render_schedule_form_dialog(cx))

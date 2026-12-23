@@ -122,6 +122,14 @@ impl SubagentRunner for EngineSubagent {
         }
         .map_err(|err| qcode_i18n::trp("kernel.err.subagent_session", &[err.to_string()]))?;
         let session_id = created.id;
+        // 子代理继承父任务的权限预设（不覆写它逐字继承来的 roots 读写标记）。
+        // 不继承的话，完全访问下的子代理会在工作区围栏内跑，与父任务的授权
+        // 不一致，而模型看不到这层差别。
+        if parent.preset != qcode_core::task::AccessPreset::WorkspaceWrite
+            && let Err(error) = self.store.inherit_access_preset(&session_id, parent.preset)
+        {
+            tracing::warn!(%error, session = %session_id, "sub-agent preset inheritance failed");
+        }
         // Forward the task open events too so the parent sees the child id and
         // its initial root configuration before the first tool call.
         if let Some(sink) = &self.on_event {

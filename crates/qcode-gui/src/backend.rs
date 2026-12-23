@@ -172,6 +172,14 @@ pub trait Backend {
     }
     /// Replace a Task's roots; persists a `roots_changed` event.
     fn set_roots(&mut self, id: &str, roots: Vec<Root>) -> Result<(), String>;
+    /// Switch a Task's permission preset (含完全访问); persists an
+    /// `access_preset_changed` event and writes through to the approval mode
+    /// and the roots' access.
+    fn set_access_preset(
+        &mut self,
+        id: &str,
+        preset: qcode_core::task::AccessPreset,
+    ) -> Result<(), String>;
     /// Persist an explicit task title.
     fn rename_task(&mut self, id: &str, title: String) -> Result<(), String>;
     /// Delete a task and its local session log/side outputs.
@@ -375,6 +383,14 @@ impl Backend for UnconfiguredBackend {
     }
 
     fn set_roots(&mut self, _id: &str, _roots: Vec<Root>) -> Result<(), String> {
+        Err(qcode_i18n::tr("gui.err.not_configured").to_string())
+    }
+
+    fn set_access_preset(
+        &mut self,
+        _id: &str,
+        _preset: qcode_core::task::AccessPreset,
+    ) -> Result<(), String> {
         Err(qcode_i18n::tr("gui.err.not_configured").to_string())
     }
 
@@ -692,6 +708,17 @@ impl Backend for LocalBackend {
     fn set_roots(&mut self, id: &str, roots: Vec<Root>) -> Result<(), String> {
         self.store
             .replace_roots(id, roots)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+
+    fn set_access_preset(
+        &mut self,
+        id: &str,
+        preset: qcode_core::task::AccessPreset,
+    ) -> Result<(), String> {
+        self.store
+            .set_access_preset(id, preset)
             .map(|_| ())
             .map_err(|error| error.to_string())
     }

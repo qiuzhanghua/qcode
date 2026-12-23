@@ -221,6 +221,14 @@ pub(crate) struct Shell {
     /// Root edits made while a task was running, keyed by task id and applied
     /// when *that* task's turn returns (§7: per session, not one global slot).
     pub(crate) pending_roots: std::collections::BTreeMap<String, Vec<Root>>,
+    /// 运行中切换权限预设的暂存：Turn 结束后再落盘（与 `pending_roots` 同
+    /// 一个原因——会话文件被 turn 持锁）。
+    pub(crate) pending_presets: std::collections::BTreeMap<String, qcode_core::task::AccessPreset>,
+    /// 等待风险确认框的任务：`Some(task_id)` = 对话框打开中。只有完全访问会走
+    /// 这里——它拆掉围栏，必须显式确认一次。
+    pub(crate) pending_preset_confirm: Option<String>,
+    /// 风险确认框里的「我已了解风险」勾选状态。每次打开重置为 `false`。
+    pub(crate) preset_confirm_ack: bool,
     /// Directory awaiting the destructive confirmation dialog.
     pub(crate) pending_root_delete: Option<(String, String, String)>,
     /// Task awaiting the destructive confirmation dialog.
@@ -577,6 +585,9 @@ impl Shell {
             pending_quit: false,
             pending_task_renames: std::collections::BTreeMap::new(),
             pending_roots: std::collections::BTreeMap::new(),
+            pending_presets: std::collections::BTreeMap::new(),
+            pending_preset_confirm: None,
+            preset_confirm_ack: false,
             pending_root_delete: None,
             pending_task_delete: None,
             rename_task: None,
@@ -961,6 +972,7 @@ impl Shell {
                 // are keyed by task id, so a background session's finish is
                 // still handled correctly when it is not the one on screen.
                 self.apply_pending_roots(session.as_deref(), cx);
+                self.apply_pending_presets(session.as_deref(), cx);
                 self.apply_pending_task_renames(session.as_deref(), cx);
             }
         }

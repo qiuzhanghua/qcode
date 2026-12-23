@@ -1,11 +1,12 @@
 use super::*;
+use crate::approval::ApprovalJudge;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
 /// Adjacent read-only calls in one provider batch run together. Writes, shell
 /// and MCP calls keep their original position and run alone, so a read never
 /// jumps over a write that could change what it sees.
-pub(crate) const MAX_PARALLEL_READS: usize = 4;
+pub(crate) const MAX_PARALLEL_READS: usize = 10;
 
 pub(crate) struct PlannedCall {
     call: ToolCallBlock,
@@ -268,7 +269,18 @@ where
     let mut allowed = decision.action == Action::Allow;
     let mut aborted = false;
 
-    if decision.action == Action::Ask {
+    // 完全访问（FullAccess）：Ask 静默放行，不弹窗、也不做 LLM 预审。
+    // `deny` 规则仍然优先——它走 `Action::Deny` 分支，到不了这里。
+    if decision.action == Action::Ask && tool_context.preset.is_full_access() {
+        allowed = true;
+        writer.append(
+            EventKind::AccessPresetAllowed(crate::event::AccessPresetAllowed {
+                call_id: call.call_id.clone(),
+                tool: call.name.clone(),
+            }),
+            on_event,
+        )?;
+    } else if decision.action == Action::Ask {
         // An escalation request carries its scope and the model's reason
         // (SANDBOX-MODE.md); the prompt shows both.
         let requested_scope = (class == ApprovalClass::Escalation)
@@ -318,21 +330,58 @@ where
             requested_scope,
             justification,
         };
-        writer.append(
-            EventKind::ApprovalRequested(ApprovalRequested {
-                call_id: call.call_id.clone(),
-                rule_id: rule_id.clone(),
-                reason: reason.clone(),
-            }),
-            on_event,
-        )?;
-        let answer = ctx
-            .approver
-            .approve(&request, tool_context.cancel.clone())
-            .await;
-        allowed = answer.is_allow();
-        // A denial that raced with cancellation is not a user decision.
-        aborted = tool_context.cancel.is_cancelled();
+        // 自动审批（AutoJudge）：Ask 先交给 LLM 判断，安全直接放行（写
+        // `approval_auto_allowed` 事件供状态栏计数）；危险 / 失败 / 超时则
+        // 走原人工问询。普通模式（Manual）保持现状：直接问询。
+        let judged = tool_context.approval_mode == crate::approval::ApprovalMode::AutoJudge;
+        if judged {
+            let judge = crate::approval::LlmApprovalJudge::new(ctx.provider, &tool_context.model);
+            match judge.judge(&request, tool_context.cancel.clone()).await {
+                crate::approval::JudgeVerdict::Allow { .. } => {
+                    allowed = true;
+                    writer.append(
+                        EventKind::ApprovalAutoAllowed(crate::event::ApprovalAutoAllowed {
+                            call_id: call.call_id.clone(),
+                            tool: call.name.clone(),
+                        }),
+                        on_event,
+                    )?;
+                }
+                crate::approval::JudgeVerdict::Ask { .. } => {
+                    writer.append(
+                        EventKind::ApprovalRequested(ApprovalRequested {
+                            call_id: call.call_id.clone(),
+                            rule_id: rule_id.clone(),
+                            reason: reason.clone(),
+                        }),
+                        on_event,
+                    )?;
+                    let answer = ctx
+                        .approver
+                        .approve(&request, tool_context.cancel.clone())
+                        .await;
+                    allowed = answer.is_allow();
+                    // A denial that raced with cancellation is not a user decision.
+                    aborted = tool_context.cancel.is_cancelled();
+                }
+            }
+        } else {
+            writer.append(
+                EventKind::ApprovalRequested(ApprovalRequested {
+                    call_id: call.call_id.clone(),
+                    rule_id: rule_id.clone(),
+                    reason: reason.clone(),
+                }),
+                on_event,
+            )?;
+            let answer = ctx
+                .approver
+                .approve(&request, tool_context.cancel.clone())
+                .await;
+            allowed = answer.is_allow();
+            // A denial that raced with cancellation is not a user decision.
+            aborted = tool_context.cancel.is_cancelled();
+        }
     }
 
     // A matched rule carries its provenance; defaults are session-scoped.

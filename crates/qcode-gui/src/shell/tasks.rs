@@ -505,6 +505,113 @@ impl Shell {
         self.update_task_roots(task_id, roots, cx);
     }
 
+    /// 当前任务的权限预设。读任务聚合；未找到的任务按老会话的三态推断
+    /// （只读 / 自动审批 / 工作区可写），绝不推断出完全访问。
+    pub(crate) fn task_preset(&self, task_id: &str) -> qcode_core::task::AccessPreset {
+        self.tasks
+            .iter()
+            .find(|row| row.task.id == task_id)
+            .map(|row| row.task.preset)
+            .unwrap_or(qcode_core::task::AccessPreset::WorkspaceWrite)
+    }
+
+    /// 切换任务权限预设。预设是权威，`approval_mode` 与 roots 的读写标记由它
+    /// 写穿（见 `SessionStore::set_access_preset`）；完全访问不写 roots。
+    /// 运行中暂存，回合结束应用。
+    pub(crate) fn set_task_preset(
+        &mut self,
+        task_id: &str,
+        preset: qcode_core::task::AccessPreset,
+        cx: &mut Context<Self>,
+    ) {
+        // 先就地切 roots（回合外立即生效），再落预设事件。完全访问不碰 roots：
+        // 那会把用户逐个设的只读目录悄悄抹掉，而围栏已经不存在了。
+        if let Some(access) = preset.root_access() {
+            self.set_task_all_roots_access(task_id, access, cx);
+        }
+        if self.task_running(task_id) {
+            self.pending_presets.insert(task_id.to_string(), preset);
+            self.ui
+                .app
+                .push_notice(qcode_i18n::tr("gui.task.preset_pending"));
+            cx.notify();
+            return;
+        }
+        match self.backend.set_access_preset(task_id, preset) {
+            Ok(()) => {
+                self.refresh_tasks();
+                cx.notify();
+            }
+            Err(error) => {
+                self.ui.app.push_notice(qcode_i18n::trp(
+                    "gui.task.preset_failed",
+                    std::slice::from_ref(&error),
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    /// Turn 结束、会话锁释放后，把运行中暂存的预设切换落盘（与
+    /// `apply_pending_roots` 同节奏）。
+    pub(crate) fn apply_pending_presets(&mut self, session: Option<&str>, cx: &mut Context<Self>) {
+        let Some(task_id) = session.map(str::to_string) else {
+            return;
+        };
+        let Some(preset) = self.pending_presets.remove(&task_id) else {
+            return;
+        };
+        match self.backend.set_access_preset(&task_id, preset) {
+            Ok(()) => {
+                self.refresh_tasks();
+                cx.notify();
+            }
+            Err(error) => {
+                self.ui.app.push_notice(qcode_i18n::trp(
+                    "gui.task.preset_failed",
+                    std::slice::from_ref(&error),
+                ));
+                cx.notify();
+            }
+        }
+    }
+
+    /// 打开完全访问的风险确认框。只有完全访问需要这一步——它是唯一拆掉
+    /// 围栏的预设。
+    pub(crate) fn request_full_access(&mut self, task_id: &str, cx: &mut Context<Self>) {
+        if self.task_preset(task_id) == qcode_core::task::AccessPreset::FullAccess {
+            return; // 已经在完全访问，不重复确认
+        }
+        self.pending_preset_confirm = Some(task_id.to_string());
+        self.preset_confirm_ack = false;
+        cx.notify();
+    }
+
+    /// 确认框里「我已了解风险」的勾选切换。
+    pub(crate) fn toggle_preset_confirm_ack(&mut self, cx: &mut Context<Self>) {
+        self.preset_confirm_ack = !self.preset_confirm_ack;
+        cx.notify();
+    }
+
+    /// 确认框的「启用完全访问」：只有勾选了风险才生效。
+    pub(crate) fn confirm_full_access(&mut self, cx: &mut Context<Self>) {
+        if !self.preset_confirm_ack {
+            return;
+        }
+        let Some(task_id) = self.pending_preset_confirm.take() else {
+            return;
+        };
+        self.preset_confirm_ack = false;
+        self.set_task_preset(&task_id, qcode_core::task::AccessPreset::FullAccess, cx);
+    }
+
+    /// 关闭确认框（取消 / 点遮罩）。
+    pub(crate) fn dismiss_preset_confirm(&mut self, cx: &mut Context<Self>) {
+        self.pending_preset_confirm = None;
+        self.preset_confirm_ack = false;
+        cx.notify();
+    }
+
     pub(crate) fn set_task_primary_root(
         &mut self,
         task_id: &str,

@@ -435,11 +435,11 @@ impl Shell {
             .into_any_element()
     }
 
-    /// Sandbox directory access for the active task: RW（工作区可写）vs
-    /// RO（仅可读取）。切换对该任务的全部目录统一生效，原侧边栏每条目录
-    /// 上的 RO/RW 按钮已移除。按钮位于输入框「选择文件」右侧（窗口底部），
-    /// 弹层向上弹出：`Anchor::BottomLeft` 让菜单从触发器上方展开。
-    /// 任务没有目录时按钮隐藏，不渲染空状态。
+    /// The task's permission preset: 仅可读取 / 工作区可写 / 自动审批 / 完全访问.
+    /// 切换对整任务生效；完全访问拆掉围栏，所以走确认框而不是直接生效。
+    /// 按钮位于输入框「选择文件」右侧（窗口底部），弹层向上弹出：
+    /// `Anchor::BottomLeft` 让菜单从触发器上方展开。任务没有目录时按钮隐藏，
+    /// 不渲染空状态。
     fn render_sandbox_menu(&self, cx: &mut Context<Self>) -> AnyElement {
         // 无活动任务或任务没有目录时隐藏按钮。
         let Some(task_id) = self.active.clone() else {
@@ -449,58 +449,169 @@ impl Shell {
         if roots.is_empty() {
             return div().into_any_element();
         }
-        // 按钮对任务下全部目录统一生效，因此不出现「混合」状态：
-        // 仅当所有目录都为只读时显示「仅可读取」，否则显示「工作区可写」。
-        let all_ro = roots.iter().all(|root| root.access == RootAccess::ReadOnly);
-        let label = if all_ro {
-            qcode_i18n::tr("gui.main.sandbox_read_only")
-        } else {
-            qcode_i18n::tr("gui.main.sandbox_write")
+        use qcode_core::task::AccessPreset;
+        // 预设是权威：不再靠 `all_ro` 与 `approval_mode` 推导，四态互斥由它保证。
+        let current = self.task_preset(&task_id);
+        let current_ro = current == AccessPreset::ReadOnly;
+        let current_rw = current == AccessPreset::WorkspaceWrite;
+        let current_auto = current == AccessPreset::AutoJudge;
+        let current_full = current == AccessPreset::FullAccess;
+        let label = match current {
+            AccessPreset::ReadOnly => qcode_i18n::tr("gui.main.sandbox_read_only"),
+            AccessPreset::WorkspaceWrite => qcode_i18n::tr("gui.main.sandbox_write"),
+            AccessPreset::AutoJudge => qcode_i18n::tr("gui.main.sandbox_auto_judge"),
+            AccessPreset::FullAccess => qcode_i18n::tr("gui.main.sandbox_full_access"),
         };
-        let current_rw = roots
-            .iter()
-            .all(|root| root.access == RootAccess::ReadWrite);
-        let current_ro = all_ro;
+        let icon = match current {
+            // 黑线条机器人：表示由 AI 审核。
+            AccessPreset::AutoJudge => IconName::Bot,
+            // 盾牌断开：围栏已拆掉。
+            AccessPreset::FullAccess => IconName::ShieldOff,
+            AccessPreset::ReadOnly | AccessPreset::WorkspaceWrite => IconName::Shield,
+        };
         let shell = cx.entity().downgrade();
+        // 两行菜单项：图标由菜单在左侧渲染，这里排名称+说明，并在最右端
+        // 固定预留对钩位（未选中也占位），保证切换选项时列表宽度不变。
+        let item_content = |checked: bool, title: String, desc: String| -> AnyElement {
+            div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .items_center()
+                .py_1()
+                .gap_x_2()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_size(sp(13.0))
+                                .text_color(rgb(0x000000))
+                                .child(title),
+                        )
+                        .child(
+                            div()
+                                .text_size(sp(12.0))
+                                .text_color(rgb(0x666666))
+                                .child(desc),
+                        ),
+                )
+                .child(
+                    div()
+                        .w(px(18.0))
+                        .flex()
+                        .justify_end()
+                        .when(checked, |this| {
+                            this.child(
+                                Icon::new(IconName::Check)
+                                    .xsmall()
+                                    .text_color(rgb(0x000000)),
+                            )
+                        }),
+                )
+                .into_any_element()
+        };
         Button::new("sandbox-menu")
             .label(label)
-            .icon(IconName::Shield)
+            .icon(icon)
             .dropdown_caret(true)
             .tooltip(qcode_i18n::tr("gui.main.sandbox_menu_tip"))
             .dropdown_menu_with_anchor(Anchor::BottomLeft, move |menu, _window, _cx| {
+                // 工作区可写排第一（默认预设），其后按「窄 → 宽」：
+                // 工作区可写 / 仅可读取 / 自动审批 / 完全访问。
                 menu.item({
                     let shell = shell.clone();
                     let task_id = task_id.clone();
-                    PopupMenuItem::new(qcode_i18n::tr("gui.main.sandbox_write"))
-                        .checked(current_rw)
-                        .on_click(move |_, _, cx| {
-                            if let Some(shell) = shell.upgrade() {
-                                shell.update(cx, |shell, cx| {
-                                    shell.set_task_all_roots_access(
-                                        &task_id,
-                                        RootAccess::ReadWrite,
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
+                    PopupMenuItem::element(move |_window, _cx| {
+                        item_content(
+                            current_rw,
+                            qcode_i18n::tr("gui.main.sandbox_write").into_owned(),
+                            qcode_i18n::tr("gui.main.sandbox_write_desc").into_owned(),
+                        )
+                    })
+                    .icon(Icon::new(IconName::Folder).with_size(gpui_kit::component::Size::Medium))
+                    .on_click(move |_, _, cx| {
+                        if let Some(shell) = shell.upgrade() {
+                            shell.update(cx, |shell, cx| {
+                                shell.set_task_preset(
+                                    &task_id,
+                                    qcode_core::task::AccessPreset::WorkspaceWrite,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
                 })
                 .item({
                     let shell = shell.clone();
                     let task_id = task_id.clone();
-                    PopupMenuItem::new(qcode_i18n::tr("gui.main.sandbox_read_only"))
-                        .checked(current_ro)
-                        .on_click(move |_, _, cx| {
-                            if let Some(shell) = shell.upgrade() {
-                                shell.update(cx, |shell, cx| {
-                                    shell.set_task_all_roots_access(
-                                        &task_id,
-                                        RootAccess::ReadOnly,
-                                        cx,
-                                    );
-                                });
-                            }
-                        })
+                    PopupMenuItem::element(move |_window, _cx| {
+                        item_content(
+                            current_ro,
+                            qcode_i18n::tr("gui.main.sandbox_read_only").into_owned(),
+                            qcode_i18n::tr("gui.main.sandbox_read_only_desc").into_owned(),
+                        )
+                    })
+                    .icon(Icon::new(IconName::Lock).with_size(gpui_kit::component::Size::Medium))
+                    .on_click(move |_, _, cx| {
+                        if let Some(shell) = shell.upgrade() {
+                            shell.update(cx, |shell, cx| {
+                                shell.set_task_preset(
+                                    &task_id,
+                                    qcode_core::task::AccessPreset::ReadOnly,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                })
+                .item({
+                    let shell = shell.clone();
+                    let task_id = task_id.clone();
+                    PopupMenuItem::element(move |_window, _cx| {
+                        item_content(
+                            current_auto,
+                            qcode_i18n::tr("gui.main.sandbox_auto_judge").into_owned(),
+                            qcode_i18n::tr("gui.main.sandbox_auto_judge_desc").into_owned(),
+                        )
+                    })
+                    .icon(Icon::new(IconName::Bot).with_size(gpui_kit::component::Size::Medium))
+                    .on_click(move |_, _, cx| {
+                        if let Some(shell) = shell.upgrade() {
+                            shell.update(cx, |shell, cx| {
+                                shell.set_task_preset(
+                                    &task_id,
+                                    qcode_core::task::AccessPreset::AutoJudge,
+                                    cx,
+                                );
+                            });
+                        }
+                    })
+                })
+                .item({
+                    let shell = shell.clone();
+                    let task_id = task_id.clone();
+                    PopupMenuItem::element(move |_window, _cx| {
+                        item_content(
+                            current_full,
+                            qcode_i18n::tr("gui.main.sandbox_full_access").into_owned(),
+                            qcode_i18n::tr("gui.main.sandbox_full_access_desc").into_owned(),
+                        )
+                    })
+                    .icon(
+                        Icon::new(IconName::ShieldOff).with_size(gpui_kit::component::Size::Medium),
+                    )
+                    .on_click(move |_, _, cx| {
+                        if let Some(shell) = shell.upgrade() {
+                            shell.update(cx, |shell, cx| {
+                                // 拆围栏必须确认一次：不直接生效，先开确认框。
+                                shell.request_full_access(&task_id, cx);
+                            });
+                        }
+                    })
                 })
             })
             .into_any_element()
@@ -705,7 +816,11 @@ impl Shell {
     /// 填色——对钩本身就够标识）。用固定尺寸的图形而不是字体字符——`☑`/`☐`
     /// 这类字符在字体回退时字形度量会把行高撑高（多选选中后行变高的根因），
     /// 画出来的方框既小又稳。
-    fn render_question_marker(&self, multi_select: bool, selected: bool) -> impl IntoElement {
+    pub(crate) fn render_question_marker(
+        &self,
+        multi_select: bool,
+        selected: bool,
+    ) -> impl IntoElement {
         let mark_color = rgb(0x9ca3af);
         if multi_select {
             div()
@@ -2500,17 +2615,34 @@ impl Shell {
                             .child(
                                 StatusBar::new()
                                     .left(self.ui.notice.clone().unwrap_or_default())
-                                    .left(format!(
-                                        "{} turn(s) - {} token(s)     {}",
-                                        self.ui.app.status.turn,
-                                        total_tokens,
-                                        context_label(&self.ui.app)
-                                    ))
+                                    .left(status_counts(&self.ui.app, total_tokens))
                                     .right(sandbox_status(&self.ui.app.sandbox)),
                             ),
                     ),
             )
     }
+}
+
+/// 状态栏左段：轮数 / token / 上下文，外加两个「无人工问询」的放行计数。
+/// 两个计数分开显示：自动审批是 LLM 预审放行，完全访问是预设直接放行。
+fn status_counts(app: &qcode_ui_state::App, total_tokens: u64) -> String {
+    let mut segments = vec![
+        format!("{} turn(s)", app.status.turn),
+        format!("{total_tokens} token(s)"),
+    ];
+    if app.ai_allowed > 0 {
+        segments.push(qcode_i18n::trp(
+            "gui.main.ai_allowed",
+            &[app.ai_allowed.to_string()],
+        ));
+    }
+    if app.preset_allowed > 0 {
+        segments.push(qcode_i18n::trp(
+            "gui.main.preset_allowed",
+            &[app.preset_allowed.to_string()],
+        ));
+    }
+    segments.join(" - ") + "     " + &context_label(app)
 }
 
 /// `无沙箱` when no OS sandbox is assembled, otherwise `landlock沙箱`-style —

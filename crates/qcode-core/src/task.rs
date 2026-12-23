@@ -79,6 +79,79 @@ impl Root {
         }
     }
 }
+/// The task's standing permission preset: how far file writes, shell
+/// confinement and approval prompts reach for this task.
+///
+/// The preset is the authority; `approval_mode` and each root's `access` are
+/// written through from it so an older reader still sees a consistent task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AccessPreset {
+    /// Every directory is read-only; every Ask prompts.
+    ReadOnly,
+    /// Writes stay inside the task's roots; every Ask prompts.
+    #[default]
+    WorkspaceWrite,
+    /// Writes stay inside the task's roots; an Ask is first reviewed by the
+    /// LLM and only a dangerous one prompts.
+    AutoJudge,
+    /// No fence: file tools may write anywhere, `run_shell` runs unconfined,
+    /// and an Ask is allowed silently — `deny` rules still win.
+    FullAccess,
+}
+
+impl AccessPreset {
+    /// Stable identifier used by the event log and the UI.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read-only",
+            Self::WorkspaceWrite => "workspace-write",
+            Self::AutoJudge => "auto-judge",
+            Self::FullAccess => "full-access",
+        }
+    }
+
+    /// The approval strategy this preset writes through.
+    pub fn approval_mode(self) -> crate::approval::ApprovalMode {
+        match self {
+            Self::AutoJudge => crate::approval::ApprovalMode::AutoJudge,
+            _ => crate::approval::ApprovalMode::Manual,
+        }
+    }
+
+    /// The access every root carries while this preset is in force, or `None`
+    /// when the preset does not constrain the roots at all.
+    ///
+    /// `FullAccess` returns `None` on purpose: rewriting a read-only root to
+    /// read-write would silently destroy a per-root setting the user made, and
+    /// the fence is gone anyway.
+    pub fn root_access(self) -> Option<RootAccess> {
+        match self {
+            Self::ReadOnly => Some(RootAccess::ReadOnly),
+            Self::WorkspaceWrite | Self::AutoJudge => Some(RootAccess::ReadWrite),
+            Self::FullAccess => None,
+        }
+    }
+
+    /// Does this preset drop the file fence and the approval gate?
+    pub fn is_full_access(self) -> bool {
+        self == Self::FullAccess
+    }
+
+    /// The preset a legacy task maps to, given the fields an older log has.
+    ///
+    /// `FullAccess` is never inferred: only an explicit switch produces it.
+    pub fn from_legacy(approval_mode: crate::approval::ApprovalMode, roots: &[Root]) -> Self {
+        if approval_mode == crate::approval::ApprovalMode::AutoJudge {
+            return Self::AutoJudge;
+        }
+        if !roots.is_empty() && roots.iter().all(|root| root.access == RootAccess::ReadOnly) {
+            return Self::ReadOnly;
+        }
+        Self::WorkspaceWrite
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Task {
     /// Also the session id; Task:Session is 1:1.
@@ -87,6 +160,14 @@ pub struct Task {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub roots: Vec<Root>,
+    /// 任务级审批策略（自动审批 = 目录全可写 + AutoJudge）。缺省 Manual，
+    /// 老日志没有该字段也照常反序列化。
+    #[serde(default)]
+    pub approval_mode: crate::approval::ApprovalMode,
+    /// 任务级权限预设（仅可读取 / 工作区可写 / 自动审批 / 完全访问）。
+    /// 缺省为工作区可写；老日志没有该字段时按 `approval_mode` 与 roots 推断。
+    #[serde(default)]
+    pub preset: AccessPreset,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -145,6 +226,8 @@ impl Task {
             id,
             title: None,
             roots,
+            approval_mode: crate::approval::ApprovalMode::Manual,
+            preset: AccessPreset::WorkspaceWrite,
         })
     }
 
@@ -292,5 +375,72 @@ mod tests {
         assert_eq!(root.state(), RootState::Ready);
         std::fs::remove_dir_all(dir.path()).unwrap();
         assert_eq!(root.state(), RootState::Missing);
+    }
+
+    /// 预设写穿两层：审批策略与 roots 的读写标记。完全访问不覆写 roots，
+    /// 否则会把用户逐个设的只读目录悄悄抹掉。
+    #[test]
+    fn a_preset_writes_through_to_approval_and_roots() {
+        assert_eq!(
+            AccessPreset::ReadOnly.approval_mode(),
+            crate::approval::ApprovalMode::Manual
+        );
+        assert_eq!(
+            AccessPreset::ReadOnly.root_access(),
+            Some(RootAccess::ReadOnly)
+        );
+        assert_eq!(
+            AccessPreset::WorkspaceWrite.root_access(),
+            Some(RootAccess::ReadWrite)
+        );
+        assert_eq!(
+            AccessPreset::AutoJudge.approval_mode(),
+            crate::approval::ApprovalMode::AutoJudge
+        );
+        assert_eq!(
+            AccessPreset::AutoJudge.root_access(),
+            Some(RootAccess::ReadWrite)
+        );
+        assert_eq!(AccessPreset::FullAccess.root_access(), None);
+        assert_eq!(
+            AccessPreset::FullAccess.approval_mode(),
+            crate::approval::ApprovalMode::Manual
+        );
+        assert!(AccessPreset::FullAccess.is_full_access());
+        assert!(!AccessPreset::AutoJudge.is_full_access());
+        // 四个标签是持久身份，改名会让老日志反序列化失败。
+        assert_eq!(AccessPreset::ReadOnly.label(), "read-only");
+        assert_eq!(AccessPreset::WorkspaceWrite.label(), "workspace-write");
+        assert_eq!(AccessPreset::AutoJudge.label(), "auto-judge");
+        assert_eq!(AccessPreset::FullAccess.label(), "full-access");
+    }
+
+    /// 老日志没有 `preset` 字段：从 `approval_mode` 与 roots 推断，且**绝不**
+    /// 推断出完全访问——那是只能由用户显式切换产生的状态。
+    #[test]
+    fn a_legacy_task_never_infers_full_access() {
+        use crate::approval::ApprovalMode;
+
+        let read_only = Root {
+            access: RootAccess::ReadOnly,
+            ..root("docs", "/docs", true)
+        };
+        assert_eq!(
+            AccessPreset::from_legacy(ApprovalMode::Manual, &[read_only]),
+            AccessPreset::ReadOnly
+        );
+        assert_eq!(
+            AccessPreset::from_legacy(ApprovalMode::AutoJudge, &[root("code", "/src", true)]),
+            AccessPreset::AutoJudge
+        );
+        assert_eq!(
+            AccessPreset::from_legacy(ApprovalMode::Manual, &[root("code", "/src", true)]),
+            AccessPreset::WorkspaceWrite
+        );
+        // 没有 roots 的任务不能算「全只读」。
+        assert_eq!(
+            AccessPreset::from_legacy(ApprovalMode::Manual, &[]),
+            AccessPreset::WorkspaceWrite
+        );
     }
 }

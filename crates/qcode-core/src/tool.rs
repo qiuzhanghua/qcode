@@ -65,6 +65,16 @@ pub struct ToolContext {
     /// tests. `schedule_create` uses it to bind a task to the conversation it
     /// was created in.
     pub session_id: String,
+    /// 任务级审批策略（自动审批 = 目录全可写 + AutoJudge）。由引擎在回合开始时
+    /// 从任务投影注入；`plan_call` 依据它决定是否先做 LLM 预审。
+    pub approval_mode: crate::approval::ApprovalMode,
+    /// 任务级权限预设。由引擎在回合开始时从任务投影注入；`plan_call` 据此
+    /// 决定 Ask 是否静默放行，`path::resolve_ctx` 与 `run_shell` 据此决定还要
+    /// 不要围栏。
+    pub preset: crate::task::AccessPreset,
+    /// The session's model name, for the LLM judge's short call. Set by the
+    /// engine per turn from `RunOptions.model`; empty in tests.
+    pub model: String,
 }
 
 impl ToolContext {
@@ -96,6 +106,9 @@ impl ToolContext {
             questioner: None,
             call_id: String::new(),
             session_id: String::new(),
+            approval_mode: crate::approval::ApprovalMode::Manual,
+            preset: crate::task::AccessPreset::WorkspaceWrite,
+            model: String::new(),
         }
     }
 
@@ -138,10 +151,34 @@ impl ToolContext {
             questioner: None,
             call_id: String::new(),
             session_id: String::new(),
+            approval_mode: crate::approval::ApprovalMode::Manual,
+            preset: crate::task::AccessPreset::WorkspaceWrite,
+            model: String::new(),
         }
     }
     pub fn with_cancel(mut self, cancel: CancellationToken) -> Self {
         self.cancel = cancel;
+        self
+    }
+
+    /// Inject the task's approval strategy (自动审批). The engine reads it in
+    /// `plan_call` to decide whether an Ask decision is LLM-judged first.
+    pub fn with_approval_mode(mut self, mode: crate::approval::ApprovalMode) -> Self {
+        self.approval_mode = mode;
+        self
+    }
+
+    /// Inject the task's permission preset. The engine reads it in `plan_call`
+    /// to decide whether an Ask is allowed silently, and the path resolver and
+    /// `run_shell` read it to decide whether a fence still applies.
+    pub fn with_preset(mut self, preset: crate::task::AccessPreset) -> Self {
+        self.preset = preset;
+        self
+    }
+
+    /// Set the session's model name so the LLM judge can make its short call.
+    pub fn with_model(mut self, model: impl Into<String>) -> Self {
+        self.model = model.into();
         self
     }
 

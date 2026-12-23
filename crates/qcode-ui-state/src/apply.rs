@@ -248,6 +248,15 @@ impl App {
                 self.approval = None;
                 self.restoring = false;
             }
+            EventKind::ApprovalAutoAllowed(_) => {
+                // 自动审批：LLM 直接放行，不渲染进对话流，只累加状态栏计数。
+                self.ai_allowed += 1;
+            }
+            EventKind::AccessPresetAllowed(_) => {
+                // 完全访问：预设直接放行 Ask，同样不渲染，单独计数。
+                self.preset_allowed += 1;
+            }
+            EventKind::ApprovalModeChanged(_) | EventKind::AccessPresetChanged(_) => {}
             EventKind::TurnEnded(ended) => {
                 self.restoring = false;
                 self.streaming.clear();
@@ -424,6 +433,10 @@ impl App {
             | EventKind::McpToolsRefreshed(_)
             | EventKind::ApprovalRequested(_)
             | EventKind::ApprovalDecided(_)
+            | EventKind::ApprovalAutoAllowed(_)
+            | EventKind::ApprovalModeChanged(_)
+            | EventKind::AccessPresetChanged(_)
+            | EventKind::AccessPresetAllowed(_)
             | EventKind::TaskConfigured(_)
             | EventKind::TaskRenamed(_)
             | EventKind::RootsChanged(_)

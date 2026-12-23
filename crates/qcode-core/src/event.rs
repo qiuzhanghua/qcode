@@ -55,7 +55,17 @@ use crate::task::Root;
 /// executions) an event belongs to, so a reader can group process rows into
 /// steps; `goal_round` marks an auto-continuation message injected by the
 /// goal driver. A v13 reader defaults both to their absence.
-pub const EVENT_SCHEMA_VERSION: u32 = 14;
+///
+/// v15 adds `ApprovalModeChanged` (自动审批) and `ApprovalAutoAllowed`:
+/// the former records a task's approval-strategy switch, the latter that the
+/// LLM judge let an Ask-classed call through without a human prompt. Both
+/// additive — a v14 reader skips the unknown kinds and keeps the defaults.
+///
+/// v16 adds `AccessPresetChanged` (任务级权限预设，含完全访问) and
+/// `AccessPresetAllowed` (完全访问静默放行一次 Ask). Both additive — a v15
+/// reader skips the unknown kinds and derives its three states from
+/// `approval_mode` plus the roots exactly as before.
+pub const EVENT_SCHEMA_VERSION: u32 = 16;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Event {
@@ -99,6 +109,14 @@ pub enum EventKind {
     AssistantMessage(AssistantMessage),
     ApprovalRequested(ApprovalRequested),
     ApprovalDecided(ApprovalDecided),
+    /// 任务级审批策略切换（自动审批）。回合外写，replay 还原任务状态。
+    ApprovalModeChanged(ApprovalModeChanged),
+    /// LLM 预审直接放行了一次 Ask 操作（自动审批）：无人工问询，仅记数。
+    ApprovalAutoAllowed(ApprovalAutoAllowed),
+    /// 任务级权限预设切换（含完全访问）。回合外写，replay 还原任务状态。
+    AccessPresetChanged(AccessPresetChanged),
+    /// 完全访问静默放行了一次 Ask 操作：无人工问询，仅记数。
+    AccessPresetAllowed(AccessPresetAllowed),
     ToolCall(ToolCall),
     ToolResult(ToolResult),
     Compaction(Compaction),
@@ -135,6 +153,10 @@ pub const KNOWN_EVENT_TYPES: &[&str] = &[
     "assistant_message",
     "approval_requested",
     "approval_decided",
+    "approval_mode_changed",
+    "approval_auto_allowed",
+    "access_preset_changed",
+    "access_preset_allowed",
     "tool_call",
     "tool_result",
     "compaction",
@@ -357,6 +379,37 @@ pub struct ApprovalDecided {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rule_id: Option<String>,
     pub scope: Scope,
+}
+
+/// 任务级审批策略切换（自动审批）。与 `RootsChanged` 一样是回合外的任务聚合
+/// 写：replay 时投影回 `Task::approval_mode`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalModeChanged {
+    pub mode: crate::approval::ApprovalMode,
+}
+
+/// 任务级权限预设切换（含完全访问）。与 `RootsChanged` 一样是回合外的任务聚合
+/// 写：replay 时投影回 `Task::preset`。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessPresetChanged {
+    pub preset: crate::task::AccessPreset,
+}
+
+/// 完全访问下静默放行了一次 Ask 操作：无人工问询，仅记数。
+///
+/// 与 `ApprovalAutoAllowed` 分开，是因为两者含义不同——那一条是 LLM 预审的
+/// 结论，这一条是任务级预设直接放行，状态栏要能分别显示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccessPresetAllowed {
+    pub call_id: String,
+    pub tool: String,
+}
+
+/// LLM 预审直接放行了一次 Ask 操作。UI 只用来在状态栏计数，不渲染进对话流。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ApprovalAutoAllowed {
+    pub call_id: String,
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

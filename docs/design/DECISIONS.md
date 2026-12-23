@@ -14972,3 +14972,84 @@ CI 必跑」那一半：`scripts/ci-cross-check.sh` 保留（`make check-platfor
 - 不跨会话持久化历史（见 §1）
 - 不做模糊匹配 / 前缀搜索（Ctrl-R 类，另立设计）
 - 不记录 slash 命令
+
+## ADR-0116：任务级「完全访问」是第四个权限预设——拆围栏，但 `deny` 仍然优先（2026-12-23）
+
+**状态**：已实施（2026-12-23）。设计见 [FULL-ACCESS.md](./FULL-ACCESS.md)。
+
+### 背景
+
+任务级权限此前是「两个旋钮的派生值」：每个 root 的 `access`（RO / RW）与任务级
+`ApprovalMode`（Manual / AutoJudge）。GUI 把两者算成三态菜单（仅可读取 / 工作区
+可写 / 自动审批），切换时整体覆写 roots。缺第四态：既不受目录边界约束，也不再
+逐个问询。
+
+两处硬缺口让它不只是「再加一个菜单项」：
+
+1. **文件工具越出 roots 是物理上做不到**，不只是没人批准。`path::resolve_in_root`
+   在目标不在任何 root 内时直接返回 `PathEscape`；`ApprovalClass::WriteOutside`
+   只决定「要不要问」，问了 `execute()` 照样失败。
+2. **切换状态会销毁用户配置**：三态切换把每个 root 的 `access` 整体覆写。
+
+### §1 预设是权威，`approval_mode` 与 roots 由它写穿
+
+新增 `AccessPreset { ReadOnly, WorkspaceWrite, AutoJudge, FullAccess }`
+（`qcode-core::task`），`Task` 加 `preset` 字段，新增回合外事件
+`AccessPresetChanged`（事件 schema 15 → 16，additive）。
+
+`Task.approval_mode` 与 `Root.access` **保留**，由预设写穿：`AutoJudge` →
+`ApprovalMode::AutoJudge`，其余 → `Manual`；只读 → 全 RO，工作区可写 / 自动审批
+→ 全 RW；**完全访问不覆写 roots**——那会把用户逐个设的只读标记悄悄抹掉，而围栏
+已经整体拆掉，roots 只剩 cwd 与 `@label` 别名的用途。
+
+旧日志没有该事件：`from_legacy` 由 `approval_mode` + roots 还原三态。
+**完全访问绝不从旧数据推断出来**——它只能由用户显式切换产生。这是本 ADR 的安全
+不变量，也是为它写测试的原因。
+
+### §2 执行侧三处只读 `ToolContext.preset`
+
+`ToolContext` 加 `preset`（`with_preset`），引擎在回合开始时从 `task.preset` 注入。
+
+1. **Ask 静默放行**：`plan_call` 在完全访问下把 `Action::Ask` 视为 allow，不弹窗、
+   不做 LLM 预审，另记 `AccessPresetAllowed` 供状态栏计数。`Action::Deny` 一行不改
+   ——`[[rules]]` 的 deny 仍然优先，这是「完全访问不是无限授权」的边界。
+2. **文件工具放开 roots 之外**：`resolve_ctx` / `resolve_in_root` 在完全访问下不要求
+   目标落在某个 root 内（读与写都放开）。`Resolved.root` 由 `&Root` 变为
+   `Option<&Root>`，落在所有 roots 之外时 display 退化为绝对路径；`PathEscape` 与
+   `ReadOnly` 在完全访问下不再产生。这是本 ADR 唯一的重构成本，波及
+   `fs.rs` / `patch.rs` / `search.rs` 与 `path::diff_path`。
+3. **`run_shell` 不包沙箱**：完全访问下不走 `with_roots`，直接以原始 argv spawn。
+   `[sandbox] mode` 的语义与默认值不变，只是这一次任务不消费它。
+
+### §3 模型可见：不把「完全访问」当成「不需要谨慎」
+
+`roots_prompt_for` 在完全访问下追加固定说明：当前是完全访问，文件可写任意路径、
+命令不受沙箱约束、不会弹审批，但 `deny` 规则仍然生效，写工作区外时仍应说明意图。
+原 `roots_prompt` 签名保留，调用方按需切换。
+
+### §4 GUI：拆围栏必须显式确认一次
+
+- 菜单四项，工作区可写排第一（默认预设），其后按「窄 → 宽」排；当前状态读
+  `task.preset`，不再靠 `all_ro` 与 `approval_mode` 推导（四态互斥由预设保证）。
+  完全访问换 `ShieldOff` 图标。
+- **确认框**：选中「完全访问」不直接生效，先弹对话框；勾选「我已了解风险」后确认
+  按钮才可用（`render_full_access_dialog`）。取消不改变任何状态。
+- **独立放行计数**：`ai_allowed` 只服务自动审批（LLM 预审放行），完全访问用
+  `preset_allowed`，两个数在状态栏分开显示，避免混淆两种「无人工问询」。
+- 运行中切换沿用 `pending_*` 的「回合结束再落盘」节奏（会话文件被 turn 持锁）。
+
+### §5 子代理继承预设，但不继承写穿
+
+子代理复制父任务的 roots（逐字，ADR-0087）。新任务默认 `WorkspaceWrite`，所以完全
+访问下的子代理会在围栏内跑，而模型看不到这层差别——因此子任务创建后记一条
+`inherit_access_preset`：只落预设身份与它蕴含的审批策略，**不重写 roots**（否则会
+抹掉父任务逐字继承来的逐目录只读标记）。
+
+### 不做
+
+- 不改 MCP server 授权（`[mcp] confine`、`read_paths` / `writable_paths`）
+- 不改网络出口：`[network]` / 出口代理 allowlist 照旧生效
+- 不改 `[sandbox] mode` 的语义与默认值
+- 不改 `--yes`（`AutoApprove`）语义；完全访问下它是空操作
+- 定时任务不默认继承完全访问（与 `SANDBOX-MODE.md §2.5` fail-closed 一致）
+- TUI / CLI 暂不加切换入口

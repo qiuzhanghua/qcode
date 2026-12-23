@@ -219,12 +219,46 @@ pub fn mcp_prompt(mcp: &[crate::tool::ServerPrompt]) -> String {
 
 /// Compose the model-visible task roots section.
 pub fn roots_prompt(roots: &[crate::task::Root]) -> String {
+    roots_prompt_for(roots, crate::task::AccessPreset::WorkspaceWrite)
+}
+
+/// The roots section, with the task's current permission preset appended when
+/// it changes what the model may do.
+pub fn roots_prompt_for(roots: &[crate::task::Root], preset: crate::task::AccessPreset) -> String {
+    let mut prompt = roots_prompt_base(roots, preset.is_full_access());
+    if preset.is_full_access() {
+        prompt.push_str(FULL_ACCESS_NOTICE);
+    }
+    prompt
+}
+
+/// What the model is told under 完全访问. Without this it would keep assuming
+/// the workspace fence is still there (and ask for permission that no longer
+/// exists), or treat the missing fence as leave to be careless.
+const FULL_ACCESS_NOTICE: &str = "\n\n# Permissions\n\nThis task is in full-access mode: \
+    file tools may read and write any path on this machine, shell commands run \
+    unconfined, and operations that would otherwise ask for your permission run without \
+    prompting. `deny` rules still apply. Being unconfined is not a reason to touch \
+    anything outside the task's roots without saying why: prefer the roots, and state \
+    what you are changing when you must leave them.";
+
+fn roots_prompt_base(roots: &[crate::task::Root], full_access: bool) -> String {
     let mut prompt = String::from("\n\n# Task roots\n\n");
     if roots.is_empty() {
-        prompt.push_str(
-            "No roots are configured. File tools are unavailable; use run_shell only for \
-             temporary work in the task's private directory.",
-        );
+        if full_access {
+            // 完全访问下没有 roots 也照样能读写任意绝对路径，只有相对路径没有
+            // 基准可依 —— 说「文件工具不可用」会把模型挡在一件它能做的事外面。
+            prompt.push_str(
+                "No roots are configured, so relative file paths have no base. Under \
+                 full-access mode every file tool accepts absolute paths anywhere on this \
+                 machine, and shell commands use absolute paths too.",
+            );
+        } else {
+            prompt.push_str(
+                "No roots are configured. File tools are unavailable; use run_shell only for \
+                 temporary work in the task's private directory.",
+            );
+        }
         return prompt;
     }
     prompt.push_str(

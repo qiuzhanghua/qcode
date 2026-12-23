@@ -77,7 +77,7 @@ pub use scheduler::{
 };
 pub use state::{TransitionError, Trigger, TurnState};
 pub use store::{SessionState, SessionStore, SessionSummary, StoreError};
-pub use task::{MAX_ROOTS, Root, RootAccess, Task, TaskError};
+pub use task::{AccessPreset, MAX_ROOTS, Root, RootAccess, Task, TaskError};
 pub use todo::{TodoItem, TodoStatus};
 pub use tool::{ApprovalClass, Tool, ToolContext, ToolError, ToolOutput, ToolRegistry};
 pub use write_scope::{WriteScope, is_escalation, wider_scopes};

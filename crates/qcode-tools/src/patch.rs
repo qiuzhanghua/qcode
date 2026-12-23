@@ -70,7 +70,11 @@ impl Tool for ApplyPatch {
         }
         if paths.iter().all(|path| {
             path::resolve_ctx(ctx, path, Access::Write).is_ok_and(|resolved| {
-                resolved.root.access == qcode_core::task::RootAccess::ReadWrite
+                // `None` = the target escaped every root, which only 完全访问
+                // permits; it is still a write outside the workspace.
+                resolved
+                    .root
+                    .is_some_and(|root| root.access == qcode_core::task::RootAccess::ReadWrite)
             })
         }) {
             ApprovalClass::WriteInside

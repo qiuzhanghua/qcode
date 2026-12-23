@@ -68,6 +68,87 @@ impl Shell {
             )
             .into_any_element()
     }
+    /// 切到完全访问前的风险确认框：必须勾选「我已了解风险」才能确认。
+    /// 完全访问拆掉文件边界与审批闸门，是唯一需要这一步的预设。
+    pub(crate) fn render_full_access_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.pending_preset_confirm.is_none() {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        let acked = self.preset_confirm_ack;
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            .child(
+                div()
+                    .w(px(460.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .rounded(px(10.0))
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .p_4()
+                    .text_color(theme.popover_foreground)
+                    .child(qcode_i18n::tr("gui.main.full_access_confirm_title"))
+                    .child(
+                        div()
+                            .text_size(sp(SECONDARY_SIZE))
+                            .text_color(theme.muted_foreground)
+                            .child(qcode_i18n::tr("gui.main.full_access_confirm_body")),
+                    )
+                    .child(
+                        div()
+                            .id("full-access-confirm-ack")
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.toggle_preset_confirm_ack(cx);
+                            }))
+                            .child(self.render_question_marker(true, acked))
+                            .child(
+                                div()
+                                    .text_size(sp(SECONDARY_SIZE))
+                                    .child(qcode_i18n::tr("gui.main.full_access_confirm_ack")),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel-full-access")
+                                    .label(qcode_i18n::tr("gui.main.full_access_confirm_cancel"))
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.dismiss_preset_confirm(cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("confirm-full-access")
+                                    .label(qcode_i18n::tr("gui.main.full_access_confirm_enable"))
+                                    .danger()
+                                    .disabled(!acked)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.confirm_full_access(cx);
+                                    })),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_rename_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some(state) = &self.rename_task else {
             return div().into_any_element();

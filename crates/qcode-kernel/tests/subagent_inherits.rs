@@ -63,6 +63,9 @@ async fn child_session_carries_the_parent_instructions() {
         questioner: None,
         call_id: String::new(),
         session_id: String::new(),
+        approval_mode: qcode_core::approval::ApprovalMode::Manual,
+        preset: qcode_core::task::AccessPreset::WorkspaceWrite,
+        model: String::new(),
     };
 
     let outcome = runner

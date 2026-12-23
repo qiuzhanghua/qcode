@@ -88,6 +88,42 @@ fn roots_prompt_lists_aliases_and_access() {
 }
 
 #[test]
+fn the_roots_prompt_tells_the_model_when_it_is_unconfined() {
+    use crate::task::{AccessPreset, Root, RootAccess};
+
+    let roots = vec![Root {
+        id: "a".into(),
+        label: "code".into(),
+        path: "/src".into(),
+        access: RootAccess::ReadWrite,
+        primary: true,
+    }];
+    // 其余三个预设一字不改：只有完全访问才追加那段说明。
+    for preset in [
+        AccessPreset::ReadOnly,
+        AccessPreset::WorkspaceWrite,
+        AccessPreset::AutoJudge,
+    ] {
+        let prompt = roots_prompt_for(&roots, preset);
+        assert!(
+            !prompt.contains("# Permissions"),
+            "{preset:?} 不该带权限说明"
+        );
+    }
+    let unconfined = roots_prompt_for(&roots, AccessPreset::FullAccess);
+    assert!(unconfined.contains("full-access"));
+    assert!(unconfined.contains("`deny` rules still apply"));
+    // 没有 roots 时不能把模型挡在「文件工具不可用」后面——完全访问下绝对
+    // 路径照样可用。
+    let rootless = roots_prompt_for(&[], AccessPreset::FullAccess);
+    assert!(
+        !rootless.contains("File tools are unavailable"),
+        "{rootless}"
+    );
+    assert!(rootless.contains("absolute paths"));
+}
+
+#[test]
 fn system_prompt_carries_the_behaviour_guidance() {
     // 防退化：行为准则层必须保留规划/验证/效率引导，不能退回占位符。
     assert!(SYSTEM_PROMPT.len() > 500);

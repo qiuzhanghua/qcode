@@ -62,15 +62,21 @@ pub enum Access {
 #[derive(Debug)]
 pub struct Resolved<'a> {
     pub path: PathBuf,
-    pub root: &'a Root,
-    /// `@label/path` form for tool output.
+    /// The root this path belongs to. `None` under 完全访问 for a path outside
+    /// every root — the fence is off, so there is no root to attribute it to.
+    pub root: Option<&'a Root>,
+    /// `@label/path` form for tool output, or the absolute path when `root` is
+    /// `None`.
     pub display: String,
 }
 
 /// The path as a diff header writes it: relative to its root and with `/`
 /// separators, so the same patch reads the same on every platform.
 pub fn diff_path(resolved: &Resolved<'_>) -> String {
-    let alias = format!("@{}/", resolved.root.label);
+    let Some(root) = resolved.root else {
+        return resolved.path.display().to_string().replace('\\', "/");
+    };
+    let alias = format!("@{}/", root.label);
     let relative = resolved
         .display
         .strip_prefix(&alias)
@@ -82,7 +88,8 @@ pub fn diff_path(resolved: &Resolved<'_>) -> String {
 ///
 /// - `@label/path` selects a root explicitly.
 /// - Relative paths use the primary root (or the first root if none is marked).
-/// - Absolute paths must fall inside one root.
+/// - Absolute paths must fall inside one root — unless the task is in 完全访问,
+///   where any path resolves and roots only supply the `@label` display form.
 pub fn resolve_ctx<'a>(
     ctx: &'a ToolContext,
     requested: &str,
@@ -91,7 +98,8 @@ pub fn resolve_ctx<'a>(
     if requested.trim().is_empty() {
         return Err(ToolError::Invalid("path is empty".to_string()));
     }
-    if ctx.roots.is_empty() {
+    let full_access = ctx.preset.is_full_access();
+    if ctx.roots.is_empty() && !full_access {
         return Err(ToolError::NoRoots);
     }
 
@@ -106,13 +114,13 @@ pub fn resolve_ctx<'a>(
         } else {
             PathBuf::from(rest)
         };
-        return resolve_in_root(root, &raw, access);
+        return resolve_in_root(root, &raw, access, full_access);
     }
 
     let raw = Path::new(requested);
     if raw.is_absolute() {
         let normalized = strip_verbatim(&normalize(raw));
-        let root = ctx
+        let owning = ctx
             .roots
             .iter()
             .filter_map(|root| {
@@ -123,18 +131,36 @@ pub fn resolve_ctx<'a>(
             })
             .filter(|(_, canonical)| normalized.starts_with(canonical))
             .max_by_key(|(_, canonical)| canonical.as_os_str().len())
-            .map(|(root, _)| root)
-            .ok_or_else(|| ToolError::PathEscape(requested.to_string()))?;
-        return resolve_in_root(root, raw, access);
+            .map(|(root, _)| root);
+        if let Some(root) = owning {
+            return resolve_in_root(root, raw, access, full_access);
+        }
+        if full_access {
+            let resolved = canonicalize_existing(&normalized, raw)?;
+            return Ok(Resolved {
+                display: display_absolute(&resolved),
+                path: resolved,
+                root: None,
+            });
+        }
+        return Err(ToolError::PathEscape(requested.to_string()));
     }
 
-    let root = ctx
+    let Some(root) = ctx
         .roots
         .iter()
         .find(|root| root.primary)
         .or_else(|| ctx.roots.first())
-        .expect("roots checked above");
-    resolve_in_root(root, raw, access)
+    else {
+        // 完全访问 + 无根：绝对路径可用（见上），相对路径没有基准可依。
+        return Err(ToolError::NoRoots);
+    };
+    resolve_in_root(root, raw, access, full_access)
+}
+
+/// The absolute form a root-less path is displayed as.
+fn display_absolute(path: &Path) -> String {
+    strip_verbatim(path).display().to_string()
 }
 
 fn split_alias(requested: &str) -> Option<(&str, &str)> {
@@ -164,10 +190,17 @@ fn strip_verbatim(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// Resolve `raw` against one root.
+///
+/// Under 完全访问 (`full_access`) the root is only a base for relative paths
+/// and a source of the `@label/` display form: a target that lands outside it
+/// resolves anyway, the root's read-only flag no longer rejects a write, and a
+/// path outside every root loses its root entirely.
 fn resolve_in_root<'a>(
     root: &'a Root,
     raw: &Path,
     access: Access,
+    full_access: bool,
 ) -> Result<Resolved<'a>, ToolError> {
     let canonical_root = strip_verbatim(&root.path.canonicalize().map_err(|_| {
         // A vanished directory is a task- level problem, not a bad path: say
@@ -186,9 +219,16 @@ fn resolve_in_root<'a>(
     let normalized = normalize(&absolute);
     let resolved = canonicalize_existing(&normalized, raw)?;
     if !resolved.starts_with(&canonical_root) {
-        return Err(ToolError::PathEscape(raw.display().to_string()));
+        if !full_access {
+            return Err(ToolError::PathEscape(raw.display().to_string()));
+        }
+        return Ok(Resolved {
+            display: display_absolute(&resolved),
+            path: resolved,
+            root: None,
+        });
     }
-    if access == Access::Write && root.access == RootAccess::ReadOnly {
+    if access == Access::Write && root.access == RootAccess::ReadOnly && !full_access {
         return Err(ToolError::ReadOnly(root.label.clone()));
     }
     let relative = resolved
@@ -201,7 +241,7 @@ fn resolve_in_root<'a>(
     };
     Ok(Resolved {
         path: resolved,
-        root,
+        root: Some(root),
         display,
     })
 }
@@ -294,6 +334,79 @@ mod tests {
             Err(ToolError::ReadOnly(_))
         ));
         assert!(resolve_ctx(&ctx, "@docs/secret", Access::Read).is_ok());
+    }
+
+    #[test]
+    fn full_access_resolves_outside_every_root() {
+        use qcode_core::task::AccessPreset;
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), "x").unwrap();
+        let ctx = ToolContext::for_test(dir.path()).with_preset(AccessPreset::FullAccess);
+
+        // 越界的 ../ 与绝对路径都解析得开，落在所有 roots 之外时 root = None，
+        // display 退化为绝对路径。
+        let escaped = resolve_ctx(&ctx, "../secret", Access::Read).unwrap();
+        assert!(escaped.root.is_none());
+        assert_eq!(escaped.path, strip_verbatim(&outside.path().join("secret")));
+        assert!(!escaped.display.starts_with('@'));
+
+        let absolute = outside.path().join("secret").to_str().unwrap().to_string();
+        let resolved = resolve_ctx(&ctx, &absolute, Access::Write).unwrap();
+        assert!(resolved.root.is_none());
+        assert_eq!(
+            resolved.path,
+            strip_verbatim(&outside.path().join("secret"))
+        );
+
+        // 同一个越界目标在非完全访问下仍是 PathEscape —— 完全访问才是唯一开关。
+        let confined = ToolContext::for_test(dir.path());
+        assert!(matches!(
+            resolve_ctx(&confined, &absolute, Access::Read),
+            Err(ToolError::PathEscape(_))
+        ));
+    }
+
+    #[test]
+    fn full_access_ignores_a_read_only_root_marker() {
+        use qcode_core::task::AccessPreset;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("notes.md"), "x").unwrap();
+        let root = Root {
+            id: "docs".into(),
+            label: "docs".into(),
+            path: dir.path().to_path_buf(),
+            access: RootAccess::ReadOnly,
+            primary: true,
+        };
+        let confined = ToolContext::for_roots(vec![root]);
+        assert!(matches!(
+            resolve_ctx(&confined, "@docs/notes.md", Access::Write),
+            Err(ToolError::ReadOnly(_))
+        ));
+        // 围栏整体拆掉：RO 标记不再拦住写，但 roots 仍供 `@label` 显示。
+        let unconfined = confined.with_preset(AccessPreset::FullAccess);
+        let resolved = resolve_ctx(&unconfined, "@docs/notes.md", Access::Write).unwrap();
+        assert_eq!(resolved.display, "@docs/notes.md");
+        assert!(resolved.root.is_some());
+    }
+
+    #[test]
+    fn full_access_without_roots_still_takes_absolute_paths() {
+        use qcode_core::task::AccessPreset;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("rootless.txt");
+        std::fs::write(&file, "x").unwrap();
+        let ctx = ToolContext::for_roots(Vec::new()).with_preset(AccessPreset::FullAccess);
+        assert!(
+            resolve_ctx(&ctx, file.to_str().unwrap(), Access::Read).is_ok(),
+            "完全访问 + 无 roots：绝对路径可用"
+        );
+        // 相对路径没有基准可依，仍然报错而不是瞎猜一个目录。
+        assert!(matches!(
+            resolve_ctx(&ctx, "rootless.txt", Access::Read),
+            Err(ToolError::NoRoots)
+        ));
     }
 
     #[test]

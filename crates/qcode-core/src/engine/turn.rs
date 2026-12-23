@@ -236,6 +236,12 @@ where
     let mut overflow_recovered = false;
     let mut tool_context =
         ToolContext::for_roots(task.roots.clone()).with_cancel(options.cancel.clone());
+    // 自动审批：把任务级审批策略与当前模型注入上下文，`plan_call` 据此决定
+    // Ask 决策是先交给 LLM 预审还是直接弹窗。
+    tool_context = tool_context
+        .with_approval_mode(task.approval_mode)
+        .with_preset(task.preset)
+        .with_model(options.model.to_string());
     // Steering submissions trip this token (via the inbox); `run_shell` observes
     // it and kills the running command, and the turn keeps going so the steered
     // message is answered next. Refreshed at every step boundary below.
@@ -575,7 +581,7 @@ where
             &mcp_prompts,
             todos.as_deref().unwrap_or(&[]),
         );
-        system.push_str(&roots_prompt(&task.roots));
+        system.push_str(&roots_prompt_for(&task.roots, task.preset));
         // 当前 goal 状态注入：模型始终知道 objective / phase / 进度，无需单独
         // 的 goal_read 工具。空 goal 返回空串，会话字节与无 goal 时一致。
         system.push_str(&crate::goal::prompt_section(

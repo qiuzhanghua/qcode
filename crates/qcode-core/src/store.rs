@@ -15,8 +15,8 @@ use rusqlite::{Connection, params};
 use time::{Duration, OffsetDateTime};
 
 use crate::event::{
-    Event, EventKind, RootsChanged, SessionStarted, TaskConfigured, TaskRenamed, TitleGenerated,
-    TitleSource, ToolResult, ToolStatus,
+    AccessPresetChanged, ApprovalModeChanged, Event, EventKind, RootsChanged, SessionStarted,
+    TaskConfigured, TaskRenamed, TitleGenerated, TitleSource, ToolResult, ToolStatus,
 };
 use crate::schedule::ScheduledTask;
 use crate::task::{Root, Task, TaskError};
@@ -513,6 +513,132 @@ impl SessionStore {
         Ok(event)
     }
 
+    /// Switch a task's approval strategy and append an `approval_mode_changed`
+    /// event. Like `replace_roots`, this is a turn-boundary write: the caller
+    /// queues it while a turn holds the session lock.
+    pub fn set_approval_mode(
+        &self,
+        id: &str,
+        mode: crate::approval::ApprovalMode,
+    ) -> Result<Event, StoreError> {
+        let _lock = self.lock(id)?;
+        let events = self.load(id)?;
+        let seq = events.last().map(|event| event.seq).unwrap_or(0) + 1;
+        let turn = events.last().map(|event| event.turn).unwrap_or(0);
+        let event = Event::new(
+            seq,
+            id,
+            turn,
+            EventKind::ApprovalModeChanged(ApprovalModeChanged { mode }),
+        );
+        self.append(&event)?;
+        Ok(event)
+    }
+
+    /// Switch a task's permission preset and append the events that make the
+    /// switch visible to every other reader.
+    ///
+    /// The preset is the authority, so this writes through: the
+    /// `access_preset_changed` event records the preset itself, an
+    /// `approval_mode_changed` follows when the preset implies a different
+    /// approval strategy, and a `roots_changed` follows when the preset pins
+    /// every root's access (完全访问 pins nothing — rewriting roots there would
+    /// silently discard a per-root read-only setting, and the fence is gone
+    /// anyway). Like `replace_roots`, this is a turn-boundary write: the caller
+    /// queues it while a turn holds the session lock.
+    pub fn set_access_preset(
+        &self,
+        id: &str,
+        preset: crate::task::AccessPreset,
+    ) -> Result<Event, StoreError> {
+        let mut task = self.task(id)?;
+        let _lock = self.lock(id)?;
+        let events = self.load(id)?;
+        let turn = events.last().map(|event| event.turn).unwrap_or(0);
+        let mut seq = events.last().map(|event| event.seq).unwrap_or(0);
+
+        seq += 1;
+        let event = Event::new(
+            seq,
+            id,
+            turn,
+            EventKind::AccessPresetChanged(AccessPresetChanged { preset }),
+        );
+        self.append(&event)?;
+
+        let mode = preset.approval_mode();
+        if task.approval_mode != mode {
+            task.approval_mode = mode;
+            seq += 1;
+            self.append(&Event::new(
+                seq,
+                id,
+                turn,
+                EventKind::ApprovalModeChanged(ApprovalModeChanged { mode }),
+            ))?;
+        }
+
+        if let Some(access) = preset.root_access()
+            && !task.roots.is_empty()
+            && task.roots.iter().any(|root| root.access != access)
+        {
+            for root in &mut task.roots {
+                root.access = access;
+            }
+            seq += 1;
+            self.append(&Event::new(
+                seq,
+                id,
+                turn,
+                EventKind::RootsChanged(RootsChanged {
+                    roots: task.roots.clone(),
+                }),
+            ))?;
+        }
+
+        Ok(event)
+    }
+
+    /// Record a preset inherited from a parent session, without writing through
+    /// to the roots.
+    ///
+    /// A sub-agent copies the parent's roots verbatim (same labels, same
+    /// read-only flags), so pinning them uniformly here would discard a
+    /// per-root setting the parent deliberately kept. Only the preset identity
+    /// and the approval strategy it implies are recorded.
+    pub fn inherit_access_preset(
+        &self,
+        id: &str,
+        preset: crate::task::AccessPreset,
+    ) -> Result<Event, StoreError> {
+        let task = self.task(id)?;
+        let _lock = self.lock(id)?;
+        let events = self.load(id)?;
+        let turn = events.last().map(|event| event.turn).unwrap_or(0);
+        let mut seq = events.last().map(|event| event.seq).unwrap_or(0);
+
+        seq += 1;
+        let event = Event::new(
+            seq,
+            id,
+            turn,
+            EventKind::AccessPresetChanged(AccessPresetChanged { preset }),
+        );
+        self.append(&event)?;
+
+        let mode = preset.approval_mode();
+        if task.approval_mode != mode {
+            seq += 1;
+            self.append(&Event::new(
+                seq,
+                id,
+                turn,
+                EventKind::ApprovalModeChanged(ApprovalModeChanged { mode }),
+            ))?;
+        }
+        Ok(event)
+    }
+
     /// Rename a task. The title lives in the event log like every other
     /// durable task fact.
     pub fn rename_task(&self, id: &str, title: impl Into<String>) -> Result<Event, StoreError> {
@@ -572,22 +698,47 @@ impl SessionStore {
             return Err(StoreError::NotFound(id.to_string()));
         };
         let mut task = Task::from_legacy_session(id.to_string(), started.cwd.clone())?;
+        // 老日志没有 `access_preset_changed`：预设从 `approval_mode` 与 roots
+        // 推断。它在见到第一条预设事件之前的每一次重建里都要带上，所以跟
+        // 标题与审批策略一样按「最近一次」传递。
+        let mut preset: Option<crate::task::AccessPreset> = None;
         for event in events {
             let title = task.title.clone();
+            let approval_mode = task.approval_mode;
             match &event.kind {
                 EventKind::TaskConfigured(configured) => {
                     task = Task::new(id.to_string(), configured.roots.clone())?;
+                    task.approval_mode = approval_mode;
                 }
                 EventKind::RootsChanged(changed) => {
                     task = Task::new(id.to_string(), changed.roots.clone())?;
+                    task.approval_mode = approval_mode;
                 }
                 EventKind::TaskRenamed(renamed) => {
                     task.rename(renamed.title.clone())?;
                     continue;
                 }
+                // 审批策略是任务聚合的一部分：roots 重写会重建 Task（approval_mode
+                // 回到默认），所以重建时把最近一次的切换带回去。
+                EventKind::ApprovalModeChanged(changed) => {
+                    task.approval_mode = changed.mode;
+                    continue;
+                }
+                EventKind::AccessPresetChanged(changed) => {
+                    preset = Some(changed.preset);
+                    task.preset = changed.preset;
+                    continue;
+                }
                 _ => {}
             }
             task.title = title;
+            if let Some(preset) = preset {
+                task.preset = preset;
+            }
+        }
+        // 没有任何预设事件的老日志：从最终的两个旋钮推断，绝不推断出完全访问。
+        if preset.is_none() {
+            task.preset = crate::task::AccessPreset::from_legacy(task.approval_mode, &task.roots);
         }
         Ok(task)
     }
@@ -634,6 +785,7 @@ impl SessionStore {
                 | EventKind::TitleGenerated(_)
                 | EventKind::RootsChanged(_)
                 | EventKind::TaskRenamed(_)
+                | EventKind::ApprovalModeChanged(_)
         ) && let Err(err) = self.index_event(event)
         {
             tracing::warn!(%err, session = %event.session, "failed to update session index");
@@ -998,10 +1150,11 @@ impl SessionStore {
             }
             EventKind::TitleGenerated(_)
             | EventKind::RootsChanged(_)
-            | EventKind::TaskRenamed(_) => {
+            | EventKind::TaskRenamed(_)
+            | EventKind::ApprovalModeChanged(_) => {
                 // 只推进 last_seq、不改 last_active：这些是回合外的收尾写
-                // （标题落盘 / 改 roots / 重命名），「活动」仍由回合决定，
-                // 避免它们让侧栏会话意外重排。
+                // （标题落盘 / 改 roots / 重命名 / 审批策略切换），「活动」仍由
+                // 回合决定，避免它们让侧栏会话意外重排。
                 conn.execute(
                     "UPDATE sessions SET last_seq = ?1 WHERE id = ?2",
                     params![event.seq, event.session],
@@ -2018,6 +2171,105 @@ mod tests {
         assert_eq!(task.roots[0].label, "code");
         assert_eq!(task.roots[1].access, RootAccess::ReadOnly);
         assert!(task.primary_root().is_some());
+    }
+
+    #[test]
+    fn access_preset_survives_replay_and_writes_through_to_roots() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let created = store
+            .create_task_with_roots(
+                &meta(),
+                vec![
+                    root("code", "/src", RootAccess::ReadWrite, true),
+                    root("docs", "/docs", RootAccess::ReadOnly, false),
+                ],
+            )
+            .expect("create task");
+        assert_eq!(
+            store.task(&created.id).expect("task").preset,
+            crate::task::AccessPreset::WorkspaceWrite,
+            "a fresh task starts at 工作区可写"
+        );
+
+        // 只读：预设写穿到每个 roots。
+        store
+            .set_access_preset(&created.id, crate::task::AccessPreset::ReadOnly)
+            .expect("set read-only");
+        let task = store.task(&created.id).expect("task");
+        assert_eq!(task.preset, crate::task::AccessPreset::ReadOnly);
+        assert!(
+            task.roots
+                .iter()
+                .all(|root| root.access == RootAccess::ReadOnly),
+            "只读 pins every root read-only"
+        );
+        assert_eq!(task.approval_mode, crate::approval::ApprovalMode::Manual);
+
+        // 自动审批：roots 回可写，approval_mode 跟着切。
+        store
+            .set_access_preset(&created.id, crate::task::AccessPreset::AutoJudge)
+            .expect("set auto-judge");
+        let task = store.task(&created.id).expect("task");
+        assert_eq!(task.preset, crate::task::AccessPreset::AutoJudge);
+        assert_eq!(task.approval_mode, crate::approval::ApprovalMode::AutoJudge);
+        assert!(
+            task.roots
+                .iter()
+                .all(|root| root.access == RootAccess::ReadWrite)
+        );
+
+        // 完全访问：预设落盘，但 roots 一个都不动（逐目录设置不被抹掉）。
+        store
+            .replace_roots(
+                &created.id,
+                vec![
+                    root("code", "/src", RootAccess::ReadWrite, true),
+                    root("docs", "/docs", RootAccess::ReadOnly, false),
+                ],
+            )
+            .expect("restore per-root access");
+        store
+            .set_access_preset(&created.id, crate::task::AccessPreset::FullAccess)
+            .expect("set full access");
+        let task = store.task(&created.id).expect("task");
+        assert_eq!(task.preset, crate::task::AccessPreset::FullAccess);
+        assert_eq!(task.approval_mode, crate::approval::ApprovalMode::Manual);
+        assert_eq!(
+            task.roots[1].access,
+            RootAccess::ReadOnly,
+            "完全访问 不重写 roots"
+        );
+
+        // 重放（重新打开 store）必须还原同一个预设。
+        let reopened = SessionStore::new(dir.path());
+        let replayed = reopened.task(&created.id).expect("task after replay");
+        assert_eq!(replayed.preset, crate::task::AccessPreset::FullAccess);
+    }
+
+    #[test]
+    fn inherit_access_preset_leaves_the_roots_alone() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let store = SessionStore::new(dir.path());
+        let created = store
+            .create_task_with_roots(
+                &meta(),
+                vec![
+                    root("code", "/src", RootAccess::ReadWrite, true),
+                    root("docs", "/docs", RootAccess::ReadOnly, false),
+                ],
+            )
+            .expect("create task");
+        store
+            .inherit_access_preset(&created.id, crate::task::AccessPreset::FullAccess)
+            .expect("inherit");
+        let task = store.task(&created.id).expect("task");
+        assert_eq!(task.preset, crate::task::AccessPreset::FullAccess);
+        assert_eq!(
+            task.roots[1].access,
+            RootAccess::ReadOnly,
+            "继承不覆写逐字继承来的 roots"
+        );
     }
 
     #[test]

@@ -162,6 +162,49 @@ ui:
     resume_notice:
       en: Continuing the paused task
       zh-CN: 继续上一次暂停的任务
+  # 自动审批（AutoJudge）的 LLM 预审 prompt（`approval.rs` 的
+  # `LlmApprovalJudge`）。`system` 是全系统提示，`tool_desc` 是内部
+  # `judge_approval` 工具的描述；这两条不参与对话翻译，直接以原文下发。
+  judge:
+    system:
+      en: >-
+        You are a permission safety judge. Determine whether the operation
+        described below is dangerous enough to require a human. Call the
+        judge_approval tool with allow=false when in doubt, when the operation
+        touches anything outside the workspace, or when the reason is unclear.
+      zh-CN: >-
+        你是权限安全审批评判器。判断下面描述的操作是否危险到需要人工确认。
+        当操作触及工作区之外的任何内容、理由不明确或无法确定时，调用
+        judge_approval 工具并填写 allow=false。
+    tool_desc:
+      en: Judge whether the described operation requires human approval.
+      zh-CN: 判定所描述的操作是否需要人工审批。
+    # 判断输入里的「标签：值」事实行（`approval.rs` 的 `judge_prompt`）与
+    # reason 参数的说明。模型读的是事实，不带对话上下文。
+    reason_desc:
+      en: One-sentence basis for the verdict
+      zh-CN: 判定依据，一句话
+    line_tool:
+      en: "Tool: %{0}"
+      zh-CN: "工具：%{0}"
+    line_summary:
+      en: "Action: %{0}"
+      zh-CN: "操作摘要：%{0}"
+    line_reason:
+      en: "Why it surfaced: %{0}"
+      zh-CN: "触发原因：%{0}"
+    line_argv:
+      en: "Command/path: %{0}"
+      zh-CN: "命令/路径：%{0}"
+    line_cwd:
+      en: "Working directory: %{0}"
+      zh-CN: "当前目录：%{0}"
+    line_scope:
+      en: "Requested scope: %{0}"
+      zh-CN: "申请权限范围：%{0}"
+    line_justification:
+      en: "Model's stated reason: %{0}"
+      zh-CN: "模型给出的理由：%{0}"
 
 # 配置页（`setup/`）。key 按 `gui.setup.<区域>.<元素>` 分层。
 #
@@ -258,16 +301,59 @@ gui:
     use_model:
       en: "Use \"%{0}\" (%{1})"
       zh-CN: "使用「%{0}」（%{1}）"
-    # 状态栏的沙箱读写状态（对任务下全部目录统一生效，所以只有两态）。
+    # 状态栏的沙箱读写状态（对任务下全部目录统一生效）。
     sandbox_write:
       en: Workspace writable
       zh-CN: 工作区可写
     sandbox_read_only:
       en: Read-only
       zh-CN: 仅可读取
+    sandbox_auto_judge:
+      en: Auto-approve
+      zh-CN: 自动审批
+    sandbox_full_access:
+      en: Full access
+      zh-CN: 完全访问
     sandbox_menu_tip:
       en: Sandbox directory permissions (apply to every directory of this task)
       zh-CN: 沙箱目录权限（对当前任务全部目录生效）
+    # 内层两行菜单项的灰色说明小字（每个权限选项名下的一行说明）。
+    sandbox_write_desc:
+      en: Writable in the workspace; other directories are read-only
+      zh-CN: 在工作区目录中可写，其他目录只读
+    sandbox_auto_judge_desc:
+      en: Reviewed by AI; asks you only when needed
+      zh-CN: 由AI审核，必要时再询问用户
+    sandbox_read_only_desc:
+      en: All directories are read-only
+      zh-CN: 所有目录只读
+    sandbox_full_access_desc:
+      en: No sandbox and no prompts; any path may be written
+      zh-CN: 不受沙箱限制、不再询问，可写任意路径
+    # 状态栏的自动审批放行计数。
+    ai_allowed:
+      en: "AI approved %{0}"
+      zh-CN: "AI 放行 %{0}"
+    # 状态栏的完全访问放行计数。
+    preset_allowed:
+      en: "Full access approved %{0}"
+      zh-CN: "完全访问放行 %{0}"
+    # 切到完全访问前的风险确认框（拆掉围栏，必须显式确认一次）。
+    full_access_confirm_title:
+      en: Enable Full access?
+      zh-CN: 启用完全访问？
+    full_access_confirm_body:
+      en: Full access removes the file fence and the approval gate for this task. File tools may write any path on this machine, shell commands run unconfined, and operations that would otherwise ask for permission run without prompting. Only use it when you trust this task.
+      zh-CN: 完全访问会为该任务拆掉文件边界与审批闸门：文件工具可写本机任意路径，命令不受沙箱约束，原本会询问权限的操作将直接执行。仅在你信任该任务时使用。
+    full_access_confirm_ack:
+      en: I understand the risks and want to continue
+      zh-CN: 我已了解风险，并愿意继续
+    full_access_confirm_enable:
+      en: Enable Full access
+      zh-CN: 启用完全访问
+    full_access_confirm_cancel:
+      en: Cancel
+      zh-CN: 取消
     # 状态栏的沙箱后端摘要：`无沙箱` / `<backend> 沙箱`。
     sandbox_none:
       en: No sandbox
@@ -914,6 +1000,12 @@ gui:
     roots_pending:
       en: The directory change is applied once this task's turn finishes
       zh-CN: 目录变更将在该任务的 Turn 结束后应用
+    preset_pending:
+      en: The permission-mode change is applied once this task's turn finishes
+      zh-CN: 权限模式变更将在该任务的 Turn 结束后应用
+    preset_failed:
+      en: "Could not switch the permission mode: %{0}"
+      zh-CN: "无法切换权限模式: %{0}"
     root_exists:
       en: "That directory is already there: %{0}"
       zh-CN: "目录已存在: %{0}"

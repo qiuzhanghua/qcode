@@ -250,8 +250,12 @@ impl Tool for WriteFile {
             .get("path")
             .and_then(|value| value.as_str())
             .unwrap_or("");
+        // `None` means the target resolved outside every root — only possible
+        // under 完全访问 — and counts as outside (the preset allows it anyway).
         if let Ok(resolved) = path::resolve_ctx(ctx, path, Access::Read)
-            && resolved.root.access == qcode_core::task::RootAccess::ReadWrite
+            && resolved
+                .root
+                .is_some_and(|root| root.access == qcode_core::task::RootAccess::ReadWrite)
         {
             ApprovalClass::WriteInside
         } else {
@@ -335,8 +339,12 @@ impl Tool for EditFile {
             .get("path")
             .and_then(|value| value.as_str())
             .unwrap_or("");
+        // `None` means the target resolved outside every root — only possible
+        // under 完全访问 — and counts as outside (the preset allows it anyway).
         if let Ok(resolved) = path::resolve_ctx(ctx, path, Access::Read)
-            && resolved.root.access == qcode_core::task::RootAccess::ReadWrite
+            && resolved
+                .root
+                .is_some_and(|root| root.access == qcode_core::task::RootAccess::ReadWrite)
         {
             ApprovalClass::WriteInside
         } else {

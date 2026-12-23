@@ -24,6 +24,20 @@ const MAX_GREP_MATCHES: usize = 200;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const OUTPUT_LIMIT: usize = 32 * 1024;
 
+/// How one hit is named in the output: `@label/relative` inside a root, and the
+/// absolute path when 完全访问 let the walk land outside every root.
+fn display_entry(root: Option<&Root>, path: &Path) -> String {
+    match root {
+        Some(root) => display_in(root, path),
+        None => path.display().to_string(),
+    }
+}
+
+/// The directory a walk's relative paths are measured from.
+fn walk_base<'a>(root: Option<&'a Root>, resolved: &'a Path) -> &'a Path {
+    root.map_or(resolved, |root| root.path.as_path())
+}
+
 fn display_in(root: &Root, path: &Path) -> String {
     let relative = path.strip_prefix(&root.path).unwrap_or(path);
     if relative.as_os_str().is_empty() {
@@ -116,10 +130,10 @@ impl Tool for GlobTool {
             }
             let relative = entry
                 .path()
-                .strip_prefix(&resolved.root.path)
+                .strip_prefix(walk_base(resolved.root, &resolved.path))
                 .unwrap_or(entry.path());
             if matches_glob(&matcher, relative) {
-                matches.push(display_in(resolved.root, entry.path()));
+                matches.push(display_entry(resolved.root, entry.path()));
                 if matches.len() >= MAX_GLOB_RESULTS {
                     break;
                 }
@@ -210,7 +224,9 @@ impl Tool for GrepTool {
             }
 
             let path = entry.path();
-            let relative = path.strip_prefix(&resolved.root.path).unwrap_or(path);
+            let relative = path
+                .strip_prefix(walk_base(resolved.root, &resolved.path))
+                .unwrap_or(path);
             if glob_filter
                 .as_ref()
                 .is_some_and(|matcher| !matches_glob(matcher, relative))
@@ -236,7 +252,7 @@ impl Tool for GrepTool {
 
             let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text.lines().collect();
-            let display = display_in(resolved.root, path);
+            let display = display_entry(resolved.root, path);
 
             for (index, line) in lines.iter().enumerate() {
                 if !regex.is_match(line) {

@@ -310,7 +310,15 @@ impl Tool for RunShell {
         // so grants and write scope follow the task's actual working directory
         // instead of the directory qc happened to start from.
         let needs_roots = !ctx.roots.is_empty() || ctx.temp_dir.is_some();
-        let sandbox = if needs_roots {
+        // 完全访问：任务级预设把围栏整个拆掉，命令直接以原始 argv 运行。沙箱
+        // 配置仍在（`[sandbox] mode` 不变），只是这一次任务不消费它。
+        let sandbox: Arc<dyn Sandbox> = if ctx.preset.is_full_access() {
+            tracing::info!(
+                command = %args.command,
+                "run_shell under full access: no sandbox"
+            );
+            Arc::new(NoSandbox)
+        } else if needs_roots {
             // `run_shell` is the caller that needs the build caches: a build
             // inside the workspace writes to CARGO_HOME / ~/.cargo, and it may
             // write to the host /tmp. An MCP server explicitly does not (see

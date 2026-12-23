@@ -8,8 +8,192 @@
 //! answer `Deny` promptly. The engine distinguishes that from a human denial by
 //! checking the token afterwards, and records `cancelled` instead of `denied`.
 
+use std::time::Duration;
+
 use async_trait::async_trait;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
+
+use crate::event::ContentBlock;
+use crate::provider::{CompletionRequest, Message, Provider, Role, ToolSpec};
+
+/// 任务级审批策略：「自动审批」目录权限与「工作区可写」相同（全 roots 可写），
+/// 差别只在 Ask 决策的处理方式——先由 LLM 预审，安全则直接放行，危险才问询。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ApprovalMode {
+    /// 每次 Ask 都弹窗问询（现状）。
+    #[default]
+    Manual,
+    /// Ask 先交给 LLM 判断；安全直接放行，危险/失败/超时仍弹窗。
+    AutoJudge,
+}
+
+/// LLM 预审的结论。`Ask` 是兜底：判断失败、超时、取消、格式非法一律转人工问询，
+/// 绝不因为 LLM 故障而静默放行（fail-safe）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JudgeVerdict {
+    Allow { reason: String },
+    Ask { reason: String },
+}
+
+/// 审批预审器：在 `Approver` 弹窗之前，先判断一次操作是否真的需要人工。
+#[async_trait]
+pub trait ApprovalJudge: Send + Sync {
+    async fn judge(&self, request: &ApprovalRequest, cancel: CancellationToken) -> JudgeVerdict;
+}
+
+/// 用当前会话的 provider/model 做一次轻量判断（≤100 output tokens，无工具列表里
+/// 只有内部 `judge_approval` 一个结构化入口）。任何异常路径都返回 `Ask`。
+pub struct LlmApprovalJudge<'a> {
+    provider: &'a dyn Provider,
+    model: &'a str,
+    timeout: Duration,
+}
+
+impl<'a> LlmApprovalJudge<'a> {
+    pub fn new(provider: &'a dyn Provider, model: &'a str) -> Self {
+        Self {
+            provider,
+            model,
+            timeout: Duration::from_secs(15),
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+}
+
+#[async_trait]
+impl ApprovalJudge for LlmApprovalJudge<'_> {
+    async fn judge(&self, request: &ApprovalRequest, cancel: CancellationToken) -> JudgeVerdict {
+        let request = CompletionRequest {
+            model: self.model.to_string(),
+            system: qcode_i18n::tr("core.judge.system").to_string(),
+            messages: vec![Message {
+                role: Role::User,
+                blocks: vec![ContentBlock::Text {
+                    text: judge_prompt(request),
+                }],
+                tool_call_id: None,
+            }],
+            tools: vec![ToolSpec {
+                name: "judge_approval".to_string(),
+                description: qcode_i18n::tr("core.judge.tool_desc").to_string(),
+                parameters: json!({
+                    "type": "object",
+                    "properties": {
+                        "allow": { "type": "boolean" },
+                        "reason": {
+                            "type": "string",
+                            "description": qcode_i18n::tr("core.judge.reason_desc"),
+                        }
+                    },
+                    "required": ["allow", "reason"]
+                }),
+            }],
+            max_output_tokens: Some(100),
+        };
+        let verdict = tokio::select! {
+            biased;
+            _ = cancel.cancelled() => JudgeVerdict::Ask { reason: String::new() },
+            outcome = tokio::time::timeout(
+                self.timeout,
+                crate::engine::collect_stream(self.provider, request, &cancel, None),
+            ) => match outcome {
+                Ok(Ok(collected)) => parse_verdict(&collected),
+                _ => JudgeVerdict::Ask { reason: String::new() },
+            },
+        };
+        // 流被取消时 collect_stream 返回 cancelled 块；同样按 Ask 兜底。
+        verdict
+    }
+}
+
+/// 把一次待审操作的结构化信息拼成判断输入。只带事实，不含对话上下文。
+fn judge_prompt(request: &ApprovalRequest) -> String {
+    let mut lines = Vec::new();
+    lines.push(qcode_i18n::trp(
+        "core.judge.line_tool",
+        &[request.tool.as_str()],
+    ));
+    lines.push(qcode_i18n::trp(
+        "core.judge.line_summary",
+        &[request.summary.as_str()],
+    ));
+    lines.push(qcode_i18n::trp(
+        "core.judge.line_reason",
+        &[request.reason.as_str()],
+    ));
+    if let Some(argv) = &request.argv {
+        lines.push(qcode_i18n::trp("core.judge.line_argv", &[argv.as_str()]));
+    }
+    if let Some(cwd) = &request.cwd {
+        lines.push(qcode_i18n::trp("core.judge.line_cwd", &[cwd.as_str()]));
+    }
+    if let Some(scope) = request.requested_scope {
+        lines.push(qcode_i18n::trp("core.judge.line_scope", &[scope.label()]));
+    }
+    if let Some(justification) = &request.justification {
+        lines.push(qcode_i18n::trp(
+            "core.judge.line_justification",
+            &[justification.as_str()],
+        ));
+    }
+    lines.join("\n")
+}
+
+/// 解析判断结果：优先 `judge_approval` 工具调用，其次文本 JSON，最后 Ask 兜底。
+fn parse_verdict(collected: &crate::engine::Collected) -> JudgeVerdict {
+    for block in &collected.blocks {
+        if let ContentBlock::ToolCall {
+            name, arguments, ..
+        } = block
+            && name == "judge_approval"
+        {
+            return verdict_from_arguments(arguments);
+        }
+    }
+    for block in &collected.blocks {
+        if let ContentBlock::Text { text } = block
+            && let Some(value) = extract_json(text)
+        {
+            return verdict_from_arguments(&value);
+        }
+    }
+    JudgeVerdict::Ask {
+        reason: String::new(),
+    }
+}
+
+fn verdict_from_arguments(arguments: &Value) -> JudgeVerdict {
+    let allow = arguments.get("allow").and_then(Value::as_bool);
+    let reason = arguments
+        .get("reason")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    match allow {
+        Some(true) => JudgeVerdict::Allow { reason },
+        _ => JudgeVerdict::Ask { reason },
+    }
+}
+
+/// 容错提取文本里的 JSON（剥掉 ```json 围栏，截取首个 `{` 到末个 `}`）。
+fn extract_json(text: &str) -> Option<Value> {
+    let text = text
+        .trim()
+        .strip_prefix("```json")
+        .and_then(|rest| rest.strip_suffix("```"))
+        .map(str::trim)
+        .unwrap_or(text.trim());
+    let start = text.find('{')?;
+    let end = text.rfind('}')?;
+    serde_json::from_str(&text[start..=end]).ok()
+}
 
 #[derive(Debug, Clone)]
 pub struct ApprovalRequest {

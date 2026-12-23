@@ -71,6 +71,12 @@ pub struct App {
     /// Latest `budget_hint` of the session, for the budget-warning card
     /// (ADR-0060 §2.3).
     pub budget_hint: Option<BudgetHint>,
+    /// 自动审批放行计数：LLM 预审直接放行的 Ask 操作次数，状态栏展示。
+    /// 由 `approval_auto_allowed` 事件累加，回放时同样累加（可恢复）。
+    pub ai_allowed: u32,
+    /// 完全访问放行计数：任务处于完全访问时静默放行的 Ask 操作次数。
+    /// 由 `access_preset_allowed` 事件累加，回放时同样累加（可恢复）。
+    pub preset_allowed: u32,
     /// The step number of the event being applied; process blocks are grouped
     /// under it into `Turn::steps`. Zero for turn/session-level events.
     pub current_step: u32,
@@ -142,6 +148,8 @@ impl App {
             current_step: 0,
             goal: None,
             pending_goal: None,
+            ai_allowed: 0,
+            preset_allowed: 0,
         }
     }
 
