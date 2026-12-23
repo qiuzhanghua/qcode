@@ -204,6 +204,90 @@ impl Shell {
             .into_any_element()
     }
 
+    /// 「配置API KEY」弹窗：输入框 + 「存入钥匙串」。密钥只进系统钥匙串，与
+    /// 设置页 provider 编辑框同一条路径（`keychain_store` → `api_key_command`）。
+    pub(crate) fn render_auth_key_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(dialog) = self.auth_key_dialog.as_ref() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let (popover, border, foreground, muted, danger) = (
+            theme.popover,
+            theme.border,
+            theme.popover_foreground,
+            theme.muted_foreground,
+            rgb(0xe8463a),
+        );
+        let label = dialog.label.clone();
+        let input = dialog.input.clone();
+        let error = dialog.error.clone();
+        let mut body = div()
+            .w(px(440.0))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .rounded(px(10.0))
+            .bg(popover)
+            .border_1()
+            .border_color(border)
+            .p_4()
+            .text_color(foreground)
+            .child(qcode_i18n::trp(
+                "gui.auth.key_dialog_title",
+                &[label.as_str()],
+            ))
+            .child(
+                div()
+                    .text_size(sp(CAPTION_SIZE))
+                    .text_color(muted)
+                    .child(qcode_i18n::tr("gui.setup.editor.api_key_hint")),
+            )
+            .child(
+                Input::new(&input)
+                    .w_full()
+                    .aria_label(qcode_i18n::tr("ui.field.api_key")),
+            );
+        if let Some(error) = error {
+            body = body.child(
+                div()
+                    .text_size(sp(CAPTION_SIZE))
+                    .text_color(danger)
+                    .child(error),
+            );
+        }
+        let overlay = div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055));
+        let body = body.child(
+            div()
+                .flex()
+                .flex_row()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("cancel-auth-key")
+                        .label(qcode_i18n::tr("ui.action.cancel"))
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.close_auth_key_dialog(cx);
+                        })),
+                )
+                .child(
+                    Button::new("store-auth-key")
+                        .label(qcode_i18n::tr("gui.setup.editor.store_keychain"))
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.store_auth_key(window, cx);
+                        })),
+                ),
+        );
+        overlay.child(body).into_any_element()
+    }
+
     /// 全局搜索弹窗：输入框 + 灰线 + 会话/任务结果区 + 定时任务结果区。
     ///
     /// 同时按名称（子串、大小写不敏感）搜索会话与定时任务；点击结果关闭弹窗

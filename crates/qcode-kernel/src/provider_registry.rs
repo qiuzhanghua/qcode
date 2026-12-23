@@ -570,8 +570,34 @@ fn credential_state(
     profile: Option<&ProviderConfig>,
     default_env: Option<&str>,
 ) -> CredentialState {
+    credential_state_with_env(profile, default_env, &|key| std::env::var(key).ok())
+}
+
+/// One route's API-key credential state, with the environment lookup injected.
+///
+/// The directory reads the process environment; the main window's credential
+/// check passes its own lookup, so a test never depends on whichever keys the
+/// developer happens to have exported and a caller resolving keys another way
+/// (a probe, a snapshot) reuses the very same rules.
+pub fn route_credential_state(
+    config: &Config,
+    route: &str,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> CredentialState {
+    let default_env = catalog_entry(route)
+        .map(|entry| entry.api_key_env)
+        .or_else(|| crate::config::package_entry(route).map(|(_, pkg)| pkg.api_key_env));
+    credential_state_with_env(config.providers.get(route), default_env, env)
+}
+
+/// The rule behind [`credential_state`] and [`route_credential_state`].
+fn credential_state_with_env(
+    profile: Option<&ProviderConfig>,
+    default_env: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> CredentialState {
     let profile = profile.cloned().unwrap_or_default();
-    let env = profile
+    let name = profile
         .api_key_env
         .clone()
         .or_else(|| default_env.map(str::to_string))
@@ -583,11 +609,11 @@ fn credential_state(
     {
         return CredentialState::Configured;
     }
-    if env.is_empty() {
+    if name.is_empty() {
         return CredentialState::Keyless;
     }
-    match std::env::var(env) {
-        Ok(value) if !value.is_empty() => CredentialState::Configured,
+    match env(name.as_str()) {
+        Some(value) if !value.is_empty() => CredentialState::Configured,
         _ => CredentialState::Missing,
     }
 }

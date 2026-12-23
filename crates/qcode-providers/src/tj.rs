@@ -58,8 +58,10 @@ pub struct TjTokens {
 }
 
 impl TjTokens {
-    /// `pub(crate)`：OAuth2 统一认证的 token 有效性判定复用。
-    pub(crate) fn is_valid(&self, now: u64) -> bool {
+    /// 有效性判定：有 access token 且未过期（`expires_at == 0` 表示未知，按有效
+    /// 处理）。公开给 GUI 的凭证检查用（打开 qcode / 切 provider / 切对话时判定
+    /// token 是否需要刷新），OAuth2 统一认证的 token 记录也是这个结构。
+    pub fn is_valid(&self, now: u64) -> bool {
         !self.access_token.is_empty() && (self.expires_at == 0 || now < self.expires_at)
     }
 
@@ -328,6 +330,26 @@ impl TjProvider {
     /// token 直接返回，不重复弹登录页。
     pub async fn login(&self) -> Result<(), ProviderError> {
         self.ensure_token().await.map(|_| ())
+    }
+
+    /// 只刷新 token：用存盘的 `refresh_token` 换一对新 token 并落盘，**不打开
+    /// 登录页、不落到授权码流程**。主界面检测到 token 过期时的自动刷新走这条
+    /// 路径；没有 `refresh_token` 或刷新被拒都返回 `Err`，由调用方弹卡片让用户
+    /// 手动登录。
+    pub async fn refresh(&self) -> Result<(), ProviderError> {
+        let stored = self.store.load().unwrap_or_default();
+        if stored.refresh_token.is_empty() {
+            return Err(ProviderError::Auth(
+                qcode_i18n::tr("provider.tj.not_signed_in").to_string(),
+            ));
+        }
+        let fresh = self
+            .auth
+            .refresh(&stored.refresh_token)
+            .await
+            .map_err(ProviderError::Auth)?;
+        self.store.save(&fresh).map_err(ProviderError::Auth)?;
+        Ok(())
     }
 
     /// 主界面「太极内网登录」按钮用的路径：**先无条件刷新**（有

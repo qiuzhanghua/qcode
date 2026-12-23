@@ -359,6 +359,11 @@ pub fn run(
                 // because a minimized window never reaches a render.
                 shell.update(cx, |shell, cx| shell.start_poll_ticker(cx));
 
+                // 打开 qcode 的第一件事：确认当前选中的 provider 有可用的凭证
+                // （缺 API 密钥 / token 失效时在输入框位置弹卡片）。切 provider
+                // 与切对话各有一处同样的检查（`switch_model` / `resume`）。
+                shell.update(cx, |shell, cx| shell.check_provider_auth(cx));
+
                 // 没有托盘时这条循环本来不必存在（关窗即退出，`minimize_on_close`
                 // 为假）。但单实例激活（ADR-0084）要有人把请求变成「把窗口拿到
                 // 前台」，而那是同一条队列——所以只要有 `single` 就得跑。没有托盘

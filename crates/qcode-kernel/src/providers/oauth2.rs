@@ -127,6 +127,20 @@ pub fn login(
     block_on_token_op(provider.login())
 }
 
+/// 只刷新 token：用存盘的 `refresh_token` 换一对新 token 并落盘，**不打开登录
+/// 页、不落到完整登录流程**。主界面在打开 / 切 provider / 切对话时检测到 token
+/// 过期，自动刷新走这条路径；没有 `refresh_token` 或刷新被拒都返回 Err（界面
+/// 据此弹卡片让用户手动登录）。阻塞调用（内部起 current-thread tokio runtime），
+/// GUI 应在 worker 线程执行。
+pub fn refresh(
+    store_path: &std::path::Path,
+    settings: qcode_providers::OAuth2AuthSettings,
+) -> Result<(), String> {
+    // 回调只在需要打开登录页时有意义；`OAuth2Provider::refresh` 不会用到它。
+    let provider = oauth2_provider(store_path, settings, std::sync::Arc::new(|_| None))?;
+    block_on_token_op(provider.refresh())
+}
+
 /// 主界面「OAuth2 登录」按钮：先无条件刷新 token，刷新失败再走完整登录流程。
 /// 与 `login`（本地 token 有效就幂等返回）不同：401 时本地 token 可能仍未过期，
 /// 必须真的换一次。阻塞调用（内部起 current-thread tokio runtime），GUI 应在

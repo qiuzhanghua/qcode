@@ -291,6 +291,28 @@ gui:
       en: "cannot apply settings: %{0} (still using the previous kernel)"
       zh-CN: "应用设置失败：%{0}（仍在用上一个内核）"
 
+  # 主界面的凭证卡片与「配置API KEY」弹窗（`auth.rs` / `render/main.rs`）：
+  # 打开 qcode、切 provider、切对话时检查当前选中的 provider —— 缺 API 密钥
+  # 是红标题卡片，太极内网 / OAuth2 的 token 无效是黄标题卡片。
+  auth:
+    key_title:
+      en: API key missing
+      zh-CN: 缺少 API 密钥
+    key_body:
+      en: "The current provider %{0} has no API key. Configure one to start chatting."
+      zh-CN: "当前提供方 %{0} 还没有 API 密钥，配置后才能开始对话。"
+    configure_key:
+      en: Configure API key
+      zh-CN: 配置API KEY
+    token_title:
+      en: Sign-in expired
+      zh-CN: 登录状态失效
+    token_body:
+      en: "The sign-in for %{0} is missing or has expired. Sign in again to continue."
+      zh-CN: "当前提供方 %{0} 未登录或登录已过期，请重新登录。"
+    key_dialog_title:
+      en: "Configure the API key for %{0}"
+      zh-CN: "为 %{0} 配置 API 密钥"
   # 主区（`render/main.rs`）：状态栏、审批/提问面板、超限提示、覆盖层。
   main:
     # 主窗口的原生标题（任务栏缩略图 / Alt-Tab 显示；自绘标题栏里不展示）。

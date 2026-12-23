@@ -2190,6 +2190,146 @@ impl Shell {
                         }),
                     )
                     .children(
+                        // 凭证卡片（打开 qcode / 切 provider / 切对话时检查）：
+                        // 缺 API 密钥是红标题 + 「配置API KEY」，太极内网 /
+                        // OAuth2 的 token 无效是黄标题 + 「登录」。只在没有别的
+                        // 前台卡片时显示（与下面的卡片同一列、同一形状）。
+                        self.auth_card
+                            .clone()
+                            .filter(|_| front.is_none())
+                            .map(|card| {
+                                use crate::auth::{AuthCardKind, TokenKind};
+                                let (title_color, title) = match card.kind {
+                                    AuthCardKind::MissingKey => (
+                                        rgb(0xe8463a),
+                                        qcode_i18n::tr("gui.auth.key_title").to_string(),
+                                    ),
+                                    AuthCardKind::InvalidToken(_) => (
+                                        rgb(0xfacc15),
+                                        qcode_i18n::tr("gui.auth.token_title").to_string(),
+                                    ),
+                                };
+                                let body = match card.kind {
+                                    AuthCardKind::MissingKey => qcode_i18n::trp(
+                                        "gui.auth.key_body",
+                                        &[card.label.as_str()],
+                                    ),
+                                    AuthCardKind::InvalidToken(_) => qcode_i18n::trp(
+                                        "gui.auth.token_body",
+                                        &[card.label.as_str()],
+                                    ),
+                                };
+                                div()
+                                    .w(relative(0.9))
+                                    .mx_auto()
+                                    .rounded_t(px(10.0))
+                                    .border_1()
+                                    .border_color(border)
+                                    .bg(rgb(0xffffff))
+                                    .flex()
+                                    .flex_col()
+                                    .child(
+                                        div()
+                                            .rounded_tl(px(10.0))
+                                            .rounded_tr(px(10.0))
+                                            .bg(title_color)
+                                            .px_3()
+                                            .py_1()
+                                            .flex()
+                                            .flex_row()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .text_size(sp(16.0))
+                                                    .line_height(sp(26.0))
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(rgb(0x000000))
+                                                    .child(title),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .px_3()
+                                            .pb_2()
+                                            .flex()
+                                            .flex_col()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_size(sp(15.0))
+                                                    .line_height(sp(24.0))
+                                                    .text_color(rgb(0x000000))
+                                                    .child(body),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .flex_row()
+                                                    .justify_end()
+                                                    .gap_2()
+                                                    .child(match card.kind {
+                                                        AuthCardKind::MissingKey => {
+                                                            Button::new("configure-auth-key")
+                                                                .label(qcode_i18n::tr(
+                                                                    "gui.auth.configure_key",
+                                                                ))
+                                                                .on_click(cx.listener(
+                                                                    |this, _, window, cx| {
+                                                                        this.open_auth_key_dialog(
+                                                                            window, cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                        }
+                                                        AuthCardKind::InvalidToken(TokenKind::Tj) => {
+                                                            Button::new("auth-card-tj-login")
+                                                                .label(
+                                                                    crate::shell::auth::login_button_label(
+                                                                        TokenKind::Tj,
+                                                                        self.tj_login_pending,
+                                                                    ),
+                                                                )
+                                                                .disabled(self.tj_login_pending)
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _window, cx| {
+                                                                        this.auth_card_tj_login(cx);
+                                                                    },
+                                                                ))
+                                                        }
+                                                        AuthCardKind::InvalidToken(
+                                                            TokenKind::OAuth2,
+                                                        ) => {
+                                                            Button::new("auth-card-oauth2-login")
+                                                                .label(
+                                                                    crate::shell::auth::login_button_label(
+                                                                        TokenKind::OAuth2,
+                                                                        self.oauth2_login_pending,
+                                                                    ),
+                                                                )
+                                                                .disabled(self.oauth2_login_pending)
+                                                                .on_click(cx.listener(
+                                                                    |this, _, _window, cx| {
+                                                                        this.auth_card_oauth2_login(
+                                                                            cx,
+                                                                        );
+                                                                    },
+                                                                ))
+                                                        }
+                                                    })
+                                                    .child(
+                                                        Button::new("dismiss-auth-card")
+                                                            .label(qcode_i18n::tr("gui.main.close"))
+                                                            .on_click(cx.listener(
+                                                                |this, _, _window, cx| {
+                                                                    this.dismiss_auth_card(cx);
+                                                                },
+                                                            )),
+                                                    ),
+                                            ),
+                                    )
+                            }),
+                    )
+                    .children(
                         // 报错提示：同款卡片，红色 title，单「关闭」按钮。当前
                         // provider 是太极内网 / OAuth2 统一认证、报错又是「未登录」
                         // 的 401 时，旁边多一个「登录」按钮（点击先刷新、失败再登录）。
@@ -2400,9 +2540,9 @@ impl Shell {
                             }),
                     )
                     .when(
-                        // 前端无卡时输入框正常显示；有卡（任意一张）时输入框
-                        // 隐藏，卡片落在输入框处。
-                        front.is_none(),
+                        // 前端无卡时输入框正常显示；有卡（任意一张，含凭证
+                        // 卡片）时输入框隐藏，卡片落在输入框处。
+                        front.is_none() && self.auth_card.is_none(),
                         |this| {
                             this.child(
                                 div()

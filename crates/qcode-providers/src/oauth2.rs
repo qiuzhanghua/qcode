@@ -264,6 +264,26 @@ impl OAuth2Provider {
         self.ensure_token().await.map(|_| ())
     }
 
+    /// 只刷新 token：用存盘的 `refresh_token` 换一对新 token 并落盘，**不打开
+    /// 登录页、不落到完整登录流程**（主界面检测到 token 过期时的自动刷新）。
+    /// 没有 `refresh_token` 或刷新被拒都返回 `Err`，由调用方弹卡片让用户手动
+    /// 登录。
+    pub async fn refresh(&self) -> Result<(), ProviderError> {
+        let stored = self.store.load().unwrap_or_default();
+        if stored.refresh_token.is_empty() {
+            return Err(ProviderError::Auth(
+                qcode_i18n::tr("provider.oauth2.not_signed_in").to_string(),
+            ));
+        }
+        let fresh = self
+            .auth
+            .refresh(&stored.refresh_token)
+            .await
+            .map_err(ProviderError::Auth)?;
+        self.store.save(&fresh).map_err(ProviderError::Auth)?;
+        Ok(())
+    }
+
     /// 先无条件刷新（有 `refresh_token` 才试），失败再走完整登录流程。与
     /// [`Self::login`] 的区别同 tj：`login` 在本地 token 未过期时短路，401 时
     /// 点了等于没点，这里必须真的换一次。

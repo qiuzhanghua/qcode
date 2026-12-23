@@ -201,6 +201,7 @@ impl Render for Shell {
                                 return;
                             }
                             let open = shell.rename_task.is_some()
+                                || shell.auth_key_dialog.is_some()
                                 || shell.pending_root_delete.is_some()
                                 || shell.pending_task_delete.is_some()
                                 || shell.task_menu.is_some()
@@ -218,6 +219,7 @@ impl Render for Shell {
                                 || shell.update_check.is_some();
                             if open {
                                 shell.rename_task = None;
+                                shell.auth_key_dialog = None;
                                 shell.pending_root_delete = None;
                                 shell.pending_task_delete = None;
                                 shell.task_menu = None;
@@ -407,6 +409,8 @@ impl Render for Shell {
             .child(self.render_quit_dialog(cx))
             .child(self.render_about_dialog(cx))
             .child(self.render_update_check_dialog(cx))
+            // 「配置API KEY」弹窗：主界面凭证卡片上的入口。
+            .child(self.render_auth_key_dialog(cx))
             // 运行记录单条的详情浮窗（定时详情页里的「执行列表」项点击弹出）。
             .child(self.render_schedule_log_detail(cx))
             // 搜索弹窗放最后：盖在所有弹窗之上。

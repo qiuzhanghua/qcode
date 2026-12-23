@@ -15109,3 +15109,93 @@ MCP 模板同一套机制。不写进用户的 `~/.config/qcode/skills/`：产�
 - 不改 `--yes`（`AutoApprove`）语义；完全访问下它是空操作
 - 定时任务不默认继承完全访问（与 `SANDBOX-MODE.md §2.5` fail-closed 一致）
 - TUI / CLI 暂不加切换入口
+
+## ADR-0118：主界面在打开 / 切 provider / 切对话三处检查凭证——缺密钥弹红卡、缺 token 弹黄卡（2026-12-23）
+
+**状态**：已实施（2026-12-23）。
+
+### 背景
+
+主界面此前只在下发消息之后才知道凭证缺失：`resolve` 报 `MissingKey`，或者太极
+内网 / OAuth2 拿到 401，才出现一条报错横幅（横幅上的「登录」按钮也要等 401 才
+出现）。用户打开窗口时看到的是一份能打字的输入框，直到第一条消息失败才知道
+「没配密钥」或「没登录」。
+
+### §1 三个时机、一份判定
+
+`qcode_gui::auth::check_provider_auth(config_path, provider, env, now)` 是唯一
+判定入口，结论是 `Ready` / `MissingKey` / `MissingToken` / `ExpiredToken`：
+
+- **认证方式**按 `config::resolve` 的 `auth_mode` 同序判定：`providers.<route>.oauth2`
+  存在 → OAuth2 统一认证；`tj` 路由 → 太极内网；其余走 API 密钥。
+- **密钥有无**走 `provider_registry::route_credential_state`，与设置页「设为默认」、
+  主界面模型菜单同一个口径：配了 `api_key_command`（钥匙串）或 env 已导出 →
+  Configured，env 名为空 → Keyless（本地 Ollama 一类），否则 Missing。判定里
+  **不运行** `api_key_command`——理由与设置页 `search_usable` 相同：检查不该有
+  弹钥匙串授权框的副作用。
+- **token 有效性**读与 config.toml 同目录的 `tj_auth.json` / `oauth2_auth.json`
+  （设置页「登录」按钮写的是同一份），`expires_at == 0` 按有效处理（沿用
+  `TjTokens::is_valid`）。读不出来的 token 文件按「没有 token」处理。
+
+判定看过 `env` 与 `now` 两个参数：生产路径喂进程环境与当前时间，测试喂假环境
+（0.23.2 的教训：同一条用例不该因为开发机导出了某个 key 就绿）。
+
+检查跑在三处，缺一处就会留下「切过去之后卡片不在」的洞：
+
+1. 打开 qcode：窗口起来、常驻 ticker 起了之后（`run.rs`）；
+2. 切 provider：`switch_model`；
+3. 切对话：`resume`。
+
+另加 `apply_rebuild`：设置保存后引擎会换（provider 可能也换了，密钥 / 登录态可能
+刚配好），重建完成时再判一次，卡片随之出现或收掉。
+
+### §2 卡片：红标题缺密钥、黄标题 token 无效
+
+- **缺 API 密钥**：红标题（`0xe8463a`，与报错横幅同色），按钮「配置API KEY」/
+  「关闭」。
+- **太极内网 / OAuth2 的 token 缺失或刷新失败**：黄标题（`0xfacc15`，与预算预告卡
+  同色），按钮「登录」/「关闭」。两类认证的登录按钮文字不同
+  （`gui.main.tj_login` / `gui.main.oauth2_login`，进行中各有 `_pending` 一句）。
+
+卡片是**窗口级**状态（`Shell.auth_card`），不随任务切换重置：它说的是「当前选中
+的 provider 现在能不能用」，与哪个会话无关。它只在没有别的前台卡片时显示
+（`front.is_none()`），显示时输入框让位（composer 的门也加
+`auth_card.is_none()`），与 composer 的其他卡片同列同形。
+
+「关闭」只收起卡片，**不记住忽略**：下次切 provider / 切对话 / 重开再判一次。
+
+### §3 过期先刷新，刷新失败才弹卡
+
+`ExpiredToken` 不立刻弹卡。`auth::refresh_token` 在 worker 线程跑（reqwest 需要
+tokio reactor，GPUI executor 不是），调 `qcode-kernel` 新增的 `tj::refresh` /
+`oauth2::refresh`：**只用存盘的 `refresh_token` 换新并落盘，不打开登录页、不落到
+授权码流程**。结果经 channel 回报、前台轮询（与两个登录按钮同款模式）：
+
+- 刷新成功 → 卡片不弹，继续用；
+- 刷新失败（没有 `refresh_token`、被拒、配置读不出来）→ 弹卡片，用户点「登录」
+  走既有的 `tj::refresh_or_login` / `oauth2::refresh_or_login` 全流程（成功写一条
+  状态提示、失败把原因写进 401 横幅，与从前一致）。
+
+为此 `qcode-providers` 新增 `TjProvider::refresh` / `OAuth2Provider::refresh`，并把
+`TjTokens::is_valid` 由 `pub(crate)` 放开为 `pub`（GUI 侧判定是否过期要用）。
+`tj::refresh` 与 `oauth2::refresh` 给 provider 传的是「永不回答」的授权回调：刷新
+路径本来就不该用到它，用到就说明走错了分支。
+
+### §4 「配置API KEY」弹窗与设置页同一条路径
+
+弹窗只有输入框 +「存入钥匙串」+「取消」：`setup::keychain_store` 把密钥写进系统
+凭据库，`config_edit::set_provider_key_command` 把读取命令落进
+`providers.<route>.api_key_command`——与设置页 provider 编辑框的「存入钥匙串」是
+同一对调用。密钥不进 config.toml，也不在界面上留痕（输入框随弹窗一起丢弃）。
+
+存成功即关弹窗、清卡片并重新检查一次（`api_key_command` 已是这条路由的密钥来源）。
+写盘还会触发 config watch，下次重建后端用上的就是刚存的钥匙串命令。
+
+### 不做
+
+- 不在检查里运行 `api_key_command`（会弹钥匙串授权框）
+- 不记住「关闭」（忽略只活到下次切 provider / 切对话 / 重开）
+- 不给 CLI / TUI 加同样的卡片
+- 不改 `ProviderRegistry::list_configurable_providers` 里太极 / OAuth2 的存储路径
+  （仍读 `default_tj_store()`）
+- 不改登录流程本身与 401 横幅的既有行为

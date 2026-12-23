@@ -51,6 +51,17 @@ pub(crate) struct AboutSummary {
     pub(crate) counts: String,
 }
 
+/// 主界面「配置API KEY」弹窗的状态：密钥只进系统钥匙串，不进 config.toml
+/// （与设置页 provider 编辑框的 `__key` 输入框同一条路径）。
+pub(crate) struct AuthKeyDialog {
+    pub(crate) provider: String,
+    /// 展示用名字（卡片上用过的同一个 label）。
+    pub(crate) label: String,
+    pub(crate) input: Entity<InputState>,
+    /// 存入失败的原因（密钥为空、凭据库写失败、config 写失败），显示在弹窗内。
+    pub(crate) error: Option<String>,
+}
+
 /// 「检查更新」弹窗的内容。
 pub(crate) enum UpdateCheckState {
     /// 本地与远程版本一致：只展示当前版本。
@@ -314,6 +325,16 @@ pub(crate) struct Shell {
     /// 主界面「太极内网登录」按钮：登录流程在 worker 线程跑，`Some` = 进行中
     /// （按钮禁用，防止连点）。
     pub(crate) tj_login_pending: bool,
+    /// 主界面凭证卡片（缺 API 密钥红标题 / token 无效黄标题）：`Some` = 卡片
+    /// 显示中。窗口级而不是任务级——它说的是「当前选中的 provider 现在能不能
+    /// 用」，与哪个会话无关，切任务时由 `check_provider_auth` 重新判定。
+    pub(crate) auth_card: Option<crate::auth::AuthCard>,
+    /// 「配置API KEY」弹窗：`Some` = 弹窗打开中。
+    pub(crate) auth_key_dialog: Option<AuthKeyDialog>,
+    /// 过期 token 的后台刷新正在进行（切 provider / 切对话时避免重复起线程）。
+    pub(crate) auth_refresh_pending: bool,
+    /// 刷新结果通道（worker → 主线程轮询），与两个登录按钮同款模式。
+    pub(crate) auth_refresh_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// 登录结果通道（worker → 主线程轮询），与设置页 `login_tj` 同款模式。
     pub(crate) tj_login_rx: Option<std::sync::mpsc::Receiver<Result<(), String>>>,
     /// 主界面「OAuth2 登录」按钮：同款模式（`Some` = 进行中）。
@@ -326,6 +347,7 @@ pub(crate) struct Shell {
     pub(crate) goal_open: bool,
 }
 
+pub(crate) mod auth;
 mod commands;
 pub(crate) mod daemon;
 mod routing;
@@ -618,6 +640,12 @@ impl Shell {
             settings_window: None,
             settings_hwnd: None,
             tj_login_pending: false,
+            // 凭证卡片的第一次检查在窗口起来之后（`run.rs` 建好 Shell 就调
+            // `check_provider_auth`），这里只给空初值。
+            auth_card: None,
+            auth_key_dialog: None,
+            auth_refresh_pending: false,
+            auth_refresh_rx: None,
             tj_login_rx: None,
             oauth2_login_pending: false,
             oauth2_login_rx: None,
@@ -1484,6 +1512,9 @@ impl Shell {
                 if let Some(model) = self.backend.model() {
                     self.ui.app.status.model = model;
                 }
+                // 设置保存后引擎会换（provider 可能也换了，密钥/登录态可能刚配
+                // 好）：重建完成时再检查一次，卡片随之出现或收掉。
+                self.check_provider_auth(cx);
                 if let Some(sandbox) = self.backend.sandbox() {
                     self.ui.app.sandbox = sandbox;
                 }
@@ -1591,6 +1622,9 @@ impl Shell {
             self.backend.set_model(provider.clone(), model.clone());
             self.ui.app.status.provider = provider.clone();
             self.ui.app.status.model = model.clone();
+            // 换了 provider 就再确认一次凭证：新 provider 可能还没有密钥 /
+            // 登录态。写盘（默认模型）在下面，与这次检查无关。
+            self.check_provider_auth(cx);
             // 只持久化配置里真实存在的 route：模型菜单的兜底组（恢复的会话 /
             // 命令行传入）可能不在 providers 里，写一个不存在的默认会让整份
             // 配置 resolve 失败、主界面退化成 unconfigured。

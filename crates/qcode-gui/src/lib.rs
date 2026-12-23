@@ -10,6 +10,7 @@
 pub mod approvals;
 pub mod arbiter;
 mod attachments;
+pub(crate) mod auth;
 pub mod backend;
 pub mod copy_text;
 pub mod dormant;

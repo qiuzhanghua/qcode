@@ -297,6 +297,9 @@ impl Shell {
         // 就一直挂着；队列快照与失败提示也一样，切进来就是对的，不必等下一
         // 个 ticker 帧。
         self.adopt_dormant(&id);
+        // 切对话同样重新确认一次凭证：卡片是窗口级的，但判定跟着「当前选中
+        // 的 provider」走，切过来这一眼也要看到它。
+        self.check_provider_auth(cx);
         // The engine's `SessionChanged` also lands here, but the parked path
         // installs the view without waiting for it; write the preference now so
         // a switch that never reaches `poll` is still remembered.
