@@ -10,9 +10,17 @@ impl Drop for TurnTemp {
 }
 
 /// How many consecutive rounds may repeat the exact same tool call before the
-/// turn is stopped. Ten is enough to catch a loop while leaving room for
-/// deliberate retries.
-pub(crate) const MAX_IDENTICAL_ROUNDS: u32 = 10;
+/// turn is stopped. Four catches a real loop before it burns many round trips
+/// while still leaving room for deliberate retries.
+pub(crate) const MAX_IDENTICAL_ROUNDS: u32 = 4;
+
+/// Consecutive rounds where every call returned no matches, empty output or an
+/// error before the engine injects a strategy reminder.
+pub(crate) const REMINDER_STALL_ROUNDS: u32 = 3;
+
+/// Consecutive stalled rounds after which the turn is stopped even when each
+/// round used different arguments (the `grep` probing loop).
+pub(crate) const MAX_STALLED_ROUNDS: u32 = 8;
 
 /// Output budget the summarizer gets. Reasoning models spend this budget on
 /// reasoning *first* and then stop with `MaxTokens`, so a small number here
@@ -76,13 +84,32 @@ rejected automatically. Do not request sandbox escalation (do not set \
 using only actions that are allowed without approval. If you cannot proceed \
 without approval, state exactly what needs a human instead of retrying.";
 
-/// Guards against a model that keeps asking for the same call.
+/// What the progress tracker wants the loop to do after a batch's results.
+pub(crate) enum ProgressAction {
+    Continue,
+    /// Inject an ephemeral reminder into the next request (never logged).
+    Remind(String),
+    /// Stalled with no new information; stop the turn.
+    Stop {
+        tool: String,
+        rounds: u32,
+    },
+}
+
+/// Guards against a model that keeps asking for the same call or keeps probing
+/// with different arguments that all fail to produce a result.
 ///
-/// Compares *consecutive rounds* by name+arguments: a retry with different
-/// arguments is progress, the same call ten times is not.
+/// Two independent signals:
+/// - consecutive identical round signatures, caught before the calls run;
+/// - consecutive rounds where every call returned no matches, empty output or
+///   an error, tracked from the results. Three such rounds add a reminder, and
+///   eight stop the turn.
 pub(crate) struct ProgressGuard {
     signature: Option<String>,
     repeats: u32,
+    stalled_tool: Option<String>,
+    stalled_rounds: u32,
+    reminder_fired: bool,
 }
 
 impl ProgressGuard {
@@ -90,6 +117,9 @@ impl ProgressGuard {
         Self {
             signature: None,
             repeats: 0,
+            stalled_tool: None,
+            stalled_rounds: 0,
+            reminder_fired: false,
         }
     }
 
@@ -105,6 +135,64 @@ impl ProgressGuard {
             self.repeats = 0;
         }
         None
+    }
+
+    /// Observes one executed batch. Any useful result resets the stall streak;
+    /// a batch where every call was a zero-match/empty/failure counts toward it.
+    pub(crate) fn observe_results(&mut self, outcomes: &[ToolOutcome]) -> ProgressAction {
+        if outcomes.is_empty() {
+            return ProgressAction::Continue;
+        }
+        if outcomes
+            .iter()
+            .any(|outcome| outcome.kind == ToolOutcomeKind::Ok)
+        {
+            self.stalled_tool = None;
+            self.stalled_rounds = 0;
+            self.reminder_fired = false;
+            return ProgressAction::Continue;
+        }
+        let mut names: Vec<&str> = outcomes
+            .iter()
+            .map(|outcome| outcome.tool.as_str())
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        let tool = names.join("+");
+        if self.stalled_tool.as_deref() == Some(tool.as_str()) {
+            self.stalled_rounds += 1;
+        } else {
+            self.stalled_tool = Some(tool.clone());
+            self.stalled_rounds = 1;
+            self.reminder_fired = false;
+        }
+        if self.stalled_rounds >= MAX_STALLED_ROUNDS {
+            return ProgressAction::Stop {
+                tool,
+                rounds: self.stalled_rounds,
+            };
+        }
+        if self.stalled_rounds >= REMINDER_STALL_ROUNDS && !self.reminder_fired {
+            self.reminder_fired = true;
+            return ProgressAction::Remind(stall_reminder(&tool));
+        }
+        ProgressAction::Continue
+    }
+}
+
+fn stall_reminder(tool: &str) -> String {
+    if tool.split('+').all(|name| name == "grep" || name == "glob") {
+        format!(
+            "The last several `{tool}` calls returned no matches with different patterns. \
+             Before retrying, verify the search root and ignore rules, simplify to a shorter \
+             literal, or inspect the enclosing file/directory directly."
+        )
+    } else {
+        format!(
+            "The last several `{tool}` calls failed or returned no results. Stop retrying \
+             the same approach: check the errors and paths, and switch to a different tool \
+             or strategy."
+        )
     }
 }
 
@@ -267,6 +355,7 @@ where
 
     let mut turns = 0;
     let mut progress = ProgressGuard::new();
+    let mut batch_hints = super::tools::BatchHints::new();
     let mut total_usage = Usage::default();
     let mut total_cost = 0.0;
     let mut hint_sent = false;
@@ -879,6 +968,7 @@ where
         // Capture the pre-image of everything these writers are about to touch,
         // before they touch it. A snapshot failure must not fail the turn: the
         // write still has to happen.
+        let mut shell_snapshot = None;
         if let Some(snapshots) = ctx.snapshots {
             // Snapshots are `<relative path>` keyed, so the base must be the one
             // `restore` writes back into: the session's primary root. Using
@@ -892,44 +982,7 @@ where
                 .primary_root()
                 .map(|root| root.path.as_path())
                 .unwrap_or(options.cwd.as_path());
-            // The cap is charged per turn, so one turn's several shell commands
-            // report it once instead of once per call.
-            let mut capped_reported = false;
             for call in &calls {
-                // A shell command can write anywhere, so guessing paths from the
-                // command line would lose files. When enabled, copy the tree.
-                if call.name == "run_shell" && snapshots.shell_enabled() {
-                    match snapshots.snapshot_tree(options.session_id, turns, snapshot_root) {
-                        // The cap is per turn, so report it once per turn. A turn
-                        // that was already full adds nothing: saying "hit its cap"
-                        // there reads like a new truncation and repeats forever on
-                        // turns recorded before toolchain caches were skipped.
-                        Ok(report) if report.capped => {
-                            if !capped_reported {
-                                capped_reported = true;
-                                if report.added_bytes > 0 {
-                                    tracing::warn!(
-                                        files = report.files,
-                                        bytes = report.bytes,
-                                        "workspace snapshot hit its size cap; rollback may be \
-                                         partial"
-                                    );
-                                } else {
-                                    tracing::debug!(
-                                        files = report.files,
-                                        bytes = report.bytes,
-                                        "workspace snapshot for this turn is already at its size \
-                                         cap; nothing added"
-                                    );
-                                }
-                            }
-                        }
-                        Ok(_) => {}
-                        Err(error) => {
-                            tracing::warn!(%error, "cannot snapshot the workspace before run_shell")
-                        }
-                    }
-                }
                 let paths = crate::snapshot::write_hints(&call.name, &call.arguments);
                 if paths.is_empty() {
                     continue;
@@ -944,9 +997,21 @@ where
                     );
                 }
             }
+            // A shell command can write anywhere, so guessing paths from the
+            // command line would lose files. When enabled, copy the tree in the
+            // background: read-only calls in this batch run while the walk is in
+            // progress, and `run_shell` waits for it right before it starts.
+            if snapshots.shell_enabled() && calls.iter().any(|call| call.name == "run_shell") {
+                shell_snapshot = Some(super::tools::ShellSnapshot::start(
+                    snapshots.clone(),
+                    options.session_id.to_string(),
+                    turns,
+                    snapshot_root.to_path_buf(),
+                ));
+            }
         }
 
-        if execute_calls(
+        let (cancelled, outcomes) = execute_calls(
             &ctx,
             &tool_context,
             &mut writer,
@@ -955,10 +1020,12 @@ where
             &mut todos,
             &mut total_usage,
             &mut total_cost,
+            &mut batch_hints,
+            shell_snapshot,
             &mut on_event,
         )
-        .await?
-        {
+        .await?;
+        if cancelled {
             return finish(
                 &mut writer,
                 TurnStatus::Cancelled,
@@ -972,6 +1039,43 @@ where
                 None,
                 &mut on_event,
             );
+        }
+        match progress.observe_results(&outcomes) {
+            ProgressAction::Continue => {}
+            ProgressAction::Remind(text) => {
+                // Context only: sits after the tool messages so it cannot split
+                // the batch, and is never written to the event log.
+                messages.push(Message {
+                    role: Role::User,
+                    blocks: vec![ContentBlock::Text { text }],
+                    tool_call_id: None,
+                });
+            }
+            ProgressAction::Stop { tool, rounds } => {
+                let message = format!(
+                    "no progress: `{tool}` returned no matches or failed {rounds} rounds in a \
+                     row without a successful result; stopping. Change the approach, raise \
+                     [agent] max_turns, or send a different instruction"
+                );
+                writer.append(
+                    EventKind::Error(ErrorEvent {
+                        kind: "no_progress".to_string(),
+                        message,
+                        retryable: false,
+                    }),
+                    &mut on_event,
+                )?;
+                writer.append(
+                    EventKind::TurnEnded(TurnEnded {
+                        status: TurnStatus::Failed,
+                        usage: total_usage.clone(),
+                        cost_usd: total_cost,
+                        pause: None,
+                    }),
+                    &mut on_event,
+                )?;
+                return Err(EngineError::NoProgress { tool, rounds });
+            }
         }
     }
 }

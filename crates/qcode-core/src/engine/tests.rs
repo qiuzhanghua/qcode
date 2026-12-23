@@ -6,16 +6,10 @@ fn identical_rounds_are_caught_but_different_ones_reset() {
     assert_eq!(guard.observe("a"), None);
     assert_eq!(guard.observe("a"), None);
     assert_eq!(guard.observe("a"), None);
-    assert_eq!(guard.observe("a"), None);
-    assert_eq!(guard.observe("a"), None);
-    assert_eq!(guard.observe("a"), None);
-    assert_eq!(guard.observe("a"), None);
-    assert_eq!(guard.observe("a"), None);
-    assert_eq!(guard.observe("a"), None);
     assert_eq!(
         guard.observe("a"),
-        Some(10),
-        "the tenth identical round stops"
+        Some(MAX_IDENTICAL_ROUNDS),
+        "the fourth identical round stops"
     );
 
     let mut guard = ProgressGuard::new();
@@ -23,19 +17,85 @@ fn identical_rounds_are_caught_but_different_ones_reset() {
     assert_eq!(guard.observe("b"), None, "a different call is progress");
     assert_eq!(guard.observe("b"), None);
     assert_eq!(guard.observe("b"), None);
-    assert_eq!(guard.observe("b"), None);
-    assert_eq!(guard.observe("b"), None);
-    assert_eq!(guard.observe("b"), None);
-    assert_eq!(guard.observe("b"), None);
-    assert_eq!(guard.observe("b"), None);
-    assert_eq!(guard.observe("b"), None);
-    // The switch to "b" is the first round of the new run, so ten rounds of "b"
-    // stop here — not eleven. (An eleventh `observe` would never be reached.)
+    // The switch to "b" is the first round of the new run, so four rounds of "b"
+    // stop here — not five. (A fifth `observe` would never be reached.)
     assert_eq!(
         guard.observe("b"),
-        Some(10),
+        Some(MAX_IDENTICAL_ROUNDS),
         "a different call resets the count, it does not skip a round"
     );
+}
+
+#[test]
+fn stalled_zero_matches_remind_then_stop() {
+    let zero = |tool: &str| ToolOutcome {
+        tool: tool.to_string(),
+        kind: ToolOutcomeKind::NoMatches,
+    };
+    let mut guard = ProgressGuard::new();
+    assert!(matches!(
+        guard.observe_results(&[zero("grep")]),
+        ProgressAction::Continue
+    ));
+    assert!(matches!(
+        guard.observe_results(&[zero("grep"), zero("glob")]),
+        ProgressAction::Continue
+    ));
+    // Two rounds of the same tool shape, third round triggers the reminder.
+    let mut guard = ProgressGuard::new();
+    for _ in 0..(REMINDER_STALL_ROUNDS - 1) {
+        assert!(matches!(
+            guard.observe_results(&[zero("grep")]),
+            ProgressAction::Continue
+        ));
+    }
+    let action = guard.observe_results(&[zero("grep")]);
+    assert!(
+        matches!(&action, ProgressAction::Remind(text) if text.contains("grep")),
+        "the third stalled round reminds instead of stopping"
+    );
+    for _ in (REMINDER_STALL_ROUNDS + 1)..MAX_STALLED_ROUNDS {
+        assert!(matches!(
+            guard.observe_results(&[zero("grep")]),
+            ProgressAction::Continue
+        ));
+    }
+    let action = guard.observe_results(&[zero("grep")]);
+    assert!(
+        matches!(
+            action,
+            ProgressAction::Stop { ref tool, rounds }
+                if tool == "grep" && rounds == MAX_STALLED_ROUNDS
+        ),
+        "eight stalled rounds stop the turn"
+    );
+}
+
+#[test]
+fn successful_results_reset_the_stall_streak() {
+    let failed = ToolOutcome {
+        tool: "grep".to_string(),
+        kind: ToolOutcomeKind::Failed,
+    };
+    let ok = ToolOutcome {
+        tool: "read_file".to_string(),
+        kind: ToolOutcomeKind::Ok,
+    };
+    let mut guard = ProgressGuard::new();
+    for _ in 0..(MAX_STALLED_ROUNDS - 1) {
+        assert!(matches!(
+            guard.observe_results(std::slice::from_ref(&failed)),
+            ProgressAction::Continue | ProgressAction::Remind(_)
+        ));
+    }
+    assert!(matches!(
+        guard.observe_results(&[ok]),
+        ProgressAction::Continue
+    ));
+    assert!(matches!(
+        guard.observe_results(&[failed]),
+        ProgressAction::Continue
+    ));
 }
 
 #[test]

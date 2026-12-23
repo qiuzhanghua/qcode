@@ -5,6 +5,8 @@
 //! recorded fixtures; only the HTTP shell needs a socket.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -56,6 +58,10 @@ pub struct OpenAiCompatConfig {
     /// applies so the gateway's own (often much smaller) default never
     /// truncates a long tool call.
     pub max_output_tokens: Option<u64>,
+    /// Echo earlier assistant reasoning back as `reasoning_content`. Some
+    /// compatible endpoints (DeepSeek among them) reject history that carries
+    /// the field; a 400 disables replay for the rest of the provider's lifetime.
+    pub replay_reasoning: bool,
 }
 
 impl std::fmt::Debug for OpenAiCompatConfig {
@@ -67,6 +73,7 @@ impl std::fmt::Debug for OpenAiCompatConfig {
             .field("stream_usage", &self.stream_usage)
             .field("images", &self.images)
             .field("max_output_tokens", &self.max_output_tokens)
+            .field("replay_reasoning", &self.replay_reasoning)
             .field("proxy_url", &self.proxy_url)
             // Header *names* only: values may carry gateway secrets.
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
@@ -78,6 +85,7 @@ impl std::fmt::Debug for OpenAiCompatConfig {
 pub struct OpenAiCompatProvider {
     client: reqwest::Client,
     config: OpenAiCompatConfig,
+    replay_rejected: Arc<AtomicBool>,
 }
 
 impl OpenAiCompatProvider {
@@ -91,7 +99,18 @@ impl OpenAiCompatProvider {
         let client = builder
             .build()
             .map_err(|err| ProviderError::Network(err.to_string()))?;
-        Ok(Self { client, config })
+        Ok(Self {
+            client,
+            config,
+            replay_rejected: Arc::new(AtomicBool::new(false)),
+        })
+    }
+
+    /// Shares the "this endpoint rejected replayed reasoning" flag with a
+    /// wrapper that rebuilds the adapter per request (Tj / OAuth2).
+    pub(crate) fn with_replay_state(mut self, replay_rejected: Arc<AtomicBool>) -> Self {
+        self.replay_rejected = replay_rejected;
+        self
     }
 
     pub fn config(&self) -> &OpenAiCompatConfig {
@@ -136,12 +155,15 @@ impl Provider for OpenAiCompatProvider {
         // The request is retried once with the reported value instead of
         // failing the turn: the default is only a guess, the gateway's is fact.
         let mut max_tokens_cap: Option<u64> = None;
+        let mut replay_reasoning =
+            self.config.replay_reasoning && !self.replay_rejected.load(Ordering::Relaxed);
         let response = loop {
             let mut body = build_body(
                 &request,
                 include_usage,
                 &self.config.extra_body,
                 self.config.max_output_tokens,
+                replay_reasoning,
             )?;
             if let Some(cap) = max_tokens_cap
                 && let Some(current) = body.get("max_tokens").and_then(Value::as_u64)
@@ -197,6 +219,14 @@ impl Provider for OpenAiCompatProvider {
                 .and_then(|value| value.to_str().ok())
                 .and_then(|value| value.parse::<u64>().ok());
             let text = response.text().await.unwrap_or_default();
+
+            // Some endpoints reject replayed `reasoning_content`; retry once
+            // with plain history instead of failing the turn.
+            if status.as_u16() == 400 && replay_reasoning && request_has_reasoning(&request) {
+                self.replay_rejected.store(true, Ordering::Relaxed);
+                replay_reasoning = false;
+                continue;
+            }
 
             // Some OpenAI-compatible servers reject `stream_options`; retry
             // once without it instead of failing the whole turn.
@@ -314,6 +344,7 @@ fn build_body(
     include_usage: bool,
     extra_body: &serde_json::Map<String, Value>,
     default_max_tokens: Option<u64>,
+    replay_reasoning: bool,
 ) -> Result<Value, ProviderError> {
     let mut messages = vec![json!({
         "role": "system",
@@ -321,7 +352,7 @@ fn build_body(
     })];
 
     for message in &request.messages {
-        messages.push(convert_message(message)?);
+        messages.push(convert_message(message, replay_reasoning)?);
     }
 
     let mut body = json!({
@@ -351,17 +382,32 @@ fn build_body(
     Ok(body)
 }
 
-fn convert_message(message: &Message) -> Result<Value, ProviderError> {
+fn request_has_reasoning(request: &CompletionRequest) -> bool {
+    request.messages.iter().any(|message| {
+        message.role == Role::Assistant
+            && message.blocks.iter().any(
+                |block| matches!(block, ContentBlock::Reasoning { text, .. } if !text.is_empty()),
+            )
+    })
+}
+
+fn convert_message(message: &Message, replay_reasoning: bool) -> Result<Value, ProviderError> {
     let mut text = String::new();
+    let mut reasoning = String::new();
     let mut tool_calls = Vec::new();
     let mut images = Vec::new();
 
     for block in &message.blocks {
         match block {
             ContentBlock::Text { text: content } => text.push_str(content),
-            // Reasoning is replayed as part of `provider_raw` in M1; the
-            // normalized request path only carries text for now.
-            ContentBlock::Reasoning { .. } => {}
+            // Reasoning is only sent back when the deployment opts in; the
+            // field name (`reasoning_content`) is what DeepSeek-compatible
+            // gateways use for it.
+            ContentBlock::Reasoning { text: content, .. } => {
+                if replay_reasoning && message.role == Role::Assistant {
+                    reasoning.push_str(content);
+                }
+            }
             // The OpenAI wire format wants a `content` array with typed parts
             // as soon as an image is involved. Text stays a plain string when
             // there is no image, which every compatible endpoint accepts.
@@ -405,6 +451,9 @@ fn convert_message(message: &Message) -> Result<Value, ProviderError> {
     }
     if !tool_calls.is_empty() {
         value["tool_calls"] = Value::Array(tool_calls);
+    }
+    if !reasoning.is_empty() {
+        value["reasoning_content"] = json!(reasoning);
     }
     Ok(value)
 }
@@ -619,7 +668,7 @@ mod tests {
             ],
             tool_call_id: None,
         };
-        let value = convert_message(&message).expect("json");
+        let value = convert_message(&message, false).expect("json");
         let parts = value["content"].as_array().expect("content array");
         assert_eq!(parts.len(), 2, "{value}");
         assert_eq!(parts[0]["type"], "text");
@@ -637,8 +686,32 @@ mod tests {
             }],
             tool_call_id: None,
         };
-        let value = convert_message(&message).expect("json");
+        let value = convert_message(&message, false).expect("json");
         assert_eq!(value["content"], "plain");
+    }
+
+    #[test]
+    fn reasoning_is_replayed_only_when_enabled() {
+        let message = Message {
+            role: Role::Assistant,
+            blocks: vec![
+                ContentBlock::Reasoning {
+                    text: "thought".to_string(),
+                    signature: None,
+                },
+                ContentBlock::Text {
+                    text: "answer".to_string(),
+                },
+            ],
+            tool_call_id: None,
+        };
+        let without = convert_message(&message, false).expect("json");
+        assert!(without.get("reasoning_content").is_none());
+        assert_eq!(without["content"], "answer");
+
+        let with = convert_message(&message, true).expect("json");
+        assert_eq!(with["reasoning_content"], "thought");
+        assert_eq!(with["content"], "answer");
     }
 
     fn collect(sse: &str) -> Vec<StreamEvent> {
@@ -749,6 +822,7 @@ mod tests {
             headers: Default::default(),
             images,
             max_output_tokens: None,
+            replay_reasoning: false,
         };
         // The engine asks the adapter, so the adapter has to answer from
         // configuration — a constant here is what made every vision model
@@ -771,6 +845,7 @@ mod tests {
             headers: Default::default(),
             images: false,
             max_output_tokens: None,
+            replay_reasoning: false,
         };
         let debug = format!("{config:?}");
         assert!(!debug.contains("sk-secret-value"));

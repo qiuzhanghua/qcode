@@ -16,6 +16,8 @@
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use async_trait::async_trait;
@@ -200,6 +202,9 @@ pub struct OAuth2ProviderConfig {
     /// Default request `max_tokens` (the model catalog's `max_tokens`); absent
     /// lets the OpenAI-compatible adapter fall back to its own default.
     pub max_output_tokens: Option<u64>,
+    /// Replay earlier assistant reasoning as `reasoning_content`; a 400 on the
+    /// gateway disables it for the rest of this provider's lifetime.
+    pub replay_reasoning: bool,
 }
 
 // `AuthPrompt`（`Arc<dyn Fn …>`）不实现 Debug，手写跳过。
@@ -215,6 +220,7 @@ impl std::fmt::Debug for OAuth2ProviderConfig {
             .field("stream_usage", &self.stream_usage)
             .field("images", &self.images)
             .field("max_output_tokens", &self.max_output_tokens)
+            .field("replay_reasoning", &self.replay_reasoning)
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
     }
@@ -227,6 +233,7 @@ pub struct OAuth2Provider {
     config: OAuth2ProviderConfig,
     auth: OAuth2AuthClient,
     store: TjTokenStore,
+    replay_rejected: Arc<AtomicBool>,
 }
 
 impl std::fmt::Debug for OAuth2Provider {
@@ -247,6 +254,7 @@ impl OAuth2Provider {
             config,
             auth,
             store,
+            replay_rejected: Arc::new(AtomicBool::new(false)),
         })
     }
 
@@ -369,7 +377,9 @@ impl Provider for OAuth2Provider {
                 headers: self.config.headers.clone(),
                 images: self.config.images,
                 max_output_tokens: self.config.max_output_tokens,
-            })?;
+                replay_reasoning: self.config.replay_reasoning,
+            })?
+            .with_replay_state(self.replay_rejected.clone());
             match inner.stream(request.clone(), cancel.clone()).await {
                 Err(ProviderError::Auth(_)) => match self.refresh_or_reauth().await {
                     Ok(new_token) => {

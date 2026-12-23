@@ -303,6 +303,9 @@ impl SnapshotStore {
         let session_dir = self.session_dir(session);
         let dir = session_dir.join(turn.to_string());
         let mut manifest = read_manifest(&dir)?;
+        // Cross-turn index: an unchanged file (same size and mtime) reuses its
+        // recorded hash instead of being read and hashed again on every turn.
+        let mut index = TreeIndex::load(&session_dir, primary_root);
         // The cap belongs to the turn, not to this call, and it is charged in
         // **unique bytes** (ADR-0101 §5): content the session already holds is
         // free, no matter how many paths or turns point at it. Charging raw bytes
@@ -355,27 +358,63 @@ impl SnapshotStore {
                     continue;
                 }
                 let key = path_key(relative);
+                let mtime = mtime_ns(&metadata);
                 // Stored by an earlier call in this turn: the first pre-image
-                // wins, and it is already counted.
-                if manifest.files.contains_key(&key) {
+                // wins, and it is already counted. Still refresh the index so
+                // the next turn knows this file's fingerprint.
+                if let Some(sha) = manifest.files.get(&key) {
+                    if let Some(mtime) = mtime {
+                        index.insert(
+                            key,
+                            TreeIndexEntry {
+                                size: metadata.len(),
+                                mtime_ns: mtime,
+                                sha: sha.clone(),
+                            },
+                        );
+                    }
                     continue;
                 }
-                let Ok(bytes) = std::fs::read(&path) else {
-                    continue;
-                };
-                let sha = sha256(&bytes);
-                // Content the session already holds costs nothing: the blob is
-                // reused, not written again.
-                let cost = if blob_exists(&session_dir, &sha) {
-                    0
-                } else {
-                    bytes.len() as u64
+                let cached = mtime.and_then(|mtime| {
+                    index
+                        .get(&key, &metadata, mtime)
+                        .filter(|entry| blob_exists(&session_dir, &entry.sha))
+                        .map(|entry| entry.sha.clone())
+                });
+                let (sha, cost, bytes) = match cached {
+                    Some(sha) => (sha, 0, None),
+                    None => {
+                        let Ok(bytes) = std::fs::read(&path) else {
+                            continue;
+                        };
+                        let sha = sha256(&bytes);
+                        // Content the session already holds costs nothing: the
+                        // blob is reused, not written again.
+                        let cost = if blob_exists(&session_dir, &sha) {
+                            0
+                        } else {
+                            bytes.len() as u64
+                        };
+                        (sha, cost, Some(bytes))
+                    }
                 };
                 if report.bytes + cost > self.limits.total {
                     report.capped = true;
                     break;
                 }
-                write_blob(&session_dir, &bytes)?;
+                if let Some(bytes) = &bytes {
+                    write_blob(&session_dir, bytes)?;
+                }
+                if let Some(mtime) = mtime {
+                    index.insert(
+                        key.clone(),
+                        TreeIndexEntry {
+                            size: metadata.len(),
+                            mtime_ns: mtime,
+                            sha: sha.clone(),
+                        },
+                    );
+                }
                 manifest.files.insert(key, sha);
                 manifest.charged += cost;
                 report.files += 1;
@@ -391,6 +430,9 @@ impl SnapshotStore {
         }
         if report.added_files > 0 {
             write_manifest(&dir, &manifest)?;
+        }
+        if let Err(error) = index.save(&session_dir) {
+            tracing::warn!(%error, "cannot persist the workspace snapshot index");
         }
         Ok(report)
     }
@@ -697,6 +739,121 @@ fn write_blob(session_dir: &Path, bytes: &[u8]) -> io::Result<String> {
 /// remember it paid nothing, or its second `run_shell` would recompute the total
 /// from the manifest, decide it was already full, and stop recording — the exact
 /// failure ADR-0101 §5 set out to remove.
+/// Fingerprint of one file at the last whole-tree snapshot. A match on size
+/// and mtime means the content did not change, so the recorded sha is reused
+/// without reading the file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TreeIndexEntry {
+    size: u64,
+    mtime_ns: u64,
+    sha: String,
+}
+
+/// Per-session whole-tree snapshot index, stored next to the turn manifests.
+/// Bound to one root: a session pointed at a different workspace starts fresh.
+#[derive(Debug)]
+struct TreeIndex {
+    root: String,
+    files: BTreeMap<String, TreeIndexEntry>,
+    dirty: bool,
+}
+
+impl TreeIndex {
+    fn load(session_dir: &Path, primary_root: &Path) -> Self {
+        let root = path_key(primary_root);
+        let parsed = std::fs::read_to_string(session_dir.join("tree-index.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        let Some(parsed) = parsed else {
+            return Self {
+                root,
+                files: BTreeMap::new(),
+                dirty: false,
+            };
+        };
+        if parsed.get("root").and_then(Value::as_str) != Some(root.as_str()) {
+            return Self {
+                root,
+                files: BTreeMap::new(),
+                dirty: false,
+            };
+        }
+        let mut files = BTreeMap::new();
+        if let Some(entries) = parsed.get("files").and_then(Value::as_object) {
+            for (key, entry) in entries {
+                let size = entry.get("size").and_then(Value::as_u64);
+                let mtime_ns = entry.get("mtime_ns").and_then(Value::as_u64);
+                let sha = entry.get("sha").and_then(Value::as_str);
+                if let (Some(size), Some(mtime_ns), Some(sha)) = (size, mtime_ns, sha) {
+                    files.insert(
+                        key.clone(),
+                        TreeIndexEntry {
+                            size,
+                            mtime_ns,
+                            sha: sha.to_string(),
+                        },
+                    );
+                }
+            }
+        }
+        Self {
+            root,
+            files,
+            dirty: false,
+        }
+    }
+
+    fn get(
+        &self,
+        key: &str,
+        metadata: &std::fs::Metadata,
+        mtime_ns: u64,
+    ) -> Option<&TreeIndexEntry> {
+        let entry = self.files.get(key)?;
+        (entry.size == metadata.len() && entry.mtime_ns == mtime_ns).then_some(entry)
+    }
+
+    fn insert(&mut self, key: String, entry: TreeIndexEntry) {
+        if self.files.get(&key) != Some(&entry) {
+            self.files.insert(key, entry);
+            self.dirty = true;
+        }
+    }
+
+    fn save(&self, session_dir: &Path) -> io::Result<()> {
+        if !self.dirty {
+            return Ok(());
+        }
+        let mut files = serde_json::Map::new();
+        for (key, entry) in &self.files {
+            files.insert(
+                key.clone(),
+                serde_json::json!({
+                    "size": entry.size,
+                    "mtime_ns": entry.mtime_ns,
+                    "sha": entry.sha,
+                }),
+            );
+        }
+        let body = serde_json::json!({ "root": self.root, "files": files });
+        let bytes = serde_json::to_vec(&body)
+            .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+        let target = session_dir.join("tree-index.json");
+        qcode_attachments::store::write_atomically(session_dir, &target, &bytes)
+    }
+}
+
+fn mtime_ns(metadata: &std::fs::Metadata) -> Option<u64> {
+    metadata
+        .modified()
+        .ok()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .ok()?
+        .as_nanos()
+        .try_into()
+        .ok()
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Manifest {
     files: BTreeMap<String, String>,

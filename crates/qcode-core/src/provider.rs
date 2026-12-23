@@ -67,6 +67,10 @@ pub enum StreamEvent {
     Started,
     TextDelta(String),
     ReasoningDelta(String),
+    /// Provider-issued signature for the reasoning block in progress (Anthropic
+    /// `signature_delta`). Kept in the event log so a later request can replay
+    /// the thinking block verbatim; providers without signatures never emit it.
+    ReasoningSignature(String),
     ToolCallDelta {
         call_id: String,
         name: Option<String>,

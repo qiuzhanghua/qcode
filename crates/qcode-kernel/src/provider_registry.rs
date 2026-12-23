@@ -114,6 +114,7 @@ impl ProviderRegistry {
                 headers: resolved.headers.clone(),
                 images: resolved.images,
                 max_output_tokens: resolved.model_max_output_tokens,
+                replay_reasoning: resolved.replay_reasoning.unwrap_or(true),
             })?),
             // 太极统一认证：public client + PKCE，token 生命周期在 TjProvider
             // 内部闭环（ensure/refresh/401 重试）。
@@ -139,6 +140,7 @@ impl ProviderRegistry {
                     headers: resolved.headers.clone(),
                     images: resolved.images,
                     max_output_tokens: resolved.model_max_output_tokens,
+                    replay_reasoning: resolved.replay_reasoning.unwrap_or(true),
                 })?)
             }
             // 可配置 OAuth2 统一认证：端点/客户端标识来自 `providers.<route>.
@@ -171,6 +173,7 @@ impl ProviderRegistry {
                     headers: resolved.headers.clone(),
                     images: resolved.images,
                     max_output_tokens: resolved.model_max_output_tokens,
+                    replay_reasoning: resolved.replay_reasoning.unwrap_or(true),
                 })?)
             }
             Protocol::OpenAi => Box::new(OpenAiCompatProvider::new(OpenAiCompatConfig {
@@ -186,6 +189,7 @@ impl ProviderRegistry {
                 headers: resolved.headers.clone(),
                 images: resolved.images,
                 max_output_tokens: resolved.model_max_output_tokens,
+                replay_reasoning: resolved.replay_reasoning.unwrap_or(true),
             })?),
         })
     }

@@ -29,6 +29,8 @@ pub struct Resolved {
     pub api_key: Option<String>,
     pub model: String,
     pub stream_usage: bool,
+    /// Replay earlier reasoning; absent leaves the protocol default in charge.
+    pub replay_reasoning: Option<bool>,
     pub is_mock: bool,
     /// Wire protocol driving the adapter family; the config's `protocol`
     /// override wins, then the catalog route's, then OpenAI-compatible.
@@ -312,6 +314,7 @@ pub fn resolve(
             api_key: None,
             model,
             stream_usage: false,
+            replay_reasoning: None,
             is_mock: true,
             protocol: Protocol::Mock,
             auth_mode: AuthMode::ApiKey,
@@ -470,6 +473,7 @@ pub fn resolve(
         api_key,
         model,
         stream_usage: overrides.stream_usage.unwrap_or(entry.stream_usage),
+        replay_reasoning: entry.replay_reasoning,
         is_mock: false,
         protocol,
         auth_mode,

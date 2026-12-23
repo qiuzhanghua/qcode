@@ -135,6 +135,7 @@ pub(crate) async fn collect_once(
 
     let mut text = String::new();
     let mut reasoning = String::new();
+    let mut reasoning_signature = String::new();
     let mut tool_blocks = Vec::new();
     let mut usage = Usage::default();
     let mut stop_reason = StopReason::EndTurn;
@@ -172,6 +173,10 @@ pub(crate) async fn collect_once(
                     sink.emit(Delta::Reasoning(delta.clone()));
                 }
                 reasoning.push_str(&delta);
+            }
+            Ok(StreamEvent::ReasoningSignature(signature)) => {
+                started = true;
+                reasoning_signature.push_str(&signature);
             }
             Ok(StreamEvent::ToolCallDelta { .. }) => {
                 started = true;
@@ -213,7 +218,7 @@ pub(crate) async fn collect_once(
     if !reasoning.is_empty() {
         blocks.push(ContentBlock::Reasoning {
             text: reasoning,
-            signature: None,
+            signature: (!reasoning_signature.is_empty()).then_some(reasoning_signature),
         });
     }
     if !text.is_empty() {

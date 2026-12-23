@@ -1339,6 +1339,7 @@ roots = ["~/skills"]
                 protocol: Some(crate::config::Protocol::Anthropic),
                 images: Some(false),
                 stream_usage: false,
+                replay_reasoning: None,
                 extra_body: Default::default(),
                 headers: Default::default(),
                 oauth2: None,

@@ -312,6 +312,12 @@ impl SetupView {
                             // does that) inherits instead of reading as "off".
                             images: images_from_row(&name, row.bools.get("images").copied()),
                             stream_usage: row.bools.get("stream_usage").copied().unwrap_or(true),
+                            // Not edited by the form; keep whatever the file had.
+                            replay_reasoning: self
+                                .config
+                                .providers
+                                .get(name.trim())
+                                .and_then(|existing| existing.replay_reasoning),
                             // One `key = value` per line; the value is JSON
                             // when it parses, otherwise kept as a plain string
                             // so an edit never fails the save. Empty → empty map.

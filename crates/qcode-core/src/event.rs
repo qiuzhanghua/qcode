@@ -519,6 +519,15 @@ pub struct ToolMetadata {
     /// badge without re-parsing that text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
+    /// A search tool completed and found nothing. Lets the engine's progress
+    /// tracker tell an empty result from a successful one without re-parsing
+    /// the output text.
+    #[serde(default)]
+    pub no_matches: bool,
+    /// A search tool stopped at its hard result cap (`limit` lines or files).
+    /// Separate from `truncated`, which only means the byte limit was hit.
+    #[serde(default)]
+    pub limit_reached: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

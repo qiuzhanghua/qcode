@@ -8,6 +8,120 @@ use base64::engine::general_purpose::STANDARD as BASE64;
 /// jumps over a write that could change what it sees.
 pub(crate) const MAX_PARALLEL_READS: usize = 10;
 
+/// Consecutive one-call read rounds before the engine nudges the model to
+/// batch independent lookups.
+pub(crate) const SINGLE_READ_HINT_ROUNDS: u32 = 3;
+
+/// Ephemeral hint appended after the tool results of a batch; it is context
+/// only and never enters the event log.
+pub(crate) const BATCH_HINT: &str = "Hint: independent reads and searches can be issued \
+together in one round so they run in parallel.";
+
+/// A whole-tree pre-image running on the blocking pool. It is started before a
+/// batch executes and awaited only when `run_shell` is about to start, so
+/// read-only calls in the same batch overlap with the walk.
+pub(crate) struct ShellSnapshot {
+    handle: Option<tokio::task::JoinHandle<std::io::Result<crate::snapshot::TreeReport>>>,
+}
+
+impl ShellSnapshot {
+    pub(crate) fn start(
+        snapshots: crate::snapshot::SnapshotStore,
+        session_id: String,
+        turn: u32,
+        root: std::path::PathBuf,
+    ) -> Self {
+        let handle =
+            tokio::task::spawn_blocking(move || snapshots.snapshot_tree(&session_id, turn, &root));
+        Self {
+            handle: Some(handle),
+        }
+    }
+
+    pub(crate) async fn wait(&mut self) {
+        let Some(handle) = self.handle.take() else {
+            return;
+        };
+        match handle.await {
+            // The cap is per turn, so report it once. A turn that was already
+            // full adds nothing: saying "hit its cap" there reads like a new
+            // truncation and repeats forever on turns recorded before toolchain
+            // caches were skipped.
+            Ok(Ok(report)) if report.capped => {
+                if report.added_bytes > 0 {
+                    tracing::warn!(
+                        files = report.files,
+                        bytes = report.bytes,
+                        "workspace snapshot hit its size cap; rollback may be partial"
+                    );
+                } else {
+                    tracing::debug!(
+                        files = report.files,
+                        bytes = report.bytes,
+                        "workspace snapshot for this turn is already at its size cap; nothing added"
+                    );
+                }
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => {
+                tracing::warn!(%error, "cannot snapshot the workspace before run_shell")
+            }
+            Err(error) => tracing::warn!(%error, "workspace snapshot task failed"),
+        }
+    }
+}
+
+/// Counts consecutive rounds that issue a single read-only call. Fires at most
+/// once per turn so the hint never turns into noise.
+#[derive(Default)]
+pub(crate) struct BatchHints {
+    single_read_rounds: u32,
+    fired: bool,
+}
+
+impl BatchHints {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    /// Observes one planned round; returns true when the hint should be added.
+    pub(crate) fn observe(&mut self, planned: &[PlannedCall]) -> bool {
+        let single_read = planned.len() == 1
+            && planned[0].class == Some(ApprovalClass::Read)
+            && planned[0].terminal.is_none();
+        if !single_read {
+            self.single_read_rounds = 0;
+            return false;
+        }
+        self.single_read_rounds += 1;
+        if self.single_read_rounds >= SINGLE_READ_HINT_ROUNDS && !self.fired {
+            self.single_read_rounds = 0;
+            self.fired = true;
+            return true;
+        }
+        false
+    }
+}
+
+/// How one executed call ended, as far as the progress tracker is concerned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ToolOutcomeKind {
+    /// The call did useful work.
+    Ok,
+    /// A search tool completed and found nothing.
+    NoMatches,
+    /// The call succeeded but produced empty output.
+    Empty,
+    /// The call errored, was denied, or was cancelled.
+    Failed,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct ToolOutcome {
+    pub tool: String,
+    pub kind: ToolOutcomeKind,
+}
+
 pub(crate) struct PlannedCall {
     call: ToolCallBlock,
     class: Option<ApprovalClass>,
@@ -33,7 +147,8 @@ impl PlannedCall {
 /// Planning appends `tool_call` and approval events in provider order. Only
 /// then are tools executed, so every call has exactly one result and the
 /// results are written in that same order even when reads run concurrently.
-/// Returns `true` when the turn has to end as cancelled.
+/// Returns `true` in the first slot when the turn has to end as cancelled,
+/// plus one outcome per call for the progress tracker.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_calls<F>(
     ctx: &TurnContext<'_>,
@@ -44,8 +159,10 @@ pub(crate) async fn execute_calls<F>(
     todos: &mut Option<Vec<TodoItem>>,
     total_usage: &mut Usage,
     total_cost: &mut f64,
+    batch_hints: &mut BatchHints,
+    mut shell_snapshot: Option<ShellSnapshot>,
     on_event: &mut F,
-) -> Result<bool, EngineError>
+) -> Result<(bool, Vec<ToolOutcome>), EngineError>
 where
     F: FnMut(&Event),
 {
@@ -53,6 +170,7 @@ where
     for call in calls {
         planned.push(plan_call(ctx, tool_context, writer, call, on_event).await?);
     }
+    let emit_batch_hint = batch_hints.observe(&planned);
 
     let mut outputs: Vec<Option<ToolOutput>> = planned.iter().map(|_| None).collect();
     let mut halted = false;
@@ -124,6 +242,15 @@ where
             continue;
         }
 
+        // `run_shell` can write anywhere, so it starts only once the whole-tree
+        // pre-image is on disk; read-only calls ahead of it already ran while
+        // the snapshot was still in progress.
+        if planned[index].call.name == "run_shell"
+            && let Some(snapshot) = shell_snapshot.as_mut()
+        {
+            snapshot.wait().await;
+        }
+
         let tool = planned[index]
             .tool
             .as_ref()
@@ -147,6 +274,7 @@ where
     }
 
     let mut finished = false;
+    let mut outcomes = Vec::with_capacity(planned.len());
     // Pictures a tool read (ADR-0081) go in a user message, but only after
     // *every* tool message of this batch: the provider requires the assistant's
     // `tool_calls` to be answered by consecutive tool messages, so pushing the
@@ -155,6 +283,19 @@ where
     let mut image_messages: Vec<Vec<ContentBlock>> = Vec::new();
     for (index, planned) in planned.into_iter().enumerate() {
         let output = outputs[index].take().expect("every call has a result");
+        let kind = if output.status != ToolStatus::Ok {
+            ToolOutcomeKind::Failed
+        } else if output.metadata.no_matches {
+            ToolOutcomeKind::NoMatches
+        } else if output.output.trim().is_empty() {
+            ToolOutcomeKind::Empty
+        } else {
+            ToolOutcomeKind::Ok
+        };
+        outcomes.push(ToolOutcome {
+            tool: planned.call.name.clone(),
+            kind,
+        });
         // A tool may have done work on the engine's behalf (a sub-agent).
         // Fold its usage/cost into the parent turn before the output moves.
         total_usage.merge(&output.usage);
@@ -207,6 +348,17 @@ where
     // The batch is fully answered; only now may the pictures follow it. A
     // cancelled run ends the turn right here, so its pictures are moot.
     if !finished {
+        // Only after every tool message: a user message between tool results
+        // would split the batch and make the next request invalid.
+        if emit_batch_hint {
+            messages.push(Message {
+                role: Role::User,
+                blocks: vec![ContentBlock::Text {
+                    text: BATCH_HINT.to_string(),
+                }],
+                tool_call_id: None,
+            });
+        }
         for blocks in image_messages {
             messages.push(Message {
                 role: Role::User,
@@ -216,7 +368,7 @@ where
         }
     }
 
-    Ok(finished)
+    Ok((finished, outcomes))
 }
 
 pub(crate) async fn plan_call<F>(

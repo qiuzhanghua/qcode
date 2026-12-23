@@ -104,7 +104,6 @@ async fn grep_filters_by_glob() {
 
 #[tokio::test]
 async fn grep_reports_no_matches() {
-    qcode_i18n::pin_for_tests();
     let dir = workspace();
     let ctx = context(&dir);
 
@@ -112,8 +111,36 @@ async fn grep_reports_no_matches() {
         .execute(&ctx, json!({"pattern": "definitely-not-here"}))
         .await
         .unwrap();
-    // 这句话跟着界面语言走（`tool.search.no_matches`），所以测试必须自己钉语言，
-    // 不能靠进程默认值。断言**中文原文**而不是拿 `tr()` 反查期望值：后者在 `en`
-    // 下恰好等于硬编码的英文，抓不到「压根没接线」。
-    assert_eq!(output.output, "没有匹配");
+    assert!(output.metadata.no_matches);
+    assert!(output.output.contains("`definitely-not-here`"));
+    assert!(output.output.contains("Scanned"));
+    assert!(output.output.contains("skipped"));
+    assert!(output.output.contains(".gitignore"));
+    assert!(output.output.contains("Try a shorter literal"));
+}
+
+#[tokio::test]
+async fn grep_literal_matches_dots_verbatim() {
+    let dir = workspace();
+    let ctx = context(&dir);
+
+    let output = GrepTool
+        .execute(&ctx, json!({"pattern": "fn main() {", "literal": true}))
+        .await
+        .unwrap();
+    assert!(output.output.contains(&p("src/main.rs:2:")));
+    assert!(!output.metadata.no_matches);
+}
+
+#[tokio::test]
+async fn grep_files_only_lists_paths_once() {
+    let dir = workspace();
+    let ctx = context(&dir);
+
+    let output = GrepTool
+        .execute(&ctx, json!({"pattern": "needle", "files_only": true}))
+        .await
+        .unwrap();
+    let lines: Vec<&str> = output.output.lines().collect();
+    assert_eq!(lines, vec![p("@workspace/src/main.rs")]);
 }

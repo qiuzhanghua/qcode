@@ -12,6 +12,8 @@
 //! the SSE mapper are pure and covered by recorded fixtures.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -52,6 +54,10 @@ pub struct AnthropicConfig {
     /// model catalog's `max_tokens` feeds this, so a model that advertises a
     /// large output budget is not truncated at [`DEFAULT_MAX_TOKENS`].
     pub max_output_tokens: Option<u64>,
+    /// Replay signed `thinking` blocks from earlier assistant messages. The
+    /// signature binds a block to the exact history that produced it; a
+    /// rejected replay is retried once without thinking blocks.
+    pub replay_reasoning: bool,
 }
 
 impl std::fmt::Debug for AnthropicConfig {
@@ -63,6 +69,7 @@ impl std::fmt::Debug for AnthropicConfig {
             .field("proxy_url", &self.proxy_url)
             .field("images", &self.images)
             .field("max_output_tokens", &self.max_output_tokens)
+            .field("replay_reasoning", &self.replay_reasoning)
             // Header *names* only: values may carry gateway secrets.
             .field("headers", &self.headers.keys().collect::<Vec<_>>())
             .finish()
@@ -73,6 +80,7 @@ impl std::fmt::Debug for AnthropicConfig {
 pub struct AnthropicProvider {
     client: reqwest::Client,
     config: AnthropicConfig,
+    replay_rejected: Arc<AtomicBool>,
 }
 
 impl AnthropicProvider {
@@ -86,7 +94,11 @@ impl AnthropicProvider {
         let client = builder
             .build()
             .map_err(|err| ProviderError::Network(err.to_string()))?;
-        Ok(Self { client, config })
+        Ok(Self {
+            client,
+            config,
+            replay_rejected: Arc::new(AtomicBool::new(false)),
+        })
     }
 
     pub fn config(&self) -> &AnthropicConfig {
@@ -101,33 +113,12 @@ impl AnthropicProvider {
             format!("{base}/v1/messages")
         }
     }
-}
 
-#[async_trait]
-impl Provider for AnthropicProvider {
-    fn name(&self) -> &str {
-        &self.config.name
-    }
-
-    fn capabilities(&self) -> Capabilities {
-        Capabilities {
-            tools: true,
-            parallel_tools: true,
-            streaming_tool_args: true,
-            reasoning: true,
-            prompt_cache: true,
-            images: self.config.images,
-            max_context: None,
-            max_output: None,
-        }
-    }
-
-    async fn stream(
+    async fn send(
         &self,
-        request: CompletionRequest,
-        cancel: CancellationToken,
-    ) -> Result<EventStream, ProviderError> {
-        let body = build_body(&request, self.config.max_output_tokens)?;
+        body: &Value,
+        cancel: &CancellationToken,
+    ) -> Result<reqwest::Response, ProviderError> {
         let mut builder = self.client.post(self.endpoint());
         // Deployment-level headers first; the mandatory headers below are
         // applied with replace semantics, so reserved names (authorization,
@@ -161,14 +152,53 @@ impl Provider for AnthropicProvider {
                 mandatory.insert(reqwest::header::HeaderName::from_static("x-api-key"), value);
             }
         }
-        builder = builder.headers(mandatory).json(&body);
+        builder = builder.headers(mandatory).json(body);
 
-        let response = tokio::select! {
-            _ = cancel.cancelled() => return Err(ProviderError::Cancelled),
-            result = builder.send() => {
-                result.map_err(|err| ProviderError::Network(err.to_string()))?
-            }
-        };
+        tokio::select! {
+            _ = cancel.cancelled() => Err(ProviderError::Cancelled),
+            result = builder.send() => result.map_err(|err| ProviderError::Network(err.to_string())),
+        }
+    }
+}
+
+#[async_trait]
+impl Provider for AnthropicProvider {
+    fn name(&self) -> &str {
+        &self.config.name
+    }
+
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            tools: true,
+            parallel_tools: true,
+            streaming_tool_args: true,
+            reasoning: true,
+            prompt_cache: true,
+            images: self.config.images,
+            max_context: None,
+            max_output: None,
+        }
+    }
+
+    async fn stream(
+        &self,
+        request: CompletionRequest,
+        cancel: CancellationToken,
+    ) -> Result<EventStream, ProviderError> {
+        let replay_reasoning =
+            self.config.replay_reasoning && !self.replay_rejected.load(Ordering::Relaxed);
+        let (body, replayed) =
+            build_body_inner(&request, self.config.max_output_tokens, replay_reasoning)?;
+        let mut response = self.send(&body, &cancel).await?;
+        // A thinking signature is only valid for the exact history that
+        // produced it. If the endpoint rejects the replayed blocks, fall back
+        // to plain history and stop replaying for the rest of this provider's
+        // lifetime so stale signatures do not cost a failed round trip each turn.
+        if replayed && response.status() == reqwest::StatusCode::BAD_REQUEST {
+            self.replay_rejected.store(true, Ordering::Relaxed);
+            let (fallback, _) = build_body_inner(&request, self.config.max_output_tokens, false)?;
+            response = self.send(&fallback, &cancel).await?;
+        }
 
         let status = response.status();
         if !status.is_success() {
@@ -270,17 +300,29 @@ struct ToolAccum {
     arguments: String,
 }
 
+#[cfg(test)]
 fn build_body(
     request: &CompletionRequest,
     default_max_tokens: Option<u64>,
 ) -> Result<Value, ProviderError> {
+    build_body_inner(request, default_max_tokens, true).map(|(body, _)| body)
+}
+
+/// Builds the request body and reports whether any signed thinking block was
+/// replayed (so the transport can retry without it on a 400).
+fn build_body_inner(
+    request: &CompletionRequest,
+    default_max_tokens: Option<u64>,
+    replay_reasoning: bool,
+) -> Result<(Value, bool), ProviderError> {
+    let (messages, replayed) = convert_messages(&request.messages, replay_reasoning)?;
     let mut body = json!({
         "model": request.model,
         "max_tokens": request
             .max_output_tokens
             .or(default_max_tokens)
             .unwrap_or(DEFAULT_MAX_TOKENS),
-        "messages": convert_messages(&request.messages)?,
+        "messages": messages,
         "stream": true,
     });
     if !request.system.is_empty() {
@@ -290,17 +332,21 @@ fn build_body(
         body["tools"] = Value::Array(request.tools.iter().map(convert_tool).collect());
         body["tool_choice"] = json!({ "type": "auto" });
     }
-    Ok(body)
+    Ok((body, replayed))
 }
 
 /// Convert normalized messages into Anthropic's alternating-role shape.
 ///
 /// Consecutive tool results are one user message with multiple `tool_result`
 /// blocks; Anthropic rejects two user messages in a row.
-fn convert_messages(messages: &[Message]) -> Result<Vec<Value>, ProviderError> {
+fn convert_messages(
+    messages: &[Message],
+    replay_reasoning: bool,
+) -> Result<(Vec<Value>, bool), ProviderError> {
     let mut out: Vec<Value> = Vec::new();
+    let mut replayed = false;
     for message in messages {
-        let (role, blocks) = convert_message(message)?;
+        let (role, blocks) = convert_message(message, replay_reasoning, &mut replayed)?;
         if let Some(last) = out.last_mut()
             && last.get("role").and_then(Value::as_str) == Some(role)
             && let Some(existing) = last.get_mut("content").and_then(Value::as_array_mut)
@@ -310,10 +356,14 @@ fn convert_messages(messages: &[Message]) -> Result<Vec<Value>, ProviderError> {
         }
         out.push(json!({ "role": role, "content": blocks }));
     }
-    Ok(out)
+    Ok((out, replayed))
 }
 
-fn convert_message(message: &Message) -> Result<(&'static str, Vec<Value>), ProviderError> {
+fn convert_message(
+    message: &Message,
+    replay_reasoning: bool,
+    replayed: &mut bool,
+) -> Result<(&'static str, Vec<Value>), ProviderError> {
     match message.role {
         Role::User => {
             let mut blocks = Vec::new();
@@ -343,6 +393,7 @@ fn convert_message(message: &Message) -> Result<(&'static str, Vec<Value>), Prov
             Ok(("user", blocks))
         }
         Role::Assistant => {
+            let mut thinking = Vec::new();
             let mut blocks = Vec::new();
             for block in &message.blocks {
                 match block {
@@ -361,13 +412,28 @@ fn convert_message(message: &Message) -> Result<(&'static str, Vec<Value>), Prov
                         "name": name,
                         "input": arguments,
                     })),
-                    // Anthropic thinking blocks need their signature; the
-                    // normalized history does not carry it, so do not replay a
-                    // half-formed thinking block.
-                    ContentBlock::Reasoning { .. } | ContentBlock::Image { .. } => {}
+                    // Only a block with a complete signature can be replayed;
+                    // old logs and signature-less providers take the skip path.
+                    ContentBlock::Reasoning { text, signature } => {
+                        if let Some(signature) = signature.as_deref().filter(|sig| !sig.is_empty())
+                            && !text.is_empty()
+                            && replay_reasoning
+                        {
+                            thinking.push(json!({
+                                "type": "thinking",
+                                "thinking": text,
+                                "signature": signature,
+                            }));
+                            *replayed = true;
+                        }
+                    }
+                    ContentBlock::Image { .. } => {}
                 }
             }
-            Ok(("assistant", blocks))
+            // Anthropic requires thinking blocks before the rest of the
+            // assistant turn.
+            thinking.extend(blocks);
+            Ok(("assistant", thinking))
         }
         Role::Tool => {
             let call_id = message.tool_call_id.as_deref().ok_or_else(|| {
@@ -460,11 +526,18 @@ fn process_event(
                     );
                 }
                 Some("thinking") => {
+                    let mut out = Vec::new();
                     if let Some(text) = block.get("thinking").and_then(Value::as_str)
                         && !text.is_empty()
                     {
-                        return Ok(vec![StreamEvent::ReasoningDelta(text.to_string())]);
+                        out.push(StreamEvent::ReasoningDelta(text.to_string()));
                     }
+                    if let Some(signature) = block.get("signature").and_then(Value::as_str)
+                        && !signature.is_empty()
+                    {
+                        out.push(StreamEvent::ReasoningSignature(signature.to_string()));
+                    }
+                    return Ok(out);
                 }
                 _ => {}
             }
@@ -487,6 +560,13 @@ fn process_event(
                         && !text.is_empty()
                     {
                         return Ok(vec![StreamEvent::ReasoningDelta(text.to_string())]);
+                    }
+                }
+                Some("signature_delta") => {
+                    if let Some(signature) = delta.get("signature").and_then(Value::as_str)
+                        && !signature.is_empty()
+                    {
+                        return Ok(vec![StreamEvent::ReasoningSignature(signature.to_string())]);
                     }
                 }
                 Some("input_json_delta") => {
@@ -838,6 +918,100 @@ mod tests {
     }
 
     #[test]
+    fn thinking_stream_keeps_signature_in_order() {
+        let sse = concat!(
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"let me check\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig-abc\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        );
+        let events = collect(sse);
+        let reasoning: String = events
+            .iter()
+            .filter_map(|event| match event {
+                StreamEvent::ReasoningDelta(text) => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasoning, "let me check");
+        let signature = events.iter().find_map(|event| match event {
+            StreamEvent::ReasoningSignature(sig) => Some(sig.as_str()),
+            _ => None,
+        });
+        assert_eq!(signature, Some("sig-abc"));
+    }
+
+    fn assistant_with_reasoning(signature: Option<&str>) -> Message {
+        Message {
+            role: Role::Assistant,
+            blocks: vec![
+                ContentBlock::Reasoning {
+                    text: "thought".to_string(),
+                    signature: signature.map(str::to_string),
+                },
+                ContentBlock::ToolCall {
+                    call_id: "toolu_1".to_string(),
+                    name: "read_file".to_string(),
+                    arguments: json!({"path": "a"}),
+                },
+            ],
+            tool_call_id: None,
+        }
+    }
+
+    #[test]
+    fn signed_thinking_is_replayed_before_tool_use() {
+        let request = CompletionRequest {
+            model: "claude-test".to_string(),
+            system: String::new(),
+            messages: vec![assistant_with_reasoning(Some("sig-abc"))],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+        let body = build_body(&request, None).expect("body");
+        let content = body["messages"][0]["content"].as_array().expect("blocks");
+        assert_eq!(content[0]["type"], "thinking");
+        assert_eq!(content[0]["thinking"], "thought");
+        assert_eq!(content[0]["signature"], "sig-abc");
+        assert_eq!(content[1]["type"], "tool_use");
+    }
+
+    #[test]
+    fn unsigned_thinking_is_not_replayed() {
+        let request = CompletionRequest {
+            model: "claude-test".to_string(),
+            system: String::new(),
+            messages: vec![assistant_with_reasoning(None)],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+        let body = build_body(&request, None).expect("body");
+        let content = body["messages"][0]["content"].as_array().expect("blocks");
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "tool_use");
+    }
+
+    #[test]
+    fn replay_can_be_disabled() {
+        let request = CompletionRequest {
+            model: "claude-test".to_string(),
+            system: String::new(),
+            messages: vec![assistant_with_reasoning(Some("sig-abc"))],
+            tools: Vec::new(),
+            max_output_tokens: None,
+        };
+        let (body, replayed) = build_body_inner(&request, None, false).expect("body");
+        assert!(!replayed);
+        let content = body["messages"][0]["content"].as_array().expect("blocks");
+        assert_eq!(content.len(), 1);
+        assert_eq!(content[0]["type"], "tool_use");
+    }
+
+    #[test]
     fn endpoint_does_not_double_v1() {
         let config = AnthropicConfig {
             name: "anthropic".to_string(),
@@ -847,6 +1021,7 @@ mod tests {
             headers: Default::default(),
             images: true,
             max_output_tokens: None,
+            replay_reasoning: true,
         };
         let provider = AnthropicProvider::new(config).expect("provider");
         assert_eq!(provider.endpoint(), "https://api.anthropic.com/v1/messages");
@@ -862,6 +1037,7 @@ mod tests {
             headers: Default::default(),
             images: true,
             max_output_tokens: None,
+            replay_reasoning: true,
         };
         let debug = format!("{config:?}");
         assert!(!debug.contains("sk-ant-secret"));

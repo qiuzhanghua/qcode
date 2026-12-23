@@ -62,6 +62,7 @@ fn provider_with_proxy(base_url: String, proxy_url: Option<String>) -> OpenAiCom
         headers: Default::default(),
         images: false,
         max_output_tokens: None,
+        replay_reasoning: false,
     })
     .expect("provider")
 }

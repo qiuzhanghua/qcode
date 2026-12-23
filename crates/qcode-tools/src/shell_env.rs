@@ -462,6 +462,9 @@ pub struct ShellEnvCache {
     state: RwLock<Option<Arc<ShellEnv>>>,
     report: RwLock<Option<SampleReport>>,
     stamps: Mutex<Vec<FileStamp>>,
+    /// Serialises sampling so a background warm-up and the first shell call do
+    /// not each start a sampler subprocess.
+    sampling: Mutex<()>,
 }
 
 impl From<&SampleReport> for qcode_core::event::ShellEnvSampled {
@@ -486,6 +489,7 @@ impl ShellEnvCache {
             state: RwLock::new(None),
             report: RwLock::new(None),
             stamps: Mutex::new(stamps()),
+            sampling: Mutex::new(()),
         }
     }
 
@@ -557,14 +561,41 @@ impl ShellEnvCache {
             return None;
         }
         if !self.needs_sampling() {
-            if let Ok(mut report) = self.report.write()
-                && let Some(report) = report.as_mut()
-            {
-                report.cached = true;
-            }
+            self.mark_cached();
+            return self.cached();
+        }
+        // Another thread (a background warm-up or a concurrent shell call) may
+        // already be sampling. Wait for it, then reuse its result unless it
+        // failed and the snapshot is still missing.
+        let _guard = self.sampling.lock().ok();
+        if !self.needs_sampling() {
+            self.mark_cached();
             return self.cached();
         }
         self.refresh(sandbox)
+    }
+
+    fn mark_cached(&self) {
+        if let Ok(mut report) = self.report.write()
+            && let Some(report) = report.as_mut()
+        {
+            report.cached = true;
+        }
+    }
+
+    /// Start sampling on a blocking thread without waiting for it.
+    ///
+    /// Turn startup calls this instead of [`Self::current`] so `turn_started`
+    /// does not wait for the user's shell; the first `run_shell` call awaits the
+    /// same sampling through [`Self::current_with`] before spawning a command.
+    pub fn warm_in_background(self: &Arc<Self>) {
+        if !self.needs_sampling() {
+            return;
+        }
+        let cache = Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            cache.current();
+        });
     }
 
     /// Convenience for callers that have no sandbox to offer.

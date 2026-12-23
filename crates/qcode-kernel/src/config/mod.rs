@@ -1065,6 +1065,11 @@ pub struct ProviderConfig {
     pub images: Option<bool>,
     #[serde(default = "default_true")]
     pub stream_usage: bool,
+    /// Replay earlier reasoning back to the model. On by default for every
+    /// protocol; an endpoint that rejects the replayed field with a 400 is
+    /// detected and replay is disabled for that provider's lifetime.
+    #[serde(default)]
+    pub replay_reasoning: Option<bool>,
     /// Deployment-level request headers (gateway auth, custom headers). Applied
     /// before the mandatory headers, so reserved names like `authorization` and
     /// `content-type` can never be overridden.
@@ -1092,6 +1097,7 @@ impl Default for ProviderConfig {
             protocol: None,
             images: None,
             stream_usage: true,
+            replay_reasoning: None,
             extra_body: Default::default(),
             headers: Default::default(),
             oauth2: None,

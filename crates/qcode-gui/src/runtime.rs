@@ -855,17 +855,12 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                             )
                                 as std::sync::Arc<dyn qcode_core::tool::Tool>]);
                         }
-                        // ADR-0064: sample once (or when an rc file moved),
-                        // then write what the agent will actually see. This
-                        // runs on the turn's task, not the UI thread.
-                        task_shell_env.current();
-                        if let Some(report) = task_shell_env.take_audit() {
-                            let _ = qcode_core::engine::SessionWriter::record_shell_audit(
-                                &store,
-                                &task_session,
-                                (&report).into(),
-                            );
-                        }
+                        // ADR-0064: sample once (or when an rc file moved), in
+                        // the background. `turn_started` must not wait for a
+                        // shell startup: the first `run_shell` awaits the same
+                        // sampling in the cache, and a turn that never runs a
+                        // shell never pays for it.
+                        task_shell_env.warm_in_background();
                         let options = RunOptions {
                             session_id: &task_session,
                             model: &task_model,
@@ -911,6 +906,15 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                         )
                         .await;
                         guard.armed = false;
+                        // 回合已释放会话锁，此时把后台采样结果（ADR-0064）
+                        // 写进事件日志不会与回合 writer 的 seq 竞争。
+                        if let Some(report) = task_shell_env.take_audit() {
+                            let _ = qcode_core::engine::SessionWriter::record_shell_audit(
+                                &store,
+                                &task_session,
+                                (&report).into(),
+                            );
+                        }
                         // 可续跑标志：turn 成功结束且未暂停/取消（goal 续跑的前提，
                         // 与 CLI/TUI 同一条判定）。
                         let can_continue = result

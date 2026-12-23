@@ -142,6 +142,36 @@ fn find_program(names: &[&str]) -> Option<OsString> {
     None
 }
 
+/// The description names the platform's actual shell dialect, so the model does
+/// not spend a round discovering that `grep`/`find` are missing on Windows or
+/// that PowerShell syntax fails on Unix.
+fn run_shell_description() -> String {
+    if cfg!(windows) {
+        "Run a PowerShell command inside the workspace. Commands run through \
+         PowerShell (pwsh/powershell; cmd.exe only as a fallback) with a fresh \
+         environment and workspace-root cwd unless `cwd` is given. Use PowerShell \
+         syntax such as `Select-String`, `Get-ChildItem` and `$env:VAR`. Unix tools \
+         (`grep`, `sed`, `find`, `rg`) are not guaranteed to exist: use the dedicated \
+         `glob` and `grep` tools for searching. Use `run_shell` for builds, tests, \
+         git and package managers, and the dedicated tools for reading and editing \
+         files. A command that outlives `timeout_secs` is not killed: it moves to \
+         the background and this returns a job handle, which `job_read` follows. \
+         Do not recursively scan a whole disk or the user's home directory to look \
+         for files: that takes minutes and blocks the turn."
+            .to_string()
+    } else {
+        "Run a POSIX shell command inside the workspace with a fresh environment and \
+         workspace-root cwd unless `cwd` is given. Use shell syntax (not PowerShell). \
+         Use `run_shell` for builds, tests, git and package managers, and the \
+         dedicated tools for reading, editing and searching files. A command that \
+         outlives `timeout_secs` is not killed: it moves to the background and this \
+         returns a job handle, which `job_read` follows. Do not recursively scan a \
+         whole disk or the user's home directory to look for files: that takes \
+         minutes and blocks the turn."
+            .to_string()
+    }
+}
+
 pub struct RunShell {
     sandbox: Arc<dyn Sandbox>,
     /// The user's shell environment, sampled once per session (ADR-0064).
@@ -212,18 +242,7 @@ impl Tool for RunShell {
     fn spec(&self) -> ToolSpec {
         ToolSpec {
             name: "run_shell".to_string(),
-            description: "Run a shell command inside the workspace. Use it for builds, \
-                          tests, git and package managers; use the dedicated tools for \
-                          reading and editing files. A command that outlives \
-                          `timeout_secs` is not killed: it moves to the background and \
-                          this returns a job handle, which `job_read` then follows. \
-                          Do not recursively scan a whole disk or the user's home \
-                          directory (e.g. `Get-ChildItem -Recurse` over `C:\\Users\\...` \
-                          or an unbounded `find /`) to look for files: that takes \
-                          minutes and blocks the turn. Search a specific directory with \
-                          a bounded depth, or use the dedicated `glob` / `grep` tools \
-                          instead."
-                .to_string(),
+            description: run_shell_description(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -413,7 +432,18 @@ impl Tool for RunShell {
         // it. Values from this process (`env_include`) come next, and the two
         // things the tool itself depends on — the temp dir and the network
         // proxy — win over all of it (ADR-0064).
-        if let Some(snapshot) = self.env.current_with(Some(self.sandbox.as_ref())) {
+        // Sampling can take hundreds of milliseconds (a shell startup), so wait
+        // for it on a blocking thread rather than on the async runtime. A
+        // background warm-up may already have finished or be in progress; the
+        // cache serialises both.
+        let env_cache = Arc::clone(&self.env);
+        let env_sandbox = Arc::clone(&self.sandbox);
+        let snapshot =
+            tokio::task::spawn_blocking(move || env_cache.current_with(Some(env_sandbox.as_ref())))
+                .await
+                .ok()
+                .flatten();
+        if let Some(snapshot) = snapshot {
             for (key, value) in snapshot.vars() {
                 command.env(key, value);
             }
