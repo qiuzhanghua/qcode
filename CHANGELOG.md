@@ -1,5 +1,90 @@
 # Changelog
 
+## 0.28.0 — 2026-12-22
+
+**内置技能包随二进制分发**（20 个外部技能包 + 原有 3 项，最低优先级自动发现）、
+**超限提示拆成三张独立的卡**（成本 / 轮数墙 / 长对话，忽略状态各自持久化）、
+**用户消息数上限独立成 `[agent] max_messages`**（默认 100，与单问题最大轮次解耦）、
+**会话标题设置收敛为两项**、**界面语言移到外观页**、主窗口原生标题改回 QCode。
+**没有破坏性变更**：`CONFIG_VERSION` 仍是 2，`EVENT_SCHEMA_VERSION` 仍是 14。
+
+### 为什么是 minor 而不是 patch
+
+- **新增内置技能包**：23 个技能（20 个新引入 + `example-skill` / `qcode-conventions` /
+  `qcode-verify`）随二进制分发，新装机即可用；新来源 `builtin` 进发现链。
+- **新增配置项** `[agent] max_messages`（默认 100），并把「长对话提醒」的触发口径
+  从 `max_turns` 拆出来——行为变化，配置 schema 的键变多（仍是 v2，老文件照读）。
+- 其余为界面调整与修复。
+
+### 内置技能包（ADR-0116）
+
+`crates/qcode-kernel/template/skill/` 下的技能包经 `rust-embed` 打进二进制，
+**首次发现时幂等物化**到 `<data_dir>/skills/builtin/`（已存在的目录不覆盖：用户改过的
+副本、上次跑过的结果都保留），作为发现链**最低优先级**来源——同名的外部技能
+（global / user / config / imported / project）覆盖它。`SkillSource` 新增 `Builtin`
+（`origin_label` = `builtin`）。
+
+- 20 个新包做了去宿主化改写：工具名映射（→ `cargo` / `make` 等）、删除平台专属材料、
+  技能间交叉引用改裸名、`docs/design` 路径本地化。逐项记录见
+  [docs/design/EXTERNAL-SKILLS-PORTING.md](docs/design/EXTERNAL-SKILLS-PORTING.md)
+- `builtin` 根与 global / user 根一样跟着家目录走：解不出家目录时不入列
+- 内置技能不特殊：仍按 description 触发，`user-invocable` /
+  `disable-model-invocation` 之类字段被忽略（不为 `using-superpowers` 的「会话开始强制
+  加载」改核心代码）
+
+### 超限提示：拆成三张卡，忽略状态各自持久化
+
+原「已达上限」单卡被三个来源共用（轮次暂停 / 成本暂停 / 长对话），文案无法各说各的。
+现在拆成三张独立卡片，忽略状态写进 `sessions/<id>/state.json` 的三个互不耦合的字段：
+
+| 卡 | 触发 | 忽略 / 操作 |
+|---|---|---|
+| 成本卡 | 撞成本预算暂停 | 新建任务 / 忽略 |
+| 轮数墙卡 | 撞 `max_turns` 暂停 | 暂停会话 / 忽略（豁免并立即继续当前回合） |
+| 长对话卡 | 会话累计用户消息数 ≥ `[agent] max_messages` | 新建会话 / 忽略 |
+
+- 旧的 `dismissed_round_hint` 删除（老数据由 serde 忽略，各卡重新弹一次）
+- **卡片 A（轮数墙）的「忽略」**：引擎重置计数并继续当前回合（会话级豁免，持久化在
+  `state.json`）；`no_progress`（连续同参调用）与 `max_cost_usd` 仍是兜底，不受影响
+- **自动化回合豁免轮数墙**：定时任务投递的回合（无人值守）跳过 `max_turns` 暂停——
+  用户没法过来点按钮；手动回合照常受限，与会话归属无关
+
+### `[agent] max_messages`（默认 100）
+
+用户消息数上限从 `max_turns` 中拆出来，与「单条消息内的模型调用次数上限」解耦；
+设置页「执行者与上下文」新增整数项，GUI 的长对话提醒读它。
+
+### 界面
+
+- **会话标题设置收敛**：设置页 `[session_title]` 只留 `enabled` 与 `max_title_bytes`
+  两个控件，其余 9 项不再展示、走内置默认值（键仍可解析、手改文件仍生效）。顺带补上
+  这两个保留项的读写分支——此前整组字段在设置页读不到也写不进去。
+- **界面语言移到外观页**并置首位（原在「执行者与上下文」页）；仍是 `config.toml` 字段，
+  保存路径不变。
+- **主窗口原生标题改回 `QCode`**：`a528381` 加自绘标题栏时把主窗口原生标题（任务栏缩略图
+  / Alt-Tab 用）误写成设置窗口的 `gui.setup.window_title`，悬浮任务栏图标时缩略图显示
+  「设置」。新增 `gui.main.window_title`；设置窗口保持「设置」。
+
+### 这批提交的测试修复
+
+7 个提交只推了 gitee，CI 没跑；补推前本地验证发现 2 条用例红——`8cb8125` 起内置技能
+总是被发现，`crates/qcode/tests/skills_list.rs` 还按「只有用户技能」写的：
+
+- `lists_global_configured_and_project_roots`：断言「6 个技能」→ 现在列出 6 个自定义 +
+  23 个内置；改成「自定义在列 + `[builtin]` 在 + 总数 = 6 + 内置个数」（内置个数从输出
+  数，加/删技能包不红）
+- `reports_disabled_and_empty_discovery`：「没有发现技能」那一支现在只在解不出家目录时
+  可达（内置根与 global/user 根都跟着家目录走）；新增 `list_without_home` 覆盖该分支，
+  并断言有家目录时不再出现该文案
+
+### 验证
+
+- workspace 全量：**1796** 项通过（0.27.0 时 1790）
+- `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources / advisories 四项全过
+- 双语 golden 92 项通过
+- 真机（Linux）已验：`qc skills list` 列出内置技能、会话内可激活
+
 ## 0.27.0 — 2026-12-18
 
 **输入框能上下键翻历史了**（TUI + GUI，本会话已提交的问题）、**默认上下文窗口

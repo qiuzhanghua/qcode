@@ -1,6 +1,8 @@
 # 外部 Agent 技能引入 qcode 的可行性分析
 
-> 状态：评估稿（尚未实施）
+> 状态：**已实施**（2026-12-22，`8cb8125`）。决策记录见 [DECISIONS.md](./DECISIONS.md) ADR-0116。
+> 落地的 20 项在 `crates/qcode-kernel/template/skill/`（连原有 3 项共 23 个内置技能包），
+> 发现与物化见 [SKILLS.md](./SKILLS.md) §2。
 > 范围：两类外部技能——一类面向软件交付流程的**流程技能集**，一类面向工程质量学科的**检查类技能**
 > 关联：SKILLS.md、TEMPLATES.md §5.3（内置技能包）
 

@@ -1,7 +1,7 @@
 # 命令执行写范围阶梯：沙箱兜底 + 只问提权（run_shell 审批重构）
 
 > 状态：设计草案（尚未定 ADR 编号）。
-> 相关：任务级的四个权限预设（含「完全访问」）已按 [ADR-0116](./DECISIONS.md) 落地，
+> 相关：任务级的四个权限预设（含「完全访问」）已按 [ADR-0117](./DECISIONS.md) 落地，
 > 与本草案的会话级 `SandboxModeChanged` 是两件事——本草案的 §2.2 仍未实施。
 > 关联：ADR-0064（shell 环境采样）、`docs/design/ASK-USER.md`（ask_user 提问工具）、
 > 既有 `ApprovalClass` / `Policy` / `Approver` 链路。

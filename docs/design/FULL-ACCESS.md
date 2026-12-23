@@ -1,6 +1,6 @@
 # 任务级「完全访问」权限设计
 
-> 状态：已实施（2026-12-23），决策记录见 [ADR-0116](./DECISIONS.md)。
+> 状态：已实施（2026-12-23），决策记录见 [ADR-0117](./DECISIONS.md)。
 > 关联：`docs/design/SANDBOX-MODE.md`（写范围阶梯）、既有 `ApprovalClass` /
 > `Policy` / `Approver` 链路、任务聚合（`Task` + 事件投影）。
 

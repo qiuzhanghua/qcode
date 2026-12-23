@@ -14,6 +14,7 @@ skill 里让模型跑的命令仍然走正常的策略与审批。
 
 | 来源 | 目录 |
 |---|---|
+| builtin | `<data_dir>/skills/builtin/<name>/SKILL.md`（随二进制分发，见下） |
 | global | `~/.agents/skills/<name>/SKILL.md`（`npx skills -g` 的通用位置） |
 | global | `~/.config/agents/skills/<name>/SKILL.md`（universal agent 位置） |
 | user | `~/.config/qcode/skills/<name>/SKILL.md` |
@@ -21,12 +22,16 @@ skill 里让模型跑的命令仍然走正常的策略与审批。
 | project | `<workspace>/.agents/skills/<name>/SKILL.md` |
 | project | `<workspace>/.qcode/skills/<name>/SKILL.md`（qcode 专属，最高） |
 
-- 优先级 global → user → config → project(.agents) → project(.qcode)，后者覆盖前者；
-  `roots` 支持 `~/`，相对路径按 workspace 解析。
+- 优先级 builtin → global → user → config → project(.agents) → project(.qcode)，后者覆盖
+  前者；`roots` 支持 `~/`，相对路径按 workspace 解析。
+- **builtin 是最低优先级来源**（ADR-0116）：`crates/qcode-kernel/template/skill/` 下的
+  技能包（现 23 个）随二进制分发，首次发现时**幂等物化**到 `<data_dir>/skills/builtin/`
+  （已存在的目录不覆盖——用户改过的副本、或上一次跑过的结果都保留）。任何外部来源的同名
+  技能覆盖内置的。
 - 同名时后加载的覆盖先加载的；其余按名字排序。
 - 目录名必须与 frontmatter 的 `name` 一致；不合法、缺字段、超限、symlink 的 skill 会
   `warn` 并跳过，不影响 qc 启动。
-- 没有 `HOME` 时只丢 global / user 根，config / project 根照常工作。
+- 没有 `HOME` 时只丢 builtin / global / user 根，config / project 根照常工作。
 - `[skills] enabled = false` 完全跳过发现；`qc skills list` 可打印发现结果与被检查的根。
 - `[skills] disabled` 里的技能**仍然被发现**，只是不进 system prompt（ADR-0110 §3）：
   过滤在索引的读侧，不在发现侧，否则服务器的 TTL 刷新会把它们塞回来。设置页的「技能」

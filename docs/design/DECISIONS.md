@@ -14973,7 +14973,63 @@ CI 必跑」那一半：`scripts/ci-cross-check.sh` 保留（`make check-platfor
 - 不做模糊匹配 / 前缀搜索（Ctrl-R 类，另立设计）
 - 不记录 slash 命令
 
-## ADR-0116：任务级「完全访问」是第四个权限预设——拆围栏，但 `deny` 仍然优先（2026-12-23）
+## ADR-0116：内置技能包随二进制分发，物化到 data_dir 作最低优先级发现源（2026-12-22）
+
+**状态**：已实施（2026-12-22，`8cb8125`）。评估与逐项改写记录见
+[EXTERNAL-SKILLS-PORTING.md](./EXTERNAL-SKILLS-PORTING.md)，发现链见
+[SKILLS.md](./SKILLS.md) §2。
+
+### 背景
+
+skill 机制（多根发现、渐进披露、`TEMPLATES.md §5.3` 的嵌入式技能模板）早就齐了，
+但 `template/skill/` 下只有 3 个包（`example-skill`、`qcode-conventions`、
+`qcode-verify`）：新装机的用户没有任何技能可用，除非自己去写。同时一批外部技能
+（工作流类 + 测试可靠性类）已经评估过，格式全兼容，差别只在去宿主化改写的成本。
+
+### §1 内置，不随用户目录分发
+
+`crates/qcode-kernel/template/skill/<name>/` 经 `rust-embed` 打进二进制，与 Provider /
+MCP 模板同一套机制。不写进用户的 `~/.config/qcode/skills/`：产品升级不该往用户的
+目录里塞文件，删不掉也分不清是谁写的。
+
+### §2 物化到 `<data_dir>/skills/builtin/`，幂等
+
+发现时 `ensure_builtin_skills(data_dir)` 把每个内置包写到磁盘；**已存在的目录不覆盖**
+——用户改过的副本留在原地，上一次跑的结果也保留。没有这一步，`SKILL.md` 的捆绑文件
+（`references/`、`scripts/`）就没法经文件路径打开：`skill` 工具的渐进披露是按目录读的。
+
+### §3 `Builtin` 是新来源，排最低
+
+`SkillSource::Builtin`（`origin_label` = `builtin`）插在发现链最前面，因此同名时任何
+外部来源（global / user / config / imported / project）覆盖它。用户在项目里写一个同名
+技能是有意的覆盖，内置的只是缺省。
+
+`builtin` 根与 global / user 根一样跟着家目录走（`home_dir()` 为 `None` 时不入列）——
+内置包本来就在 `<data_dir>` 下，`data_dir` 也由家目录推出。
+
+### §4 内置技能不特殊：仍按 description 触发
+
+`using-superpowers` 那类「会话开始强制加载」的元技能在 qcode 下没有钩子，按 description
+触发即可，**不为它改核心代码**。frontmatter 里 `user-invocable` /
+`disable-model-invocation` 之类字段被忽略，改写时据此调整正文。
+
+### 验证
+
+- `ensure_builtin_skills_materializes_idempotently`（物化 + 幂等）
+- `skill_roots_lists_builtin_first`（builtin 排最低）
+- `project_skill_overrides_same_named_builtin`（外部同名覆盖内置）
+- `qcode/tests/skills_list.rs`：有家目录时 `[builtin]` 在列且计数含内置；无家目录时
+  「没有发现技能」那一支照常工作
+- 真机（Linux）：`qc skills list` 列出 23 个内置技能，会话内 `skill` 工具可激活
+
+### 不做
+
+- 不做上游更新通道：静态引入，周期性比对上游由维护者手动做（维护债已记在评估文档
+  §7.2）。
+- 不做内置技能的按名开关豁免：要关就用设置页的 `[skills] disabled`，与其它来源同一套。
+- 不改发现顺序 / 不新增来源类型：只有 `builtin`，插在最前。
+
+## ADR-0117：任务级「完全访问」是第四个权限预设——拆围栏，但 `deny` 仍然优先（2026-12-23）
 
 **状态**：已实施（2026-12-23）。设计见 [FULL-ACCESS.md](./FULL-ACCESS.md)。
 
