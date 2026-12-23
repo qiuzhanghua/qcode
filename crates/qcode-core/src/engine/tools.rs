@@ -199,11 +199,18 @@ where
             continue;
         }
 
-        if parallel_reads && planned[index].class == Some(ApprovalClass::Read) {
+        // `run_shell` 永远不进并行只读批：整树预映像还没落盘时它不能开跑，而等它
+        // 的 `snapshot.wait()` 在下面那条串行路径上。名字为准（引擎对快照的承诺
+        // 本来就是按名字下的），所以哪怕某个工具把自己声明成 `Read`，也不会绕过。
+        if parallel_reads
+            && planned[index].class == Some(ApprovalClass::Read)
+            && planned[index].call.name != "run_shell"
+        {
             let start = index;
             while index < planned.len()
                 && planned[index].terminal.is_none()
                 && planned[index].class == Some(ApprovalClass::Read)
+                && planned[index].call.name != "run_shell"
             {
                 index += 1;
             }
