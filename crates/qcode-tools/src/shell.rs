@@ -339,11 +339,11 @@ impl Tool for RunShell {
         // 审批通过的一次性提权只作用于本次调用：先按阶梯确认它确实比当前
         // 范围更宽，再决定是否拆掉沙箱 / 把 roots 临时改成可写。
         let current_scope = ctx.preset.write_scope();
-        let effective_scope = ctx
+        let escalated = ctx
             .grant
             .shell_scope
-            .filter(|scope| is_escalation(current_scope, *scope))
-            .unwrap_or(current_scope);
+            .filter(|scope| is_escalation(current_scope, *scope));
+        let effective_scope = escalated.unwrap_or(current_scope);
         // 完全访问（或本次提权到 full_access）：任务级/本次调用把围栏整个拆掉，
         // 命令直接以原始 argv 运行。
         let sandbox: Arc<dyn Sandbox> =
@@ -355,9 +355,11 @@ impl Tool for RunShell {
                 );
                 Arc::new(NoSandbox)
             } else if needs_roots {
-                // 提权到 workspace_write 时，当前只读 roots 在本次调用里临时可写。
+                // **一次性提权**到 workspace_write 时，当前只读 roots 在本次调用里
+                // 临时可写。任务级 WorkspaceWrite / AutoJudge 预设不算提权：只读标记
+                // 是用户有意留的围栏（SANDBOX-MODE），除「完全访问」外没人拆它。
                 let widened_roots: Vec<qcode_core::task::Root>;
-                let roots = if effective_scope == WriteScope::WorkspaceWrite
+                let roots = if escalated == Some(WriteScope::WorkspaceWrite)
                     && ctx
                         .roots
                         .iter()

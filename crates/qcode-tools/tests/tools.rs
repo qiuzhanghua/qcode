@@ -530,6 +530,89 @@ async fn shell_follows_the_root_matrix() {
     assert!(!ro.join("denied.txt").exists());
 }
 
+/// 一次性的 `workspace_write` 提权（审批放行后写的 `ApprovalGrant`）只对**本次**
+/// 调用生效：它会把只读 roots 临时改成可写，好让脚本真正能写进去；下一次没有
+/// 授权的调用照旧被拒。反过来说，任务级的 `WorkspaceWrite` 预设**不是**提权——
+/// 那种情况下只读标记必须保留（`shell_follows_the_root_matrix` 盯的就是这一半）。
+#[cfg(target_os = "macos")]
+#[tokio::test]
+async fn a_one_off_escalation_widens_a_read_only_root_for_that_call_only() {
+    use qcode_core::tool::ApprovalGrant;
+    use qcode_core::write_scope::WriteScope;
+    use qcode_tools::sandbox::{Sandbox, SandboxExec, SandboxNetwork};
+
+    let base = tempfile::tempdir().unwrap();
+    let base = base.path().canonicalize().unwrap();
+    let rw = base.join("code");
+    let ro = base.join("docs");
+    for dir in [&rw, &ro] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+
+    let seed = SandboxExec::new(&rw, SandboxNetwork::Deny).unwrap();
+    if let Err(error) = seed.check() {
+        let detail = error.to_string();
+        assert!(
+            detail.contains("Operation not permitted") || detail.contains("EPERM"),
+            "sandbox-exec preflight failed: {detail}"
+        );
+        eprintln!("skipping: nested sandbox-exec is not permitted here: {detail}");
+        return;
+    }
+
+    let roots = vec![
+        Root {
+            id: "code".into(),
+            label: "code".into(),
+            path: rw.clone(),
+            access: RootAccess::ReadWrite,
+            primary: true,
+        },
+        Root {
+            id: "docs".into(),
+            label: "docs".into(),
+            path: ro.clone(),
+            access: RootAccess::ReadOnly,
+            primary: false,
+        },
+    ];
+    let shell = RunShell::new(Arc::new(seed));
+    let command = json!({"command": format!("printf hi > '{}'", ro.join("granted.txt").display())});
+
+    // 提权只在「比任务当前范围更宽」时成立：任务预设是只读，一次性授权是
+    // workspace_write —— 这才是引擎会发出的那一种组合。
+    let escalated = ToolContext::for_test(base.clone())
+        .with_roots(roots.clone())
+        .with_preset(qcode_core::task::AccessPreset::ReadOnly)
+        .with_grant(ApprovalGrant {
+            shell_scope: Some(WriteScope::WorkspaceWrite),
+            ..ApprovalGrant::default()
+        });
+    let output = shell
+        .execute(&escalated, command.clone())
+        .await
+        .expect("shell");
+    assert_eq!(
+        output.metadata.exit_code,
+        Some(0),
+        "one-off escalation should widen the read-only root: {}",
+        output.output
+    );
+    assert!(ro.join("granted.txt").is_file());
+
+    // 没有授权的那一次照旧被拒（同一预设、同一 roots）。
+    let plain = ToolContext::for_test(base.clone())
+        .with_roots(roots)
+        .with_preset(qcode_core::task::AccessPreset::ReadOnly);
+    let denied = shell.execute(&plain, command).await.expect("shell");
+    assert_ne!(
+        denied.metadata.exit_code,
+        Some(0),
+        "the grant must not outlive the call: {}",
+        denied.output
+    );
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_sampled_environment_reaches_the_command() {
