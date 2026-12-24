@@ -276,6 +276,12 @@ pub(crate) struct Shell {
     /// popover budgets itself against half of it, so the card never reaches
     /// into the composer.
     pub(crate) transcript_height: std::rc::Rc<std::cell::Cell<f32>>,
+    /// Width of the transcript column (the scroll column, before its own
+    /// left/right padding), measured during prepaint. The transcript rows pin
+    /// their width to it so the virtual list measures them the same on both of
+    /// its layout passes — see the row renderer in `render/main.rs`.
+    /// `0.0` until the first prepaint.
+    pub(crate) transcript_width: std::rc::Rc<std::cell::Cell<f32>>,
     pub(crate) backend: Box<dyn Backend>,
     pub(crate) tasks: Vec<TaskRow>,
     pub(crate) titles: std::collections::BTreeMap<String, String>,
@@ -623,6 +629,7 @@ impl Shell {
             rail_popup: None,
             rail_popup_close_at: None,
             transcript_height: std::rc::Rc::new(std::cell::Cell::new(600.0)),
+            transcript_width: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             backend,
             tasks,
             titles,
@@ -766,17 +773,30 @@ impl Shell {
         self.ui.units = units;
         let count = self.ui.units.len() + self.typing_extra();
         if count < self.ui.last_blocks {
-            self.ui
-                .scroller
-                .update(cx, |state, cx| state.reset(count, cx));
+            // 尾部行被摘掉（回合结束摘掉打字行、插话被认领）：只摘掉尾部那几行，
+            // 不能用 reset。reset 会连阅读锚点和每一行的已测高度一起丢掉，上方
+            // 行回到 0 高，视图被钉回底部；之后向上滚动时高度树失真，行界处就
+            // 会直接跳到行首。
+            let removed = self.ui.last_blocks - count;
+            self.ui.scroller.update(cx, |state, cx| {
+                let _ = state.splice(count..count + removed, 0, cx);
+            });
         } else if count > self.ui.last_blocks {
             self.ui.scroller.update(cx, |state, cx| {
                 state.append(count - self.ui.last_blocks, cx);
             });
-        } else {
+        } else if self.ui.scroller.read(cx).is_following_tail() {
             // 流式输出（工具结果、权威回答、过程摘要）只会改变当前回合所在行的
             // 高度。只重测该行，不能整表 remeasure：后者会把视口上方的已测量行
             // 清成 Unmeasured（高度按 0 计），向上滚动时锚点/高度树失真导致乱跳。
+            //
+            // 用户已经向上翻走时（不再跟随尾部）整个分支都不做：重测会给 gpui
+            // 一个 pending 锚点，它按「这一帧量出来的行高」把锚点夹进行内
+            // （`pending.min(height)`）。布局的 request_layout 那一趟是按
+            // MaxContent 宽度量的（文本不折行，行高只有真实高度的一小截），
+            // 锚点一被夹小，正在读的位置就整段上移——上滚时的乱跳就是它。
+            // 行高由布局在它进入渲染窗口时自己量；滚回底部、恢复跟随尾部后
+            // 再重测即可。
             match self
                 .ui
                 .units

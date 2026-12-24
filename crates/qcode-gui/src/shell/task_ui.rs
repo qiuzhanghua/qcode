@@ -13,6 +13,18 @@
 //! stays on `Shell`: it is the same for every task and must survive a switch.
 
 use super::*;
+use gpui_kit::component::text::TextViewState;
+
+/// 一个跨帧保留的富文本视图状态：已解析的 markdown 文档留在 `state` 里，
+/// 虚拟列表把行移出渲染树再移回来时不用重新解析，第一趟布局就是真实高度。
+pub(crate) struct CachedTextState {
+    pub(crate) state: Entity<TextViewState>,
+    /// 建这个状态时的源文本，用来识别文本变化（会话切换、流式追加）。
+    pub(crate) text: String,
+    /// 解析已完成（`!is_parsing()`）。解析中的状态文档是空的，量出来的高度
+    /// 只有 0，行渲染先退回临时 keyed state，等这里就绪再切过来。
+    pub(crate) ready: bool,
+}
 
 /// Monotonic view identity. Deferred callbacks (a timer, an observer) capture
 /// it and do nothing if [`Shell::ui`] no longer has that id: after a switch the
@@ -43,6 +55,16 @@ pub(crate) struct TaskUi {
     /// 只有 `&Shell`，靠这个 RefCell 惰性建句柄并按 key 跨帧复用同一个
     /// `ScrollHandle`——每帧新建会把滚动位置重置回顶部。
     pub(crate) block_scroll: std::cell::RefCell<std::collections::HashMap<String, ScrollHandle>>,
+    /// 对话流里富文本视图的长生命周期状态，按视图 key 缓存（随任务 park/install
+    /// 保留）。行被虚拟列表移出渲染树时，行内 `TextView` 的 `use_keyed_state`
+    /// 会被 gpui 丢掉；再进来时状态从零重建，超过 4KB 的 markdown 走后台解析，
+    /// 第一趟布局文本高度为 0，整行高度塌成很矮的值并写进行高求和树——滚轮跨
+    /// 行就按这个短高度重算锚点，画面直接跳到后面的行。把状态存在这里，行重新
+    /// 挂载时带着已解析的文档布局，第一趟就是真实高度。
+    pub(crate) text_states: std::cell::RefCell<std::collections::HashMap<String, CachedTextState>>,
+    /// 行渲染时登记、待下一帧 `Shell::render` 创建/更新的文本状态 `key -> 文本`。
+    /// 行渲染只拿得到 `&Shell`，创建实体需要 `&mut Context<Shell>`。
+    pub(crate) text_state_requests: std::cell::RefCell<std::collections::HashMap<String, String>>,
     /// Per-turn execution-process container expansion.
     pub(crate) process_open_turns: std::collections::HashSet<usize>,
     /// 按 (turn 序号, 段首块索引) 展开的执行过程分组；未包含 = 折叠。
@@ -201,6 +223,8 @@ impl TaskUi {
             expanded_process: None,
             expanded_code: HashSet::new(),
             block_scroll: std::cell::RefCell::new(std::collections::HashMap::new()),
+            text_states: std::cell::RefCell::new(std::collections::HashMap::new()),
+            text_state_requests: std::cell::RefCell::new(std::collections::HashMap::new()),
             process_open_turns: std::collections::HashSet::new(),
             segment_open: std::collections::HashSet::new(),
             scheduled_open: std::collections::HashSet::new(),
@@ -246,6 +270,71 @@ impl TaskUi {
         )
     }
 
+    /// 行渲染时登记一个富文本状态请求。文本与缓存一致时不重复登记。
+    pub(crate) fn request_text_state(&self, key: &str, text: &str) {
+        if self
+            .text_states
+            .borrow()
+            .get(key)
+            .is_some_and(|entry| entry.text == text)
+        {
+            return;
+        }
+        let mut requests = self.text_state_requests.borrow_mut();
+        if requests.get(key).is_some_and(|pending| pending == text) {
+            return;
+        }
+        requests.insert(key.to_owned(), text.to_owned());
+    }
+
+    /// 处理上一帧行渲染留下的文本状态请求，并刷新解析完成标记。
+    ///
+    /// 文本未变的状态原样保留（包括当前不在渲染窗口里的行），这样行重新进入
+    /// 虚拟列表时 `TextViewState` 已带解析好的文档，第一趟布局就是真实高度。
+    pub(crate) fn sync_text_states(&mut self, cx: &mut Context<Shell>) {
+        let requests = std::mem::take(&mut *self.text_state_requests.borrow_mut());
+        for (key, text) in requests {
+            let existing = self
+                .text_states
+                .borrow()
+                .get(&key)
+                .map(|entry| entry.state.clone());
+            match existing {
+                Some(state) => {
+                    let changed = self
+                        .text_states
+                        .borrow()
+                        .get(&key)
+                        .is_some_and(|entry| entry.text != text);
+                    if changed {
+                        if let Some(entry) = self.text_states.borrow_mut().get_mut(&key) {
+                            entry.text = text.clone();
+                            entry.ready = false;
+                        }
+                        state.update(cx, |state, cx| state.set_text(&text, cx));
+                    }
+                }
+                None => {
+                    let state = cx.new(|cx| TextViewState::markdown(&text, cx));
+                    self.text_states.borrow_mut().insert(
+                        key,
+                        CachedTextState {
+                            state,
+                            text,
+                            ready: false,
+                        },
+                    );
+                }
+            }
+        }
+        let mut states = self.text_states.borrow_mut();
+        for entry in states.values_mut() {
+            if !entry.ready && !entry.state.read(cx).is_parsing() {
+                entry.ready = true;
+            }
+        }
+    }
+
     /// 设置报错横幅并给仲裁器打号。None→Some 打号；Some→Some 替换时保留原
     /// 序号（登录流程原地刷横幅不重新排队）。
     pub(crate) fn set_error_banner(&mut self, message: String) {
@@ -289,6 +378,11 @@ impl Shell {
             expanded_process: std::mem::replace(&mut self.ui.expanded_process, ui.expanded_process),
             expanded_code: std::mem::replace(&mut self.ui.expanded_code, ui.expanded_code),
             block_scroll: std::mem::replace(&mut self.ui.block_scroll, ui.block_scroll),
+            text_states: std::mem::replace(&mut self.ui.text_states, ui.text_states),
+            text_state_requests: std::mem::replace(
+                &mut self.ui.text_state_requests,
+                ui.text_state_requests,
+            ),
             process_open_turns: std::mem::replace(
                 &mut self.ui.process_open_turns,
                 ui.process_open_turns,

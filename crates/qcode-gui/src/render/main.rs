@@ -1194,14 +1194,25 @@ impl Shell {
             let entity = entity.clone();
             move |index, _window, cx| {
                 let shell = entity.read(cx);
-                unit_row(
+                let row = unit_row(
                     index,
                     shell,
                     &entity,
                     running_mark,
                     running_color,
                     running_divider,
-                )
+                );
+                // 行宽钉成像素值：宽度取上一帧 prepaint 到的对话列宽，减去列自身
+                // 左右内边距（TRANSCRIPT_PAD_L/R）和 MessageScroller 行包装的
+                // px_3；两趟布局量出同一个宽度。
+                let column_width = shell.transcript_width.get();
+                let pinned_width = (column_width > 0.0)
+                    .then_some(column_width - TRANSCRIPT_PAD_L - TRANSCRIPT_PAD_R - 24.0);
+                let mut wrapper = div().w_full();
+                if let Some(width) = pinned_width {
+                    wrapper = wrapper.w(px(width));
+                }
+                wrapper.child(row).into_any_element()
             }
         })
         .scrollbar(false)
@@ -1288,6 +1299,7 @@ impl Shell {
             .child({
                 let rail = self.render_turn_rail(window, cx);
                 let measured = self.transcript_height.clone();
+                let measured_width = self.transcript_width.clone();
                 // The measurement is the *transcript* height; the command-output
                 // card now lives in the composer instead of replacing the
                 // transcript, so the scroll column is always the transcript and
@@ -1304,6 +1316,7 @@ impl Shell {
                     .on_children_prepainted(move |bounds, _window, _cx| {
                         if let Some(scroll) = bounds.first() {
                             measured.set(scroll.size.height.as_f32());
+                            measured_width.set(scroll.size.width.as_f32());
                             tb_for_prepaint.set(Some(*scroll));
                         }
                     })

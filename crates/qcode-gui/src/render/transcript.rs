@@ -520,7 +520,7 @@ pub(crate) fn reasoning_row(
                 .overflow_y_scroll()
                 .track_scroll(handle)
                 .child(
-                    TextView::markdown(format!("reasoning-body-{block}"), entry.text.clone())
+                    cached_text_view(shell, format!("reasoning-body-{block}"), &entry.text)
                         .code_block_actions(|_, _, _| div().into_any_element())
                         .text_size(sp(SECONDARY_SIZE))
                         .line_height(sp(SECONDARY_LINE))
@@ -715,122 +715,98 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
     // 自身采用与 thinking 块相同的交互：折叠态一行摘要（取目标第一行，
     // 与 `reasoning_preview` 同阈值），点击行在下方展开完整目标框，超过
     // 15 行（或整体超长）框内纵向滚动，框底挂「收起」按钮。
-    let goal_block = if let Some(goal) = &shell.ui.app.goal
-        && is_latest_turn
-    {
-        let open = shell.goal_open;
-        let preview = short_preview(&goal.objective, FOLD_SUMMARY_COLS);
-        let mut block = div().flex().flex_col().gap_1().w_full().items_start();
-        block = block.child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .justify_start()
-                .w_full()
-                .gap_1()
-                .px_6()
-                .py_1()
-                .id("goal-toggle")
-                .cursor_pointer()
-                .text_size(sp(SECONDARY_SIZE))
-                .text_color(rgb(0x888888))
-                .on_click({
-                    let entity = entity.clone();
-                    move |_, _, cx| {
-                        entity.update(cx, |shell, cx| shell.toggle_goal(cx));
-                    }
-                })
-                .child(header_lead(
-                    open,
-                    IconName::Target,
-                    qcode_i18n::tr("gui.transcript.goal").to_string(),
-                ))
-                .children((!open && !preview.is_empty()).then(|| {
-                    div()
-                        .text_color(rgb(0x777777))
-                        // `min_w_0` 是必须的：没有它 flex 子项可以用内容宽度
-                        // 把行撑出对话框，`truncate` 的省略号就不会触发。
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .child(format!("· {preview}"))
-                })),
-        );
-        if open {
-            // 完整目标框：与 thinking 正文同款——超过 15 行（或单行/整体超长
-            // 2000 字符）框内纵向滚动（滚动条宽度为 0），框底挂「收起」按钮。
-            let long = goal.objective.lines().count() > PROCESS_BOX_MAX_LINES
-                || goal.objective.chars().count() > OUTPUT_FOLD_CHARS;
-            let body = process_scroll_bounce("goal".to_string(), shell, |handle| {
-                div()
-                    .id("goal-body-scroll")
-                    .w_full()
-                    .rounded(px(6.0))
-                    .bg(rgba(0x7f7f7f08))
-                    .border_1()
-                    .border_color(rgba(0x7f7f7f20))
-                    .p_2()
-                    .when(long, |this| {
-                        this.rounded_b(px(0.0))
-                            .max_h(sp(SECONDARY_LINE) * PROCESS_BOX_MAX_LINES as f32)
-                    })
-                    .overflow_y_scroll()
-                    .track_scroll(handle)
-                    .child(
-                        TextView::markdown(format!("goal-body-{index}"), goal.objective.clone())
-                            .code_block_actions(|_, _, _| div().into_any_element())
-                            .text_size(sp(SECONDARY_SIZE))
-                            .line_height(sp(SECONDARY_LINE))
-                            .text_color(rgb(0x777777)),
-                    )
-                    .into_any_element()
-            });
-            block = block.child(
-                // 弹框左缘：对齐 header 里 Target 图标正中间（默认字号下
-                // 42px）。用 sp() 随 Ctrl+± 字号缩放，缩放后相对位置不变。
-                div().w_full().pl(sp(42.0)).pr_6().pb_2().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_0()
-                        .w_full()
-                        .child(body)
-                        .when(long, |this| {
-                            this.child(collapse_button(
-                                "goal".to_string(),
-                                entity,
-                                move |shell, cx| shell.toggle_goal(cx),
-                            ))
-                        }),
-                ),
-            );
-            // 轮次/阶段信息行 + 达到轮次上限提示（仍 active 时），展开时一并
-            // 显示在完整目标框下方，让用户决定提高上限或收尾。左缘与弹框对齐
-            // （同 sp(42.0)），随字号缩放保持一致。
+    let goal_block =
+        if let Some(goal) = &shell.ui.app.goal
+            && is_latest_turn
+        {
+            let open = shell.goal_open;
+            let preview = short_preview(&goal.objective, FOLD_SUMMARY_COLS);
+            let mut block = div().flex().flex_col().gap_1().w_full().items_start();
             block = block.child(
                 div()
                     .flex()
                     .flex_row()
                     .items_center()
+                    .justify_start()
+                    .w_full()
                     .gap_1()
-                    .pl(sp(42.0))
-                    .pr_6()
-                    .pb_1()
+                    .px_6()
+                    .py_1()
+                    .id("goal-toggle")
+                    .cursor_pointer()
                     .text_size(sp(SECONDARY_SIZE))
-                    .text_color(rgb(0xb38000))
-                    .child(qcode_i18n::trp(
-                        "gui.transcript.goal_meta",
-                        &[
-                            goal.rounds_started.to_string().as_str(),
-                            goal.max_goal_rounds.to_string().as_str(),
-                            phase_label(&goal.phase),
-                        ],
-                    )),
+                    .text_color(rgb(0x888888))
+                    .on_click({
+                        let entity = entity.clone();
+                        move |_, _, cx| {
+                            entity.update(cx, |shell, cx| shell.toggle_goal(cx));
+                        }
+                    })
+                    .child(header_lead(
+                        open,
+                        IconName::Target,
+                        qcode_i18n::tr("gui.transcript.goal").to_string(),
+                    ))
+                    .children((!open && !preview.is_empty()).then(|| {
+                        div()
+                            .text_color(rgb(0x777777))
+                            // `min_w_0` 是必须的：没有它 flex 子项可以用内容宽度
+                            // 把行撑出对话框，`truncate` 的省略号就不会触发。
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .child(format!("· {preview}"))
+                    })),
             );
-            if goal.phase == qcode_core::goal::GoalPhase::Active
-                && goal.rounds_started >= goal.max_goal_rounds
-            {
+            if open {
+                // 完整目标框：与 thinking 正文同款——超过 15 行（或单行/整体超长
+                // 2000 字符）框内纵向滚动（滚动条宽度为 0），框底挂「收起」按钮。
+                let long = goal.objective.lines().count() > PROCESS_BOX_MAX_LINES
+                    || goal.objective.chars().count() > OUTPUT_FOLD_CHARS;
+                let body = process_scroll_bounce("goal".to_string(), shell, |handle| {
+                    div()
+                        .id("goal-body-scroll")
+                        .w_full()
+                        .rounded(px(6.0))
+                        .bg(rgba(0x7f7f7f08))
+                        .border_1()
+                        .border_color(rgba(0x7f7f7f20))
+                        .p_2()
+                        .when(long, |this| {
+                            this.rounded_b(px(0.0))
+                                .max_h(sp(SECONDARY_LINE) * PROCESS_BOX_MAX_LINES as f32)
+                        })
+                        .overflow_y_scroll()
+                        .track_scroll(handle)
+                        .child(
+                            cached_text_view(shell, format!("goal-body-{index}"), &goal.objective)
+                                .code_block_actions(|_, _, _| div().into_any_element())
+                                .text_size(sp(SECONDARY_SIZE))
+                                .line_height(sp(SECONDARY_LINE))
+                                .text_color(rgb(0x777777)),
+                        )
+                        .into_any_element()
+                });
+                block =
+                    block.child(
+                        // 弹框左缘：对齐 header 里 Target 图标正中间（默认字号下
+                        // 42px）。用 sp() 随 Ctrl+± 字号缩放，缩放后相对位置不变。
+                        div().w_full().pl(sp(42.0)).pr_6().pb_2().child(
+                            div().flex().flex_col().gap_0().w_full().child(body).when(
+                                long,
+                                |this| {
+                                    this.child(collapse_button(
+                                        "goal".to_string(),
+                                        entity,
+                                        move |shell, cx| shell.toggle_goal(cx),
+                                    ))
+                                },
+                            ),
+                        ),
+                    );
+                // 轮次/阶段信息行 + 达到轮次上限提示（仍 active 时），展开时一并
+                // 显示在完整目标框下方，让用户决定提高上限或收尾。左缘与弹框对齐
+                // （同 sp(42.0)），随字号缩放保持一致。
                 block = block.child(
                     div()
                         .flex()
@@ -842,14 +818,37 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                         .pb_1()
                         .text_size(sp(SECONDARY_SIZE))
                         .text_color(rgb(0xb38000))
-                        .child(qcode_i18n::tr("gui.transcript.goal_limit")),
+                        .child(qcode_i18n::trp(
+                            "gui.transcript.goal_meta",
+                            &[
+                                goal.rounds_started.to_string().as_str(),
+                                goal.max_goal_rounds.to_string().as_str(),
+                                phase_label(&goal.phase),
+                            ],
+                        )),
                 );
+                if goal.phase == qcode_core::goal::GoalPhase::Active
+                    && goal.rounds_started >= goal.max_goal_rounds
+                {
+                    block = block.child(
+                        div()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_1()
+                            .pl(sp(42.0))
+                            .pr_6()
+                            .pb_1()
+                            .text_size(sp(SECONDARY_SIZE))
+                            .text_color(rgb(0xb38000))
+                            .child(qcode_i18n::tr("gui.transcript.goal_limit")),
+                    );
+                }
             }
-        }
-        Some(block.into_any_element())
-    } else {
-        None
-    };
+            Some(block.into_any_element())
+        } else {
+            None
+        };
 
     // `Block::Notice` 是状态栏内容，不再在对话流里渲染成一行 “note › …”。
     // 执行过程的项数也只统计真正会渲染的块。
@@ -1615,6 +1614,30 @@ fn copy_chip(
         .into_any_element()
 }
 
+/// 对话流里的富文本视图：优先复用按 `key` 缓存的长生命周期 `TextViewState`。
+///
+/// 虚拟列表把行移出渲染树时，行内 `TextView` 自带的 `use_keyed_state` 会被
+/// 丢掉；行再进来时状态从零重建，超过 4KB 的 markdown 走后台解析，第一趟布局
+/// 文本高度为 0，整行塌成短高度并写进行高树，滚动锚点按短高度落位就会跳到
+/// 后面的行。缓存里的状态带着已解析的文档，重新挂载时第一趟就是真实高度。
+/// 尚未就绪（还在解析、或文本刚变）时先退回临时 keyed state，等解析完成再切
+/// 到缓存状态——两者内容一致，布局高度相同，不会跳动。
+fn cached_text_view(shell: &Shell, key: impl Into<String>, text: &str) -> TextView {
+    let key = key.into();
+    shell.ui.request_text_state(&key, text);
+    let ready = shell
+        .ui
+        .text_states
+        .borrow()
+        .get(&key)
+        .filter(|entry| entry.ready && entry.text == text)
+        .map(|entry| entry.state.clone());
+    match ready {
+        Some(state) => TextView::new(&state),
+        None => TextView::markdown(key, text),
+    }
+}
+
 pub(crate) fn markdown_with_folds(
     index: usize,
     text: &str,
@@ -1634,7 +1657,7 @@ pub(crate) fn markdown_with_folds(
         match segment {
             MarkdownSegment::Text(body) => {
                 column = column.child(
-                    TextView::markdown(format!("assistant-{index}-{segment_index}"), body)
+                    cached_text_view(shell, format!("assistant-{index}-{segment_index}"), &body)
                         .text_size(sp(ANSWER_SIZE))
                         .line_height(sp(ANSWER_LINE)),
                 );
@@ -1656,7 +1679,7 @@ pub(crate) fn markdown_with_folds(
                 // toggle below reads as one piece with it.
                 let mut block = div().flex().flex_col().gap_0().my_1().pl_4();
                 let flash = format!("code-{key}");
-                let mut code = TextView::markdown(format!("assistant-code-{key}"), fence)
+                let mut code = cached_text_view(shell, format!("assistant-code-{key}"), &fence)
                     .code_block_actions(code_block_copy_actions(
                         flash.clone(),
                         language.clone(),
@@ -2092,7 +2115,7 @@ fn question_reply_bubble(
             }
             questions.into_any_element()
         }
-        None => TextView::markdown(format!("user-{index}"), text.to_string())
+        None => cached_text_view(shell, format!("user-{index}"), text)
             .code_block_actions(|_, _, _| div().into_any_element())
             .text_size(sp(ANSWER_SIZE))
             .line_height(sp(ANSWER_LINE))
@@ -2245,10 +2268,14 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                             .when(open, |this| {
                                 this.child(
                                     div().px_3().py_2().flex().flex_col().child(
-                                        TextView::markdown(format!("scheduled-{index}"), prompt)
-                                            .code_block_actions(|_, _, _| div().into_any_element())
-                                            .text_size(sp(BODY_SIZE))
-                                            .line_height(sp(BODY_LINE)),
+                                        cached_text_view(
+                                            shell,
+                                            format!("scheduled-{index}"),
+                                            &prompt,
+                                        )
+                                        .code_block_actions(|_, _, _| div().into_any_element())
+                                        .text_size(sp(BODY_SIZE))
+                                        .line_height(sp(BODY_LINE)),
                                     ),
                                 )
                             }),
@@ -2276,7 +2303,7 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     .text_size(sp(ANSWER_SIZE))
                     .line_height(sp(ANSWER_LINE))
                     .child(
-                        TextView::markdown(format!("user-{index}"), text.clone())
+                        cached_text_view(shell, format!("user-{index}"), text)
                             .text_size(sp(ANSWER_SIZE))
                             .line_height(sp(ANSWER_LINE)),
                     ),
@@ -2537,7 +2564,7 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     .overflow_y_scroll()
                     .track_scroll(handle)
                     .child(
-                        TextView::markdown(format!("reasoning-{index}"), entry.text.clone())
+                        cached_text_view(shell, format!("reasoning-{index}"), &entry.text)
                             .code_block_actions(|_, _, _| div().into_any_element())
                             .text_size(sp(SECONDARY_SIZE))
                             .line_height(sp(SECONDARY_LINE)),
@@ -2558,7 +2585,7 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
             .text_size(sp(SECONDARY_SIZE))
             .line_height(sp(SECONDARY_LINE))
             .child(
-                TextView::markdown(format!("skill-{index}"), text.clone())
+                cached_text_view(shell, format!("skill-{index}"), text)
                     .text_size(sp(SECONDARY_SIZE))
                     .line_height(sp(SECONDARY_LINE)),
             )
@@ -2762,7 +2789,7 @@ fn pause_card(
     }
     if let Some(summary) = card.summary {
         body = body.child(
-            TextView::markdown(format!("pause-summary-{index}"), summary)
+            cached_text_view(shell, format!("pause-summary-{index}"), &summary)
                 .text_size(sp(BODY_SIZE))
                 .line_height(sp(BODY_LINE)),
         );
