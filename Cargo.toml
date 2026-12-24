@@ -59,7 +59,7 @@ zed-xim-ctext = { path = "vendor/zed-xim-ctext" }
 # 此前 fork 的两个补丁（IsWindow 守卫 / HLSL 门控）已由上游修复。参见 README 历史。
 
 [workspace.package]
-version = "0.29.0"
+version = "0.30.0"
 edition = "2024"
 license = "MIT"
 # The floor is deliberately the version every entry point already uses: the
@@ -125,7 +125,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # spans survive; see the ADR for the full comparison.
 tracing-appender = "0.2"
 tempfile = "3"
-ratatui = "=0.29.0"
+ratatui = "=0.30.0"
 # MCP SDK. Pinned to a major-minor we can read: the client API is still
 # pre-1.0 and changes between minors.
 #

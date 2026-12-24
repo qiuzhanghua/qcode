@@ -1,5 +1,84 @@
 # Changelog
 
+## 0.30.0 — 2026-12-25
+
+**自动审批改由 AI 预判并让一次性授权真正生效**（越界写 / 沙箱提权批准后，那次调用
+真的越过围栏）、**审批卡片显示任务真实目录与 AI 预判结果**、**对话中切换权限模式
+在下一个 step 边界生效**、**文件写操作按文件互斥、不同文件并行**、以及三处对话流
+体验修复（插队消息立即宏观折叠、重试指示行移到正文末端、向上滚动不再乱跳）。
+**协议零变更**：`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 minor 而不是 patch
+
+- 新能力：自动审批的 AI 预判（含「一次性授权」在执行层真的生效）、对话中切换权限
+  模式在 step 边界生效、文件写操作跨文件并行（10 并发，同文件互斥）。
+- 三处行为变化：审批卡片改为展示任务真实目录 + AI 预判结果；运行中切权限不再等
+  回合结束；重试指示行位置与清除时机。
+
+### 自动审批：AI 预判 + 一次性授权真正生效
+
+- `ApprovalMode::AutoJudge` 的语义收窄为「介于工作区可写与完全访问之间」：Ask 决策
+  先由 LLM 预审，不危害系统的操作（含普通工作区外写入与常规命令）由 AI 直接放行，
+  只有可能破坏系统或销毁数据的操作、以及预审失败时才询问用户
+- 预审输入新增 `workspace_roots`（任务授权的根目录），让判断器能区分「工作区外
+  普通写入」与「系统目录」（`core.judge.line_workspace`）
+- **一次性授权（`ApprovalGrant`）真的起作用了**：审批通过后只给**本次调用**发一张
+  授权（`allow_outside` / `shell_scope`），不写回任务预设；`run_shell` 据此拆沙箱或
+  把只读 roots 临时改成可写，写工具据此越过 roots 围栏
+- `ApprovalClass::Execute`：AutoJudge 下被 AI 退回人工的 shell 命令，**人工明确批准**
+  后授予本次 `full_access`，批准后的命令真的能跑
+- 审批卡片：显示**该次调用自己的 cwd / 任务根目录**（不再是 GUI 启动目录），并展示
+  AI 预判结果；只有「越界写入 / 沙箱提权」才说成「无法写入目录」（`explain_confirm`）
+
+### 对话中切换权限模式：在 step 边界生效
+
+- 运行中切换不再排队到回合结束：后端转成 `SetAccessPreset` 命令，引擎在下一个
+  step 边界生效并落盘；按钮即时回显（`pending_presets`），回合结束清乐观值、以
+  日志为准
+- 撤掉旧的那句「权限模式变更将在该 Turn 结束后应用」notice（key 已删）
+
+### 文件写操作按文件互斥，不同文件并行
+
+- 新增 `qcode-tools/src/file_lock.rs`：进程级、按路径的 `tokio::sync::Mutex`
+  （`write_file` / `edit_file` / `apply_patch` 在读写全程持有；`apply_patch` 多目标
+  按序加锁防死锁）
+- 调度器把相邻的同类调用成批并行：读与读一批、文件写与文件写一批（上限 10），
+  shell / MCP 仍单独按原位执行，**读不越过写**；结果按 provider 顺序回填
+- `MAX_PARALLEL_READS` 更名 `MAX_PARALLEL_TOOL_CALLS`（不再是只读专用）
+
+### 对话流
+
+- **新消息插队（steer）时旧轮立即宏观折叠**：`split_turn` 把还开着的 turn 封口并
+  标记 `superseded`，状态行显示「已接收用户新消息」，耗时算到新消息插入那一刻；
+  `turn_ended` 仍把整次 run 的最终状态与用量补写到拆出的各轮上
+- **重试指示行移到正文末端**：新增 `Delta::RetryCleared`，被重试的调用产出首个输出
+  （哪怕只有工具调用、没有正文/思考增量）即清除重试行，不再撑出空的过程折叠条
+- **向上滚动不再乱跳**：对话流富文本状态跨行卸载保留（`render/transcript.rs`
+  重写状态保留路径；`shell/task_ui.rs` 新增）
+
+### 这批提交的修复（QC）
+
+这 7 个提交先只推了 gitee，本地 `cargo test --workspace` 有 3 条红：
+
+- **`shell_follows_the_root_matrix`**：e9ca91c 的写范围放宽判断写成
+  `effective_scope == WorkspaceWrite`，而任务级 WorkspaceWrite / AutoJudge 预设的
+  `write_scope()` 也是它 —— 没有任何提权时只读 root 也被放宽了。改成只有
+  `is_escalation` 通过（真的一次性提权）才放宽；补一条反向测试
+  （只读预设 + workspace_write 授权 → 该次调用写得进；没授权的那次照旧被拒）
+- **`spike::hundred_thousand_events_project_within_budget`**：a738e49 让
+  `split_turn` 扫全部 `turns` 找未封口的，重放时（v3 启发式每来一条用户消息都走
+  这里）变成平方级，100k 事件基准从 <5s 涨到 7~8.8s。改成从后往前扫、碰到已封口的
+  就停（还开着的一定是末尾那一段），基准回到 0.08s
+- **`every_declared_key_is_referenced`**：4b5052a 撤掉那句 notice 后
+  `gui.task.preset_pending` 成了孤儿 key，删除
+
+### 验证
+
+- workspace 全量：**1833** 项通过（0.29.0 时 1823）
+- `cargo clippy --workspace --all-targets -D warnings`、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources / advisories 四项全过
+- 双语 golden 92 项通过
+
 ## 0.29.0 — 2026-12-23
 
 **任务级「完全访问」第四权限预设**（拆围栏、`deny` 仍优先）、**打开 / 切 provider /
