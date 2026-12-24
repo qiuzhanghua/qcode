@@ -208,6 +208,52 @@ pub(crate) fn call_signature(calls: &[ToolCallBlock]) -> String {
     signature
 }
 
+/// 把运行中切换的权限预设写进事件日志，并同步内存里的任务快照（与
+/// `SessionStore::set_access_preset` 的写穿规则一致）。调用方再把
+/// `ToolContext` 对齐到更新后的 `task`。
+fn apply_access_preset<F: FnMut(&Event)>(
+    task: &mut crate::task::Task,
+    writer: &mut SessionWriter<'_>,
+    preset: crate::task::AccessPreset,
+    on_event: &mut F,
+) -> Result<(), StoreError> {
+    if task.preset == preset {
+        return Ok(());
+    }
+    let step = writer.step;
+    writer.set_step(0);
+    writer.append(
+        EventKind::AccessPresetChanged(crate::event::AccessPresetChanged { preset }),
+        on_event,
+    )?;
+    task.preset = preset;
+
+    let mode = preset.approval_mode();
+    if task.approval_mode != mode {
+        task.approval_mode = mode;
+        writer.append(
+            EventKind::ApprovalModeChanged(crate::event::ApprovalModeChanged { mode }),
+            on_event,
+        )?;
+    }
+    if let Some(access) = preset.root_access()
+        && !task.roots.is_empty()
+        && task.roots.iter().any(|root| root.access != access)
+    {
+        for root in &mut task.roots {
+            root.access = access;
+        }
+        writer.append(
+            EventKind::RootsChanged(crate::event::RootsChanged {
+                roots: task.roots.clone(),
+            }),
+            on_event,
+        )?;
+    }
+    writer.set_step(step);
+    Ok(())
+}
+
 pub async fn run_turn<F>(
     ctx: TurnContext<'_>,
     options: RunOptions<'_>,
@@ -301,7 +347,7 @@ where
     // The todo list is session state rebuilt from the log, so a resumed or
     // forked session starts with the list the model last saw.
     let mut todos = todo::current(&events);
-    let task = ctx.store.task_from_events(options.session_id, &events)?;
+    let mut task = ctx.store.task_from_events(options.session_id, &events)?;
     let turn_no = events.last().map(|event| event.turn).unwrap_or(0);
     let turn_temp = if task.roots.is_empty() {
         let path = ctx
@@ -377,6 +423,17 @@ where
                 None,
                 &mut on_event,
             );
+        }
+
+        // 运行中切换的权限预设：在 step 边界生效，从下一次模型请求与后续工具
+        // 调用起按新预设判定（已执行中的调用保持旧策略）。
+        if let Some(inbox) = &options.inbox
+            && let Some(preset) = inbox.take_preset_override()
+        {
+            apply_access_preset(&mut task, &mut writer, preset, &mut on_event)?;
+            tool_context.preset = task.preset;
+            tool_context.approval_mode = task.approval_mode;
+            tool_context.roots = task.roots.clone();
         }
 
         turns += 1;
@@ -1262,6 +1319,15 @@ pub(crate) fn finish<F>(
 where
     F: FnMut(&Event),
 {
+    // 回合收尾前到达的权限预设切换：即使没赶上下一个 step 边界，也要在释放锁前
+    // 落盘，不能让这次切换随 Turn 结束而丢失。
+    if let Some(inbox) = inbox
+        && let Some(preset) = inbox.take_preset_override()
+    {
+        let mut task = writer.store.task(writer.session_id())?;
+        apply_access_preset(&mut task, &mut *writer, preset, on_event)?;
+    }
+
     // Steering that arrived after the last step boundary never got claimed.
     // Promote it to the follow-up queue so it becomes its own turn instead of
     // riding along in the next run's first request.

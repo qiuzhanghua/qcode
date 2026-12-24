@@ -279,6 +279,12 @@ pub enum UiCommand {
     },
     /// One operation on a queued (next-turn) message.
     QueueOp { id: String, op: QueueOp },
+    /// 运行中切换任务权限预设：交给正在运行的回合在下一个 step 边界应用并落盘；
+    /// 空闲时直接写事件日志。
+    SetAccessPreset {
+        session: String,
+        preset: qcode_core::task::AccessPreset,
+    },
     /// Stop one session's turn; `None` means whatever the window is on, which
     /// is a draft before its first turn (ADR-0058 §6). A session that is not
     /// running is a no-op, which the UI can race with — a turn may have just

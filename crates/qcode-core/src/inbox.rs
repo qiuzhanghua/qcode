@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use crate::engine::AttachmentSource;
 use crate::question::{AnswerItem, QuestionReply};
 use crate::schedule::ScheduledMessage;
+use crate::task::AccessPreset;
 
 /// One message waiting in an inbox boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -158,6 +159,16 @@ impl SessionQueue {
     pub fn unsteer(&self, id: &str) -> Option<QueuedMessage> {
         self.inbox.unsteer(id)
     }
+
+    /// 运行中切换权限预设：交给运行中的回合在下一个 step 边界应用。
+    pub fn set_preset_override(&self, preset: AccessPreset) {
+        self.inbox.set_preset_override(preset);
+    }
+
+    /// 取走待应用的权限预设切换（回合结束时也用它兜底落盘）。
+    pub fn take_preset_override(&self) -> Option<AccessPreset> {
+        self.inbox.take_preset_override()
+    }
 }
 
 /// Thread-safe pending-message store shared by the engine loop and the UI.
@@ -178,6 +189,8 @@ struct InboxInner {
     next_turn: VecDeque<QueuedMessage>,
     /// Steering input awaiting the next step boundary of the running turn.
     next_step: VecDeque<QueuedMessage>,
+    /// 运行中切换的权限预设（只保留最新值），由回合在下一个 step 边界取走。
+    preset_override: Option<AccessPreset>,
 }
 
 impl Inbox {
@@ -338,6 +351,16 @@ impl Inbox {
     pub fn has_pending(&self) -> bool {
         let inner = self.inner();
         !inner.next_turn.is_empty() || !inner.next_step.is_empty()
+    }
+
+    /// 暂存一次运行中的权限预设切换；多次切换只保留最后一次。
+    pub fn set_preset_override(&self, preset: AccessPreset) {
+        self.inner().preset_override = Some(preset);
+    }
+
+    /// 取走待应用的权限预设切换。
+    pub fn take_preset_override(&self) -> Option<AccessPreset> {
+        self.inner().preset_override.take()
     }
 
     /// The token the engine hands to tools via `ToolContext::interrupt`.

@@ -232,8 +232,8 @@ pub(crate) struct Shell {
     /// Root edits made while a task was running, keyed by task id and applied
     /// when *that* task's turn returns (§7: per session, not one global slot).
     pub(crate) pending_roots: std::collections::BTreeMap<String, Vec<Root>>,
-    /// 运行中切换权限预设的暂存：Turn 结束后再落盘（与 `pending_roots` 同
-    /// 一个原因——会话文件被 turn 持锁）。
+    /// 运行中切换权限预设的乐观显示：引擎在下一个 step 边界生效并落盘，
+    /// Turn 结束时清掉并以日志为准（与 `pending_roots` 不同，不延后落盘）。
     pub(crate) pending_presets: std::collections::BTreeMap<String, qcode_core::task::AccessPreset>,
     /// 等待风险确认框的任务：`Some(task_id)` = 对话框打开中。只有完全访问会走
     /// 这里——它拆掉围栏，必须显式确认一次。

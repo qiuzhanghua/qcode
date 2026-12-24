@@ -508,6 +508,9 @@ impl Shell {
     /// 当前任务的权限预设。读任务聚合；未找到的任务按老会话的三态推断
     /// （只读 / 自动审批 / 工作区可写），绝不推断出完全访问。
     pub(crate) fn task_preset(&self, task_id: &str) -> qcode_core::task::AccessPreset {
+        if let Some(preset) = self.pending_presets.get(task_id) {
+            return *preset;
+        }
         self.tasks
             .iter()
             .find(|row| row.task.id == task_id)
@@ -517,25 +520,35 @@ impl Shell {
 
     /// 切换任务权限预设。预设是权威，`approval_mode` 与 roots 的读写标记由它
     /// 写穿（见 `SessionStore::set_access_preset`）；完全访问不写 roots。
-    /// 运行中暂存，回合结束应用。
+    /// 运行中不再排到回合结束：交给引擎在下一个 step 边界生效并落盘。
     pub(crate) fn set_task_preset(
         &mut self,
         task_id: &str,
         preset: qcode_core::task::AccessPreset,
         cx: &mut Context<Self>,
     ) {
+        if self.task_running(task_id) {
+            // 后端发现会话被回合锁住时会转成 SetAccessPreset 命令；这里先记下
+            // 选择值让按钮即时回显，回合结束清掉后以日志为准。
+            match self.backend.set_access_preset(task_id, preset) {
+                Ok(()) => {
+                    self.pending_presets.insert(task_id.to_string(), preset);
+                    cx.notify();
+                }
+                Err(error) => {
+                    self.ui.app.push_notice(qcode_i18n::trp(
+                        "gui.task.preset_failed",
+                        std::slice::from_ref(&error),
+                    ));
+                    cx.notify();
+                }
+            }
+            return;
+        }
         // 先就地切 roots（回合外立即生效），再落预设事件。完全访问不碰 roots：
         // 那会把用户逐个设的只读目录悄悄抹掉，而围栏已经不存在了。
         if let Some(access) = preset.root_access() {
             self.set_task_all_roots_access(task_id, access, cx);
-        }
-        if self.task_running(task_id) {
-            self.pending_presets.insert(task_id.to_string(), preset);
-            self.ui
-                .app
-                .push_notice(qcode_i18n::tr("gui.task.preset_pending"));
-            cx.notify();
-            return;
         }
         match self.backend.set_access_preset(task_id, preset) {
             Ok(()) => {
@@ -552,27 +565,14 @@ impl Shell {
         }
     }
 
-    /// Turn 结束、会话锁释放后，把运行中暂存的预设切换落盘（与
-    /// `apply_pending_roots` 同节奏）。
+    /// Turn 结束后清掉运行中切换的乐观显示，重新读任务表（权威值由引擎落盘）。
     pub(crate) fn apply_pending_presets(&mut self, session: Option<&str>, cx: &mut Context<Self>) {
-        let Some(task_id) = session.map(str::to_string) else {
+        let Some(task_id) = session else {
             return;
         };
-        let Some(preset) = self.pending_presets.remove(&task_id) else {
-            return;
-        };
-        match self.backend.set_access_preset(&task_id, preset) {
-            Ok(()) => {
-                self.refresh_tasks();
-                cx.notify();
-            }
-            Err(error) => {
-                self.ui.app.push_notice(qcode_i18n::trp(
-                    "gui.task.preset_failed",
-                    std::slice::from_ref(&error),
-                ));
-                cx.notify();
-            }
+        if self.pending_presets.remove(task_id).is_some() {
+            self.refresh_tasks();
+            cx.notify();
         }
     }
 

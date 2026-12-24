@@ -795,6 +795,7 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                         // A panic anywhere below unwinds this task without
                         // reaching `done.send`; `guard` covers that path.
                         let mut guard = guard;
+                        let fallback_sink = sink.clone();
                         // 回合结果要能关联回触发它的定时任务：在 `task_scheduled`
                         // 被 options 消费前留一份给 `done.send`。
                         let scheduled_for_done = task_scheduled.clone();
@@ -861,6 +862,8 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                         // sampling in the cache, and a turn that never runs a
                         // shell never pays for it.
                         task_shell_env.warm_in_background();
+                        // 兜底：切换没赶上下一个 step 边界时，回合返回后由这里补写。
+                        let leftover_inbox = task_inbox.clone();
                         let options = RunOptions {
                             session_id: &task_session,
                             model: &task_model,
@@ -905,6 +908,14 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                             move |event| sink.send_event(event),
                         )
                         .await;
+                        if let Some(preset) = leftover_inbox.take_preset_override() {
+                            match store.set_access_preset(&task_session, preset) {
+                                Ok(_) => fallback_sink.send_tasks_changed(),
+                                Err(error) => {
+                                    tracing::warn!(%error, "cannot persist a mid-turn preset switch")
+                                }
+                            }
+                        }
                         guard.armed = false;
                         // 回合已释放会话锁，此时把后台采样结果（ADR-0064）
                         // 写进事件日志不会与回合 writer 的 seq 竞争。
@@ -1288,6 +1299,29 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                     }
                                 }
                                 publish_to!(target);
+                            }
+                            UiCommand::SetAccessPreset { session, preset } => {
+                                let target = SessionTarget::Session(session.clone());
+                                if live.contains_key(&target) {
+                                    let queue = host
+                                        .queue(&target)
+                                        .unwrap_or_else(|| host.open(&target).1);
+                                    queue.set_preset_override(preset);
+                                } else {
+                                    match engine.store.set_access_preset(&session, preset) {
+                                        Ok(_) => port.tagged(target).send_tasks_changed(),
+                                        // 回合刚启动 / 标题生成短暂持锁：交给下一个 step 边界。
+                                        Err(qcode_core::store::StoreError::Locked(_)) => {
+                                            let queue = host
+                                                .queue(&target)
+                                                .unwrap_or_else(|| host.open(&target).1);
+                                            queue.set_preset_override(preset);
+                                        }
+                                        Err(error) => {
+                                            tracing::warn!(%error, "cannot set access preset");
+                                        }
+                                    }
+                                }
                             }
                             UiCommand::QueueOp { id, op } => {
                                 let target = current.clone();

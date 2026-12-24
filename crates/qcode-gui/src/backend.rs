@@ -717,10 +717,18 @@ impl Backend for LocalBackend {
         id: &str,
         preset: qcode_core::task::AccessPreset,
     ) -> Result<(), String> {
-        self.store
-            .set_access_preset(id, preset)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        match self.store.set_access_preset(id, preset) {
+            Ok(_) => Ok(()),
+            // 回合持有会话锁：交给运行中的引擎在下一个 step 边界应用并落盘。
+            Err(qcode_core::store::StoreError::Locked(_)) => {
+                self.send(UiCommand::SetAccessPreset {
+                    session: id.to_string(),
+                    preset,
+                });
+                Ok(())
+            }
+            Err(error) => Err(error.to_string()),
+        }
     }
 
     fn rename_task(&mut self, id: &str, title: String) -> Result<(), String> {
