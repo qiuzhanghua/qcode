@@ -424,6 +424,15 @@ gui:
       explain:
         en: "Allow %{0} permission for this call? While running %{1} it was stopped by %{2}, so it cannot write in %{3}. It needs elevated permission; this call changes no file contents or ownership."
         zh-CN: "是否允许本次操作使用%{0}权限：执行%{1}时，被%{2}拦截，无法在%{3}目录上执行写入，需要提升操作权限；此次操作不会改动任何文件的内容和所有者。"
+      explain_confirm:
+        en: "Allow %{0} for this call? While running %{1} it was stopped by %{2} and needs your confirmation; this call changes no file contents or ownership."
+        zh-CN: "是否允许本次操作（%{0}）：执行%{1}时，被%{2}要求人工确认；此次操作不会改动任何文件的内容和所有者。"
+      judge_reason:
+        en: "AI pre-check: %{0}"
+        zh-CN: "AI 预判：%{0}"
+      judge_unavailable:
+        en: "AI pre-check returned no valid result (timeout, error, or bad output); falling back to manual confirmation."
+        zh-CN: "AI 预审未返回有效结果（超时、报错或格式异常），已转人工确认。"
       escalate:
         en: "Requesting elevation to %{0}: %{1}"
         zh-CN: "请求提权到 %{0}：%{1}"
@@ -3536,8 +3545,8 @@ core:
     # 判断输入里的「标签：值」事实行（`approval.rs` 的 `judge_prompt`）与
     # reason 参数的说明。模型读的是事实，不带对话上下文。
     reason_desc:
-      en: One-sentence basis for the verdict
-      zh-CN: 判定依据，一句话
+      en: One short sentence (at most 20 words) explaining the verdict
+      zh-CN: 判定依据，一句话，不超过 30 字
     line_tool:
       en: "Tool: %{0}"
       zh-CN: "工具：%{0}"

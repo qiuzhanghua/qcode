@@ -180,10 +180,16 @@ pub struct ApprovalView {
     pub rule_id: Option<String>,
     pub argv: Option<String>,
     pub cwd: Option<String>,
+    /// 任务授权的根目录；审批卡片在 shell cwd 缺失时用它显示真实工作区。
+    pub workspace_roots: Vec<String>,
     /// A `run_shell` escalation request (SANDBOX-MODE.md): the scope the call
     /// asks to widen to, plus the model's justification.
     pub requested_scope: Option<String>,
     pub justification: Option<String>,
+    /// 是否经过自动审批的 LLM 预审（预审未放行才到这里）。
+    pub judged: bool,
+    /// 预审给出的拒绝/存疑理由。
+    pub judge_reason: Option<String>,
 }
 
 impl From<&ApprovalRequest> for ApprovalView {
@@ -196,10 +202,13 @@ impl From<&ApprovalRequest> for ApprovalView {
             rule_id: request.rule_id.clone(),
             argv: request.argv.clone(),
             cwd: request.cwd.clone(),
+            workspace_roots: request.workspace_roots.clone(),
             requested_scope: request
                 .requested_scope
                 .map(|scope| scope.label().to_string()),
             justification: request.justification.clone(),
+            judged: request.judged,
+            judge_reason: request.judge_reason.clone(),
         }
     }
 }
@@ -897,6 +906,8 @@ mod tests {
             workspace_roots: vec!["/w".to_string()],
             requested_scope: None,
             justification: None,
+            judged: false,
+            judge_reason: None,
         }
     }
 

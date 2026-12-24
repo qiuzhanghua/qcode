@@ -10,8 +10,11 @@ fn view(id: &str) -> ApprovalView {
         rule_id: None,
         argv: Some("echo hi".to_string()),
         cwd: Some("/w".to_string()),
+        workspace_roots: vec!["/w".to_string()],
         requested_scope: None,
         justification: None,
+        judged: false,
+        judge_reason: None,
     }
 }
 

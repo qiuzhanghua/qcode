@@ -1801,24 +1801,48 @@ impl Shell {
                                 }
                                 reason => std::borrow::Cow::Borrowed(reason),
                             };
-                            // `当前目录` 是占位说明（真的没有 cwd 时），不是路径，
-                            // 所以它在 key 里；有 cwd 时原样显示路径。
-                            let dir = if self.cwd.is_empty() {
-                                qcode_i18n::tr("gui.main.approval.current_dir").to_string()
-                            } else {
-                                self.cwd.clone()
-                            };
+                            // 用这次调用自己的 cwd / 任务根目录，而不是 GUI 启动时
+                            // 所在目录（`self.cwd`）：后者是 qc 被拉起的地方，和任务
+                            // 实际选的工作目录无关。
+                            let dir = view
+                                .cwd
+                                .clone()
+                                .or_else(|| view.workspace_roots.first().cloned())
+                                .filter(|dir| !dir.is_empty())
+                                .unwrap_or_else(|| {
+                                    if self.cwd.is_empty() {
+                                        qcode_i18n::tr("gui.main.approval.current_dir").to_string()
+                                    } else {
+                                        self.cwd.clone()
+                                    }
+                                });
+                            // 只有「越界写入 / 沙箱提权」才是被写权限拦下、需要提权；
+                            // 其他原因（如 AI 预审退回、外部工具、规则）不该说成
+                            // 「无法写入目录」。
+                            let needs_write = view.reason.contains("write outside workspace")
+                                || view.reason.contains("sandbox escalation");
                             // 第一部分：说明文案（黑字）；第二部分：具体的执行
                             // 内容（灰字），字体都比此前略大。
-                            let explain = qcode_i18n::trp(
-                                "gui.main.approval.explain",
-                                &[
-                                    kind.as_str(),
-                                    view.summary.as_str(),
-                                    reason_cn.as_ref(),
-                                    dir.as_str(),
-                                ],
-                            );
+                            let explain = if needs_write {
+                                qcode_i18n::trp(
+                                    "gui.main.approval.explain",
+                                    &[
+                                        kind.as_str(),
+                                        view.summary.as_str(),
+                                        reason_cn.as_ref(),
+                                        dir.as_str(),
+                                    ],
+                                )
+                            } else {
+                                qcode_i18n::trp(
+                                    "gui.main.approval.explain_confirm",
+                                    &[
+                                        kind.as_str(),
+                                        view.summary.as_str(),
+                                        reason_cn.as_ref(),
+                                    ],
+                                )
+                            };
                             div()
                                 // 与报错 / 提示框统一宽度：比满宽窄 1/10。
                                 .w(relative(0.9))
@@ -1872,6 +1896,29 @@ impl Shell {
                                                 .text_color(rgb(0x666666))
                                                 .child(format!("> {}", view.summary)),
                                         )
+                                        .children(view.judged.then(|| {
+                                            let text = match view
+                                                .judge_reason
+                                                .as_deref()
+                                                .filter(|reason| !reason.trim().is_empty())
+                                            {
+                                                Some(reason) => qcode_i18n::trp(
+                                                    "gui.main.approval.judge_reason",
+                                                    &[reason],
+                                                )
+                                                .to_string(),
+                                                None => qcode_i18n::tr(
+                                                    "gui.main.approval.judge_unavailable",
+                                                )
+                                                .to_string(),
+                                            };
+                                            div()
+                                                .pl(px(20.0))
+                                                .text_size(sp(13.0))
+                                                .line_height(sp(22.0))
+                                                .text_color(rgb(0x666666))
+                                                .child(text)
+                                        }))
                                         .children(view.requested_scope.as_ref().map(|scope| {
                                             // 提权请求（SANDBOX-MODE.md）：把
                                             // 模型申请的范围和理由直接摆给用户。

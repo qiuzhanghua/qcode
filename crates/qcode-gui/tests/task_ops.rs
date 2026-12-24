@@ -85,8 +85,11 @@ fn work_in_progress_does_not_mark_unread() {
         rule_id: None,
         argv: None,
         cwd: None,
+        workspace_roots: Vec::new(),
         requested_scope: None,
         justification: None,
+        judged: false,
+        judge_reason: None,
     })));
     // 只说话不动 turn 的事件不是「这个任务有话说」：turn 还在跑，未读要点亮
     // 等它自己结束。把它们算进未读会在跑到一半时给任务行点上红点。

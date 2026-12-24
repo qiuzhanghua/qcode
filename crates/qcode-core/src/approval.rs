@@ -97,7 +97,9 @@ impl ApprovalJudge for LlmApprovalJudge<'_> {
                     "required": ["allow", "reason"]
                 }),
             }],
-            max_output_tokens: Some(100),
+            // 之前 100 个 token 连中文 reason 都会被截断，截断后工具参数不是
+            // 合法 JSON，预审就会误退回人工；直接给足空间，避免这类假问询。
+            max_output_tokens: Some(2048),
         };
         let verdict = tokio::select! {
             biased;
@@ -224,6 +226,10 @@ pub struct ApprovalRequest {
     pub requested_scope: Option<crate::write_scope::WriteScope>,
     /// The model's stated reason for the escalation, shown to the user.
     pub justification: Option<String>,
+    /// 是否已经过自动审批的 LLM 预审（但预审没有放行）。
+    pub judged: bool,
+    /// 预审给出的拒绝/存疑理由；预审失败或未返回理由时为空。
+    pub judge_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

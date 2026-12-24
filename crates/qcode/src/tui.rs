@@ -1197,6 +1197,8 @@ mod tests {
             workspace_roots: vec!["/tmp".to_string()],
             requested_scope: None,
             justification: None,
+            judged: false,
+            judge_reason: None,
         }
     }
 

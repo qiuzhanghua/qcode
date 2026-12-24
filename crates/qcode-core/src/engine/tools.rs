@@ -502,7 +502,7 @@ where
             on_event,
         )?;
     } else if decision.action == Action::Ask {
-        let request = ApprovalRequest {
+        let mut request = ApprovalRequest {
             call_id: call.call_id.clone(),
             tool: call.name.clone(),
             summary: summarize_call(&call.name, &call.arguments),
@@ -551,6 +551,8 @@ where
                 .collect(),
             requested_scope,
             justification,
+            judged: false,
+            judge_reason: None,
         };
         // 自动审批（AutoJudge）：Ask 先交给 LLM 判断，安全直接放行（写
         // `approval_auto_allowed` 事件供状态栏计数）；仅危害系统的操作、或
@@ -569,7 +571,13 @@ where
                         on_event,
                     )?;
                 }
-                crate::approval::JudgeVerdict::Ask { .. } => {
+                crate::approval::JudgeVerdict::Ask {
+                    reason: judge_reason,
+                } => {
+                    request.judged = true;
+                    if !judge_reason.trim().is_empty() {
+                        request.judge_reason = Some(judge_reason);
+                    }
                     writer.append(
                         EventKind::ApprovalRequested(ApprovalRequested {
                             call_id: call.call_id.clone(),

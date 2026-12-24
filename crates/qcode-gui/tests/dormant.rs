@@ -47,8 +47,11 @@ fn approval(call_id: &str) -> UiEvent {
         rule_id: None,
         argv: None,
         cwd: None,
+        workspace_roots: Vec::new(),
         requested_scope: None,
         justification: None,
+        judged: false,
+        judge_reason: None,
     })
 }
 
