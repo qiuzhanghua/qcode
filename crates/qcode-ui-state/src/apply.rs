@@ -549,11 +549,16 @@ impl App {
         self.streaming_reasoning_block = None;
         self.reasoning_streaming.clear();
         self.streaming_turn = None;
-        for turn in &mut self.turns {
-            if turn.ended_at.is_none() {
-                turn.ended_at = Some(event.ts.max(turn.started_at));
-                turn.superseded = true;
+        // 还开着的一定是 `turns` 末尾那一段（新 turn 追加在末尾，封口也总是从末尾
+        // 那一段收），所以从后往前扫、碰到已封口的就停。**别改成扫全表**：重放一条
+        // 长会话时每来一条 steer 都会走这里，扫全表会把投影变成平方级（100k 事件的
+        // 投影基准从 <5s 涨到 8s+）。
+        for turn in self.turns.iter_mut().rev() {
+            if turn.ended_at.is_some() {
+                break;
             }
+            turn.ended_at = Some(event.ts.max(turn.started_at));
+            turn.superseded = true;
         }
         let index = self.turns.len();
         self.turns.push(Turn {
