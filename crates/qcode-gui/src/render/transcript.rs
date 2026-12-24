@@ -859,11 +859,12 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         .copied()
         .filter(|block| !matches!(shell.ui.app.blocks.get(*block), Some(Block::Notice(_))))
         .collect();
+    // 重试行渲染在卡片正文末端（见 `turn_row` 收尾），不属于过程区内容：
+    // 只有重试、没有任何过程块的 turn 不渲染空的过程折叠条。
     let has_process = !process_blocks.is_empty()
         || (turn.running()
             && shell.ui.app.streaming_turn == Some(index)
-            && !shell.ui.app.reasoning_streaming.is_empty())
-        || (turn.running() && shell.ui.app.retry.is_some());
+            && !shell.ui.app.reasoning_streaming.is_empty());
     let show_process = !shell.ui.collapse_all;
 
     if has_process && show_process {
@@ -946,11 +947,6 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             // （gpui 元素不可 Clone，if/else 分支互斥、各 move 一次。）
             if process_open && let Some(block) = goal_block {
                 units = units.child(block);
-            }
-            // 重试指示行与总用时行同级：引擎在第一个 token 前失败并正在退避
-            // 重试时显示（倒计时每秒重算，turn 收口后随 retry 状态一起消失）。
-            if turn.running() && shell.ui.app.retry.is_some() {
-                units = units.child(retry_row(shell));
             }
             // 执行过程与结果按真实事件顺序线性穿插，并按「一个结果一组」折叠：
             // 上一个结果与下一个结果之间的所有 thinking/tool（可以横跨多个
@@ -1117,11 +1113,6 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             // finishes it auto-folds and the answer renders below, outside the
             // container.
             let process_open = shell.ui.process_open_turns.contains(&index);
-            // 重试指示行放在折叠 header 外层：单容器折叠态只显示 header，
-            // 重试行必须始终可见（与分步模式的总用时行同级）。
-            if turn.running() && shell.ui.app.retry.is_some() {
-                card = card.child(retry_row(shell));
-            }
             let mut process = div().flex().flex_col().gap_0().w_full().items_start();
             // 目标状态卡：宏观折叠内容的第一行（折叠态隐藏整个容器，点开状态
             // 行才显示，与分步模式一致）。
@@ -1261,6 +1252,14 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             );
         }
     }
+    // 重试指示行挂在当前 turn 的正文末端（答案块 / 流式预览之后，灰色分隔线与
+    // 尾部「工作中」指示之上）：重试意味着「这段内容的续写还没开始」，写在段落
+    // 末尾才是它发生的位置；挂在过程区头部会让中途重试看起来像是给每个回答的
+    // 开头多了一行。倒计时由渲染时 `deadline - now` 重算，运行期间秒级 ticker
+    // 每秒重绘，重试成功后随 `retry` 状态一起消失。
+    if turn.running() && shell.ui.app.retry.is_some() {
+        card = card.child(retry_row(shell));
+    }
     // 回合被用户手动中断/取消：在结果位置（答案区下方/空白处）用一行灰字
     // 标识，而不是在过程头部挂 "cancelled" 标签。中途中断（有部分答案或
     // 工具已输出）时同样追加这行标记。
@@ -1287,9 +1286,9 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
     card.into_any_element()
 }
 
-/// 重试指示行：引擎在第一个 token 前失败并正在退避重试时显示在过程区顶部
-/// （总用时行同层级）。倒计时由渲染时 `deadline - now` 重算，turn 运行期间
-/// 秒级 ticker 每秒重绘，无需额外 spawn。
+/// 重试指示行：引擎在第一个 token 前失败并正在退避重试时显示在当前 turn 的
+/// 正文末端（答案之后、尾部「工作中」指示之上）。倒计时由渲染时 `deadline - now`
+/// 重算，turn 运行期间秒级 ticker 每秒重绘，无需额外 spawn。
 fn retry_row(shell: &Shell) -> AnyElement {
     let Some(retry) = &shell.ui.app.retry else {
         return div().into_any_element();

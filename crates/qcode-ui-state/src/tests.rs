@@ -1459,6 +1459,26 @@ fn retry_delta_sets_state_and_first_token_clears_it() {
 }
 
 #[test]
+fn retry_cleared_delta_drops_the_row_without_any_token() {
+    pin();
+    let mut app = App::new("mock", "mock-1");
+    app.apply(&event(EventKind::TurnStarted(TurnStarted {
+        input: "go".to_string(),
+    })));
+    app.apply_delta(&Delta::Retry {
+        attempt: 1,
+        max_attempts: 5,
+        delay_ms: 1000,
+    });
+    assert!(app.retry.is_some());
+
+    // A retried call that answers with tool calls only emits no text or
+    // reasoning delta, so the engine clears the row explicitly.
+    app.apply_delta(&Delta::RetryCleared);
+    assert!(app.retry.is_none());
+}
+
+#[test]
 fn retry_cleared_on_reasoning_turn_start_and_close() {
     pin();
     let mut app = App::new("mock", "mock-1");

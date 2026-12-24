@@ -472,6 +472,9 @@ impl App {
                     deadline: OffsetDateTime::now_utc() + Duration::milliseconds(*delay_ms as i64),
                 });
             }
+            // 重试后的调用已经产出内容（可能只有工具调用、没有正文/思考增量），
+            // 引擎补发的清除信号把重试行撤掉。
+            Delta::RetryCleared => self.retry = None,
             Delta::Reasoning(text) => {
                 // First reasoning token: the retry (if any) has succeeded.
                 self.retry = None;

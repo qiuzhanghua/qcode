@@ -28,7 +28,10 @@ pub(crate) async fn collect_stream(
 
     loop {
         attempt += 1;
-        match collect_once(provider, request.clone(), cancel, on_delta).await {
+        // `attempt > 1` marks a retried call: the attempt counter is bumped
+        // before every provider call, so the second call onward follows at
+        // least one failure.
+        match collect_once(provider, request.clone(), cancel, on_delta, attempt > 1).await {
             Ok(collected) => return Ok(collected),
             Err(AttemptFailure::Fatal(error)) => return Err(error),
             Err(AttemptFailure::Provider { error, started }) => {
@@ -111,6 +114,7 @@ pub(crate) async fn collect_once(
     request: CompletionRequest,
     cancel: &CancellationToken,
     on_delta: Option<&DeltaSink>,
+    retried: bool,
 ) -> Result<Collected, AttemptFailure> {
     let mut stream = match provider.stream(request, cancel.clone()).await {
         Ok(stream) => stream,
@@ -159,6 +163,7 @@ pub(crate) async fn collect_once(
             break;
         };
 
+        let was_started = started;
         match item {
             Ok(StreamEvent::TextDelta(delta)) => {
                 started = true;
@@ -211,6 +216,18 @@ pub(crate) async fn collect_once(
             Err(error) => {
                 return Err(AttemptFailure::Provider { error, started });
             }
+        }
+
+        // The retried call is alive: its first output arrived, so the retry
+        // indicator no longer holds. A response that carries only tool calls or
+        // a reasoning signature emits no `Text`/`Reasoning` delta, so the clear
+        // cannot piggyback on one of those.
+        if retried
+            && !was_started
+            && started
+            && let Some(sink) = on_delta
+        {
+            sink.emit(Delta::RetryCleared);
         }
     }
 

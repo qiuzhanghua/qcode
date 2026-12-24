@@ -103,8 +103,8 @@ pub struct Step {
 }
 
 /// The engine is retrying a provider call that failed before the first token.
-/// Transient state driven by `Delta::Retry`; cleared when the stream produces
-/// its first token or the turn closes.
+/// Transient state driven by `Delta::Retry`; cleared by `Delta::RetryCleared`
+/// (the retried call's first output) or when the turn closes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RetryInfo {
     /// The attempt that just failed (1-based).

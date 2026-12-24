@@ -61,6 +61,10 @@ pub enum Delta {
         max_attempts: u32,
         delay_ms: u64,
     },
+    /// The retried call produced its first output, so the retry indicator no
+    /// longer holds. Needed because a response that carries only tool calls
+    /// emits no `Text`/`Reasoning` delta to clear it.
+    RetryCleared,
 }
 
 /// `Fn` wrapper so `RunOptions` can stay `Clone + Debug` while holding a
