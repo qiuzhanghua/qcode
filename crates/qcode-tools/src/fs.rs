@@ -268,7 +268,11 @@ impl Tool for WriteFile {
         let resolved = path::resolve_ctx(ctx, &args.path, Access::Write)?;
         // Read the old text before the write so the transcript can show what
         // changed; a missing or unreadable file simply means "no before".
+        // The guard covers the whole read-diff-write window: a second call on
+        // the same file waits here instead of interleaving, while calls on
+        // other files run in parallel.
         let target = resolved.path.clone();
+        let _guard = crate::file_lock::lock(&target).await;
         let before_path = target.clone();
         let before = blocking(move || Ok(crate::diff::read_source(&before_path))).await?;
         // 落盘前统一行尾（新文件 LF，已有文件保持现有风格），diff 基于
@@ -365,6 +369,10 @@ impl Tool for EditFile {
 
         let resolved = path::resolve_ctx(ctx, &args.path, Access::Write)?;
         let path = &resolved.path;
+        // Hold the file's lock from reading `original` until the new content
+        // has landed, so two edits of the same file apply one after the other
+        // and the second sees the first's result.
+        let _guard = crate::file_lock::lock(path).await;
         let read_path = path.clone();
         let original =
             blocking(move || std::fs::read_to_string(read_path).map_err(ToolError::from)).await?;

@@ -37,6 +37,43 @@ async fn rootless_shell_uses_the_turn_temp() {
 }
 
 #[tokio::test]
+async fn concurrent_edits_to_one_file_do_not_lose_updates() {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(dir.path());
+    let file = dir.path().join("log.txt");
+    std::fs::write(&file, "base\n").unwrap();
+
+    let mut tasks = Vec::new();
+    for index in 0..8 {
+        let ctx = ctx.clone();
+        tasks.push(tokio::spawn(async move {
+            EditFile
+                .execute(
+                    &ctx,
+                    json!({
+                        "path": "log.txt",
+                        "old_string": "base",
+                        "new_string": format!("base\nline-{index}")
+                    }),
+                )
+                .await
+        }));
+    }
+    for task in tasks {
+        let output = task.await.unwrap().unwrap();
+        assert_eq!(output.status, ToolStatus::Ok, "{}", output.output);
+    }
+
+    let content = std::fs::read_to_string(&file).unwrap();
+    for index in 0..8 {
+        assert!(
+            content.contains(&format!("line-{index}")),
+            "lost line-{index}: {content}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn file_tools_respect_alias_roots_and_readonly_access() {
     let code = tempfile::tempdir().unwrap();
     let docs = tempfile::tempdir().unwrap();

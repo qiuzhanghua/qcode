@@ -5,6 +5,7 @@ pub mod ask;
 pub mod child_groups;
 pub mod diff;
 pub mod fetch;
+mod file_lock;
 pub mod fs;
 pub mod goal;
 pub mod job_tools;

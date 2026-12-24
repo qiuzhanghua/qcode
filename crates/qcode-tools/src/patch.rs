@@ -104,6 +104,16 @@ impl Tool for ApplyPatch {
             )));
         }
 
+        // Resolve and lock every target before any file is read: reading,
+        // applying hunks and committing all happen under these guards, so a
+        // concurrent write to one of the files waits instead of interleaving.
+        // Sorted acquisition keeps two multi-file patches from deadlocking.
+        let mut targets = Vec::with_capacity(patches.len());
+        for patch in &patches {
+            targets.push(resolve_target(ctx, patch)?.0.path);
+        }
+        let _guards = crate::file_lock::lock_all(&targets).await;
+
         let mut seen = BTreeSet::new();
         let mut ops = Vec::with_capacity(patches.len());
         for patch in &patches {
@@ -386,7 +396,13 @@ struct PlannedOp {
     existed: bool,
 }
 
-fn plan_file(ctx: &ToolContext, patch: &FilePatch) -> Result<PlannedOp, ToolError> {
+/// The file a patch writes, resolved and validated against the task roots.
+/// Shared by `execute` (to lock the target before reading it) and [`plan_file`]
+/// so both agree on which file a patch touches.
+fn resolve_target<'a>(
+    ctx: &'a ToolContext,
+    patch: &FilePatch,
+) -> Result<(path::Resolved<'a>, String), ToolError> {
     let target_name = if patch.is_create() {
         if patch.is_delete() {
             return Err(ToolError::Invalid(
@@ -430,6 +446,11 @@ fn plan_file(ctx: &ToolContext, patch: &FilePatch) -> Result<PlannedOp, ToolErro
 
     let resolved = path::resolve_ctx(ctx, trimmed, Access::Write)?;
     let diff_path = crate::path::diff_path(&resolved);
+    Ok((resolved, diff_path))
+}
+
+fn plan_file(ctx: &ToolContext, patch: &FilePatch) -> Result<PlannedOp, ToolError> {
+    let (resolved, diff_path) = resolve_target(ctx, patch)?;
     let target = resolved.path;
     let metadata = std::fs::symlink_metadata(&target).ok();
     let existed = metadata.is_some();

@@ -251,6 +251,105 @@ async fn reads_never_cross_a_write_and_writes_run_alone() {
 }
 
 #[tokio::test]
+async fn adjacent_file_writes_overlap_and_results_keep_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = Probe::default();
+    // 三个文件写工具名；真正的同文件互斥在工具内部按路径加锁，这里验证调度器
+    // 让相邻的文件写调用一起跑，结果仍按 provider 顺序回填。
+    let tools = vec![
+        probe_tool("write_file", ApprovalClass::WriteInside, 150, &probe),
+        probe_tool("edit_file", ApprovalClass::WriteInside, 150, &probe),
+        probe_tool("apply_patch", ApprovalClass::WriteInside, 150, &probe),
+    ];
+    let script = vec![
+        tool_batch(&[
+            ("call-a", "write_file"),
+            ("call-b", "edit_file"),
+            ("call-c", "apply_patch"),
+        ]),
+        final_text("done"),
+    ];
+
+    let (outcome, events) = run(&dir, tools, script, CancellationToken::new()).await;
+
+    assert!(!outcome.cancelled);
+    assert_eq!(probe.max(), 3, "adjacent file writes should be in flight");
+    assert_eq!(result_ids(&events), ["call-a", "call-b", "call-c"]);
+}
+
+#[tokio::test]
+async fn reads_and_writes_still_run_in_separate_rounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = Probe::default();
+    let tools = vec![
+        probe_tool("read_file", ApprovalClass::Read, 80, &probe),
+        probe_tool("write_file", ApprovalClass::WriteInside, 80, &probe),
+        probe_tool("edit_file", ApprovalClass::WriteInside, 80, &probe),
+        probe_tool("glob", ApprovalClass::Read, 80, &probe),
+    ];
+    let script = vec![
+        tool_batch(&[
+            ("call-r1", "read_file"),
+            ("call-w1", "write_file"),
+            ("call-w2", "edit_file"),
+            ("call-r2", "glob"),
+        ]),
+        final_text("done"),
+    ];
+
+    let (outcome, events) = run(&dir, tools, script, CancellationToken::new()).await;
+
+    assert!(!outcome.cancelled);
+    let log = probe.log();
+    assert_eq!(&log[..2], ["read_file:start", "read_file:end"]);
+    assert_eq!(&log[6..], ["glob:start", "glob:end"]);
+    assert_eq!(
+        probe.max(),
+        2,
+        "the write pair overlaps, but reads never cross it"
+    );
+    assert_eq!(
+        result_ids(&events),
+        ["call-r1", "call-w1", "call-w2", "call-r2"]
+    );
+}
+
+#[tokio::test]
+async fn writes_do_not_cross_a_serial_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let probe = Probe::default();
+    let tools = vec![
+        probe_tool("write_file", ApprovalClass::WriteInside, 80, &probe),
+        probe_tool("sh", ApprovalClass::Shell, 80, &probe),
+        probe_tool("edit_file", ApprovalClass::WriteInside, 80, &probe),
+    ];
+    let script = vec![
+        tool_batch(&[
+            ("call-w1", "write_file"),
+            ("call-sh", "sh"),
+            ("call-w2", "edit_file"),
+        ]),
+        final_text("done"),
+    ];
+
+    let (outcome, _events) = run(&dir, tools, script, CancellationToken::new()).await;
+
+    assert!(!outcome.cancelled);
+    assert_eq!(
+        probe.log(),
+        [
+            "write_file:start",
+            "write_file:end",
+            "sh:start",
+            "sh:end",
+            "edit_file:start",
+            "edit_file:end",
+        ]
+    );
+    assert_eq!(probe.max(), 1);
+}
+
+#[tokio::test]
 async fn read_parallelism_is_capped_at_ten() {
     let dir = tempfile::tempdir().unwrap();
     let probe = Probe::default();

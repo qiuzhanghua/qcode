@@ -3,10 +3,13 @@ use crate::approval::ApprovalJudge;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 
-/// Adjacent read-only calls in one provider batch run together. Writes, shell
-/// and MCP calls keep their original position and run alone, so a read never
-/// jumps over a write that could change what it sees.
-pub(crate) const MAX_PARALLEL_READS: usize = 10;
+/// Adjacent calls of the same parallel kind in one provider batch run together:
+/// reads with reads, and file writes (`write_file`, `edit_file`, `apply_patch`)
+/// with file writes. Writes take per-file locks inside the tools, so only
+/// writes to different files overlap and same-file writes stay in provider
+/// order. Shell, MCP and other calls keep their original position and run
+/// alone, so a read never jumps over a write that could change what it sees.
+pub(crate) const MAX_PARALLEL_TOOL_CALLS: usize = 10;
 
 /// Consecutive one-call read rounds before the engine nudges the model to
 /// batch independent lookups.
@@ -142,6 +145,71 @@ impl PlannedCall {
     }
 }
 
+/// Which neighbouring calls may overlap in one provider batch.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ParallelKind {
+    /// Read-only calls (`ApprovalClass::Read`, except `run_shell`).
+    Read,
+    /// Single- or multi-file writes. The tools themselves take per-file locks,
+    /// so writes to the same file serialize while different files overlap.
+    FileWrite,
+}
+
+/// `None` means the call cannot join a parallel run: its result was already
+/// decided, or it is a serial tool that keeps its position alone.
+fn parallel_kind(planned: &PlannedCall) -> Option<ParallelKind> {
+    if planned.terminal.is_some() {
+        return None;
+    }
+    // `run_shell` 永远不进并行批：整树预映像还没落盘时它不能开跑，而等它的
+    // `snapshot.wait()` 在串行路径上。名字为准（引擎对快照的承诺本来就是按
+    // 名字下的），所以哪怕某个工具把自己声明成 `Read`，也不会绕过。
+    if planned.class == Some(ApprovalClass::Read) && planned.call.name != "run_shell" {
+        return Some(ParallelKind::Read);
+    }
+    if matches!(
+        planned.class,
+        Some(ApprovalClass::WriteInside | ApprovalClass::WriteOutside)
+    ) && matches!(
+        planned.call.name.as_str(),
+        "write_file" | "edit_file" | "apply_patch"
+    ) {
+        return Some(ParallelKind::FileWrite);
+    }
+    None
+}
+
+/// Run one contiguous run of same-kind calls concurrently. Results come back
+/// keyed by slot so the caller can restore provider order; the cap bounds how
+/// many tool bodies are in flight at once.
+async fn run_parallel(
+    tool_context: &ToolContext,
+    planned: &[PlannedCall],
+    slots: std::ops::Range<usize>,
+) -> Vec<(usize, ToolOutput)> {
+    futures_util::stream::iter(slots.map(|slot| {
+        let tool = planned[slot]
+            .tool
+            .as_ref()
+            .expect("parallel call has a tool")
+            .clone();
+        let arguments = planned[slot].call.arguments.clone();
+        let call_id = planned[slot].call.call_id.clone();
+        let context = tool_context.clone();
+        async move {
+            let call_context = context.with_call_id(&call_id);
+            let output = match tool.execute(&call_context, arguments).await {
+                Ok(output) => output,
+                Err(err) => ToolOutput::error(err.to_string()),
+            };
+            (slot, output)
+        }
+    }))
+    .buffer_unordered(MAX_PARALLEL_TOOL_CALLS)
+    .collect()
+    .await
+}
+
 /// Plan, execute and log one batch of tool calls.
 ///
 /// Planning appends `tool_call` and approval events in provider order. Only
@@ -175,8 +243,8 @@ where
     let mut outputs: Vec<Option<ToolOutput>> = planned.iter().map(|_| None).collect();
     let mut halted = false;
     let mut index = 0;
-    // SPEC §4.9: parallel reads only when the provider advertises them.
-    let parallel_reads = ctx.provider.capabilities().parallel_tools;
+    // SPEC §4.9: parallel calls only when the provider advertises them.
+    let parallel_tools = ctx.provider.capabilities().parallel_tools;
 
     while index < planned.len() {
         if halted || tool_context.cancel.is_cancelled() {
@@ -199,44 +267,13 @@ where
             continue;
         }
 
-        // `run_shell` 永远不进并行只读批：整树预映像还没落盘时它不能开跑，而等它
-        // 的 `snapshot.wait()` 在下面那条串行路径上。名字为准（引擎对快照的承诺
-        // 本来就是按名字下的），所以哪怕某个工具把自己声明成 `Read`，也不会绕过。
-        if parallel_reads
-            && planned[index].class == Some(ApprovalClass::Read)
-            && planned[index].call.name != "run_shell"
-        {
+        if parallel_tools && let Some(kind) = parallel_kind(&planned[index]) {
             let start = index;
-            while index < planned.len()
-                && planned[index].terminal.is_none()
-                && planned[index].class == Some(ApprovalClass::Read)
-                && planned[index].call.name != "run_shell"
-            {
+            while index < planned.len() && parallel_kind(&planned[index]) == Some(kind) {
                 index += 1;
             }
 
-            let results: Vec<(usize, ToolOutput)> =
-                futures_util::stream::iter((start..index).map(|slot| {
-                    let tool = planned[slot]
-                        .tool
-                        .as_ref()
-                        .expect("read call has a tool")
-                        .clone();
-                    let arguments = planned[slot].call.arguments.clone();
-                    let call_id = planned[slot].call.call_id.clone();
-                    async move {
-                        let call_context = tool_context.clone().with_call_id(&call_id);
-                        let output = match tool.execute(&call_context, arguments).await {
-                            Ok(output) => output,
-                            Err(err) => ToolOutput::error(err.to_string()),
-                        };
-                        (slot, output)
-                    }
-                }))
-                .buffer_unordered(MAX_PARALLEL_READS)
-                .collect()
-                .await;
-
+            let results = run_parallel(tool_context, &planned, start..index).await;
             for (slot, output) in results {
                 if output.status == ToolStatus::Cancelled {
                     halted = true;
