@@ -995,9 +995,6 @@ gui:
     roots_pending:
       en: The directory change is applied once this task's turn finishes
       zh-CN: 目录变更将在该任务的 Turn 结束后应用
-    preset_pending:
-      en: The permission-mode change is applied once this task's turn finishes
-      zh-CN: 权限模式变更将在该任务的 Turn 结束后应用
     preset_failed:
       en: "Could not switch the permission mode: %{0}"
       zh-CN: "无法切换权限模式: %{0}"
