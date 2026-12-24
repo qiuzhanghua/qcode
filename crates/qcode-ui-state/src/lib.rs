@@ -142,6 +142,11 @@ pub struct Turn {
     /// Set when the user continued a paused turn: this turn is a continuation,
     /// not something the user typed.
     pub continuation: Option<Continuation>,
+    /// 用户在该轮运行中推送了新消息（steer）：引擎在下一步边界把新消息拆成
+    /// 新的 turn，旧轮此后不再产生过程/答案，视为变相停止。UI 据此立刻把
+    /// 旧轮封口并宏观折叠，状态行显示「已接收用户新消息」。仅前端投影使用，
+    /// 不写进日志——重放时同样由 `starts_segment` 的用户消息推导出来。
+    pub superseded: bool,
 }
 
 impl Turn {

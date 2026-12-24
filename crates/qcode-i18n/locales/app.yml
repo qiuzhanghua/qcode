@@ -81,6 +81,13 @@ app:
     task_paused_plain:
       en: Paused
       zh-CN: 已暂停
+    # 运行中推送新消息（steer）拆出新轮后，旧轮立即封口并宏观折叠的顶部状态行。
+    task_superseded:
+      en: "New message received · %{0}"
+      zh-CN: "已接收用户新消息，用时 %{0}"
+    task_superseded_plain:
+      en: New message received
+      zh-CN: 已接收用户新消息
     process_steps:
       en: "Steps · %{0}"
       zh-CN: 执行过程 · %{0} 项

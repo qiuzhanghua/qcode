@@ -874,7 +874,7 @@ fn steered_follow_up_message_becomes_its_own_turn() {
     ));
     // 排队追加的 B 被推进运行中的 A：引擎不发出新的 TurnStarted，只在同
     // 一个 turn number 下追加 UserMessage，并用 starts_segment 标记边界。
-    app.apply(&Event::new(
+    let steer = Event::new(
         4,
         "s1",
         1,
@@ -889,7 +889,20 @@ fn steered_follow_up_message_becomes_its_own_turn() {
             scheduled: None,
             goal_round: None,
         }),
-    ));
+    );
+    let steer_ts = steer.ts;
+    app.apply(&steer);
+    // 新消息插入的当刻旧轮即封口并标记 superseded：GUI 据此立刻把旧轮按
+    // 「已接收用户新消息」宏观折叠，而不是等整次 run 结束。
+    assert!(app.turns[0].superseded, "A 被新消息插队标记为 superseded");
+    assert!(!app.turns[0].running(), "A 在 split 当刻就停止 running");
+    assert_eq!(
+        app.turns[0].ended_at,
+        Some(steer_ts),
+        "A 的耗时算到新消息插入那一刻"
+    );
+    assert!(app.turns[1].running(), "B 接棒运行");
+    assert!(!app.turns[1].superseded);
     app.apply(&Event::new(
         5,
         "s1",
@@ -901,7 +914,7 @@ fn steered_follow_up_message_becomes_its_own_turn() {
         }),
     ));
     // run 结束：A 和拆出的 B 一起收口。
-    app.apply(&Event::new(
+    let ended = Event::new(
         6,
         "s1",
         1,
@@ -912,7 +925,9 @@ fn steered_follow_up_message_becomes_its_own_turn() {
 
             pause: None,
         }),
-    ));
+    );
+    let ended_ts = ended.ts;
+    app.apply(&ended);
 
     assert_eq!(app.turns.len(), 2, "A 与排队追加的 B 是两个独立 turn");
     let a = &app.turns[0];
@@ -943,6 +958,12 @@ fn steered_follow_up_message_becomes_its_own_turn() {
     assert!(!b.running(), "B 随 TurnEnded 收口");
     assert_eq!(a.status, Some(TurnStatus::Completed));
     assert_eq!(b.status, Some(TurnStatus::Completed));
+    assert!(
+        a.superseded,
+        "A 保持 superseded：状态行仍是「已接收用户新消息」"
+    );
+    assert_eq!(a.ended_at, Some(steer_ts), "TurnEnded 不覆盖旧轮的封口时间");
+    assert_eq!(b.ended_at, Some(ended_ts));
 }
 
 #[test]

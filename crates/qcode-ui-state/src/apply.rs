@@ -528,15 +528,20 @@ impl App {
             cost_usd: 0.0,
             pause: None,
             continuation: None,
+            superseded: false,
         });
         self.current_turn = Some(index);
     }
 
     /// A queued follow-up message steered into the running turn: the backend
     /// appends it inside the same turn number without a new `turn_started`, so
-    /// the UI splits it into its own question here. Unlike [`start_turn`] this
-    /// must not close the parent turn — it stays open until the run's
-    /// `turn_ended` closes every split turn together.
+    /// the UI splits it into its own question here.
+    ///
+    /// 旧轮在这里立即封口并标记 `superseded`：新消息插入后它不会再产出过程
+    /// 或答案，继续当作 running 会让它保持展开、耗时一路算到新轮结束，直到
+    /// 整次 run 的 `turn_ended` 才和新轮一起折叠。封口后旧轮马上按
+    /// 「已接收用户新消息」宏观折叠；`turn_ended` 仍会把整次 run 的最终状态
+    /// 与用量补写到拆出的各个 turn 上。
     pub(crate) fn split_turn(&mut self, event: &Event) {
         // A 的 thinking/tool 还在流式时被 steer 拆出 B：流式状态必须重置，
         // 否则 B 的第一个 reasoning delta 会复用 streaming_reasoning_block 仍指向的
@@ -544,6 +549,12 @@ impl App {
         self.streaming_reasoning_block = None;
         self.reasoning_streaming.clear();
         self.streaming_turn = None;
+        for turn in &mut self.turns {
+            if turn.ended_at.is_none() {
+                turn.ended_at = Some(event.ts.max(turn.started_at));
+                turn.superseded = true;
+            }
+        }
         let index = self.turns.len();
         self.turns.push(Turn {
             id: event.seq,
@@ -559,6 +570,7 @@ impl App {
             cost_usd: 0.0,
             pause: None,
             continuation: None,
+            superseded: false,
         });
         self.current_turn = Some(index);
     }
@@ -657,6 +669,14 @@ impl App {
         for turn in &mut self.turns {
             if turn.ended_at.is_none() {
                 turn.ended_at = Some(ts.max(turn.started_at));
+                turn.status = Some(status);
+                turn.usage = usage.clone();
+                turn.cost_usd = cost_usd;
+                turn.pause = pause.clone();
+            } else if turn.superseded {
+                // 被新消息拆出的旧轮在 split 时已封口（保留各自的 ended_at，
+                // 耗时算到新消息插入那一刻）；run 的最终状态与用量仍归它，
+                // 与未拆分的投影保持一致。
                 turn.status = Some(status);
                 turn.usage = usage.clone();
                 turn.cost_usd = cost_usd;

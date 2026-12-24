@@ -84,6 +84,17 @@ pub(crate) fn apply_to_ui(
                 if matches!(ui.expanded_process, Some(ProcessKey::Reasoning(_))) {
                     ui.expanded_process = None;
                 }
+                // 新消息插队（steer）拆出新 turn 时（没有 TurnStarted，只有
+                // turn 数增加），此前仍在跑的旧轮已被标记为 superseded 并封口：
+                // 立刻清掉它的展开态，旧轮当帧即按「已接收用户新消息」宏观折叠。
+                // 只处理本次被插队的旧轮，避免误折叠用户手动展开的更早轮次。
+                if !turn_started {
+                    for index in &open_before {
+                        if ui.app.turns.get(*index).is_some_and(|turn| turn.superseded) {
+                            ui.process_open_turns.remove(index);
+                        }
+                    }
+                }
                 applied.repaint = true;
             }
             applied.changed = true;

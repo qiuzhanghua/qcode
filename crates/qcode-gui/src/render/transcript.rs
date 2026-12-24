@@ -683,7 +683,9 @@ fn display_cols(text: &str) -> usize {
 /// 中断前的中途结果，必须跟随宏观折叠一起收起，不能当成最终答案外泄到最
 /// 外层（执行过程默认整段折叠，只留「已停止 / 异常中断 / 预算暂停」状态行）。
 fn final_answer_block(turn: &qcode_ui_state::Turn) -> Option<usize> {
-    if turn.running() {
+    // 被新消息插队而变相停止的旧轮同样没有最终答案：它的最后一段回答只是
+    // 停止前的中途结果，必须跟随「已接收用户新消息」宏观折叠一起收起。
+    if turn.running() || turn.superseded {
         return None;
     }
     matches!(
@@ -861,6 +863,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
     // 重试行渲染在卡片正文末端（见 `turn_row` 收尾），不属于过程区内容：
     // 只有重试、没有任何过程块的 turn 不渲染空的过程折叠条。
     let has_process = !process_blocks.is_empty()
+        || turn.superseded
         || (turn.running()
             && shell.ui.app.streaming_turn == Some(index)
             && !shell.ui.app.reasoning_streaming.is_empty());
@@ -878,6 +881,13 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
         };
         let total_label: Option<String> = if turn.running() {
             None
+        } else if turn.superseded {
+            // 新消息插队：旧轮在 split 时已封口（耗时算到插入那一刻），
+            // 状态行直接标成「已接收用户新消息」，旧轮答案随过程一起折叠。
+            Some(status_label(
+                "app.elapsed.task_superseded",
+                "app.elapsed.task_superseded_plain",
+            ))
         } else {
             // 老日志（schema v14 前）无 status 时兜底为完成态。
             match turn.status {
@@ -1138,20 +1148,32 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             let has_running_tool = process_blocks.iter().any(|block| {
                 matches!(shell.ui.app.blocks.get(*block), Some(Block::Tool(tool)) if tool.status.is_none())
             });
-            let process_title = if has_running_tool {
-                running_title(shell, &process_blocks, !process_open)
-            } else if turn.running()
-                && shell.ui.app.streaming_turn == Some(index)
-                && !shell.ui.app.reasoning_streaming.is_empty()
-            {
-                thinking_live_title(shell, !process_open)
+            let (process_title, header_total_label) = if turn.superseded {
+                // 老日志没有分步结构：被新消息插队的旧轮同样只以「已接收用户
+                // 新消息」状态行作为折叠标题，不再叠加过程摘要。
+                (
+                    total_label.clone().unwrap_or_else(|| {
+                        qcode_i18n::tr("app.elapsed.task_superseded_plain").into_owned()
+                    }),
+                    None,
+                )
             } else {
-                process_label(shell, &process_blocks).unwrap_or_else(|| {
-                    qcode_i18n::trp(
-                        "app.elapsed.process_steps",
-                        &[process_blocks.len().to_string()],
-                    )
-                })
+                let title = if has_running_tool {
+                    running_title(shell, &process_blocks, !process_open)
+                } else if turn.running()
+                    && shell.ui.app.streaming_turn == Some(index)
+                    && !shell.ui.app.reasoning_streaming.is_empty()
+                {
+                    thinking_live_title(shell, !process_open)
+                } else {
+                    process_label(shell, &process_blocks).unwrap_or_else(|| {
+                        qcode_i18n::trp(
+                            "app.elapsed.process_steps",
+                            &[process_blocks.len().to_string()],
+                        )
+                    })
+                };
+                (title, total_label.clone())
             };
             let header = div()
                 .flex()
@@ -1175,7 +1197,7 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
                 // 顶部总用时行：仅 Turn 结束后固定显示「运行完成，用时 X」
                 // （ADR：分步展示）；运行中的实时用时由对话流尾部的「工作中」
                 // 指示承担，这里不重复渲染。
-                .children(total_label)
+                .children(header_total_label)
                 .child(conversation_icon(if process_open {
                     IconName::ChevronDown
                 } else {
@@ -1185,8 +1207,11 @@ pub(crate) fn turn_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> A
             // answer block renders. A streaming preview must not split the
             // process from its result early: the turn may still be executing
             // tools while the first words arrive, and `answer_blocks` is set as
-            // soon as text starts streaming.
-            let has_answer = !turn.running() && !turn.answer_blocks.is_empty();
+            // soon as text starts streaming. 折叠态下答案全部收起时（中断/暂停/
+            // 被新消息插队）也不画分隔线，避免标题下悬着一条空线。
+            let has_answer = !turn.running()
+                && !turn.answer_blocks.is_empty()
+                && (process_open || final_answer.is_some());
             card = card
                 .child(header)
                 .children(process_open.then_some(process))
@@ -3080,6 +3105,7 @@ mod final_answer_tests {
             cost_usd: 0.0,
             pause: None,
             continuation: None,
+            superseded: false,
         }
     }
 
@@ -3134,5 +3160,14 @@ mod final_answer_tests {
             final_answer_block(&turn(Some(TurnStatus::Completed), Vec::new(), true)),
             None
         );
+    }
+
+    /// 被新消息插队（superseded）的旧轮：即使 run 最终状态是 Completed，
+    /// 最后一段回答也只是停止前的中途结果，必须随宏观折叠一起收起。
+    #[test]
+    fn superseded_turn_folds_every_answer() {
+        let mut superseded = turn(Some(TurnStatus::Completed), vec![1, 2], true);
+        superseded.superseded = true;
+        assert_eq!(final_answer_block(&superseded), None);
     }
 }
