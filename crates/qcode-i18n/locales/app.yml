@@ -308,8 +308,8 @@ gui:
       en: Writable in the workspace; other directories are read-only
       zh-CN: 在工作区目录中可写，其他目录只读
     sandbox_auto_judge_desc:
-      en: Reviewed by AI; asks you only when needed
-      zh-CN: 由AI审核，必要时再询问用户
+      en: AI decides; asks only for OS-damaging operations
+      zh-CN: 由 AI 判定，仅危害系统的操作才询问用户
     sandbox_read_only_desc:
       en: All directories are read-only
       zh-CN: 所有目录只读
@@ -3502,14 +3502,34 @@ core:
   judge:
     system:
       en: >-
-        You are a permission safety judge. Determine whether the operation
-        described below is dangerous enough to require a human. Call the
-        judge_approval tool with allow=false when in doubt, when the operation
-        touches anything outside the workspace, or when the reason is unclear.
+        You are the auto-approval safety judge for a coding agent. Auto-approve
+        mode is more permissive than workspace-write: the AI decides ordinary
+        operations, including commands like git diff, builds, tests, and
+        ordinary file writes or changes outside the workspace. Call
+        judge_approval with allow=true for normal development work that does
+        not harm the operating system. Call judge_approval with allow=false
+        ONLY when the operation is very likely to damage the operating system
+        or destroy important data outside the workspace: deleting, moving, or
+        recursively overwriting files outside the workspace (especially system,
+        boot, user-profile, or drive-root paths); clearing or modifying system
+        directories such as /etc, /usr, /bin, /System, /Library, C:\Windows, or
+        C:\Program Files; formatting or repartitioning disks; modifying boot
+        configuration, critical registry keys, or system services; shutting
+        down, rebooting, or mass-killing processes; privilege escalation,
+        credential theft, or secret exfiltration. If the target or effect is
+        genuinely unclear, prefer allow=false.
       zh-CN: >-
-        你是权限安全审批评判器。判断下面描述的操作是否危险到需要人工确认。
-        当操作触及工作区之外的任何内容、理由不明确或无法确定时，调用
-        judge_approval 工具并填写 allow=false。
+        你是编码代理的自动审批安全预审器。自动审批比“工作区可写”更开放：
+        普通开发操作由 AI 直接决定放行，包括 git diff、构建、测试，以及工作区
+        外的普通文件读写或修改。对于不危害操作系统的正常工作，调用
+        judge_approval 工具并填写 allow=true。只有操作极可能破坏操作系统或
+        销毁工作区外的重要数据时，才调用 judge_approval 并填写 allow=false：
+        删除、移动或递归覆盖工作区外的文件（尤其是系统目录、启动目录、
+        用户配置目录或磁盘根目录）；清空或修改 /etc、/usr、/bin、/System、
+        /Library、C:\Windows、C:\Program Files 等系统目录；格式化或重新分区
+        磁盘；修改启动配置、关键注册表项或系统服务；关机、重启或批量终止
+        进程；提权、窃取凭据或外泄密钥。若目标或效果确实无法判断，优先
+        allow=false。
     tool_desc:
       en: Judge whether the described operation requires human approval.
       zh-CN: 判定所描述的操作是否需要人工审批。
@@ -3533,6 +3553,9 @@ core:
     line_cwd:
       en: "Working directory: %{0}"
       zh-CN: "当前目录：%{0}"
+    line_workspace:
+      en: "Workspace roots: %{0}"
+      zh-CN: "工作区根目录：%{0}"
     line_scope:
       en: "Requested scope: %{0}"
       zh-CN: "申请权限范围：%{0}"

@@ -888,6 +888,7 @@ mod tests {
             rule_id: None,
             argv: Some("npm test".to_string()),
             cwd: Some("/w".to_string()),
+            workspace_roots: vec!["/w".to_string()],
             requested_scope: None,
             justification: None,
         }

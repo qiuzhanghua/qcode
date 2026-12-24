@@ -138,6 +138,17 @@ impl AccessPreset {
         self == Self::FullAccess
     }
 
+    /// 当前预设对应的写入范围（`WriteScope` 阶梯）。
+    pub fn write_scope(self) -> crate::write_scope::WriteScope {
+        match self {
+            Self::ReadOnly => crate::write_scope::WriteScope::ReadOnly,
+            Self::WorkspaceWrite | Self::AutoJudge => {
+                crate::write_scope::WriteScope::WorkspaceWrite
+            }
+            Self::FullAccess => crate::write_scope::WriteScope::FullAccess,
+        }
+    }
+
     /// The preset a legacy task maps to, given the fields an older log has.
     ///
     /// `FullAccess` is never inferred: only an explicit switch produces it.

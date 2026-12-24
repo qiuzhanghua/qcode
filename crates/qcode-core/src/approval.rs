@@ -18,8 +18,10 @@ use tokio_util::sync::CancellationToken;
 use crate::event::ContentBlock;
 use crate::provider::{CompletionRequest, Message, Provider, Role, ToolSpec};
 
-/// 任务级审批策略：「自动审批」目录权限与「工作区可写」相同（全 roots 可写），
-/// 差别只在 Ask 决策的处理方式——先由 LLM 预审，安全则直接放行，危险才问询。
+/// 任务级审批策略：「自动审批」介于「工作区可写」与「完全访问」之间。
+/// Ask 决策先由 LLM 预审：不危害操作系统的任务（包括普通工作区外写入与
+/// 常规命令）由 AI 直接决定放行，只有可能破坏系统或销毁重要数据的操作、
+/// 以及预审失败时才询问用户。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ApprovalMode {
@@ -134,6 +136,15 @@ fn judge_prompt(request: &ApprovalRequest) -> String {
     if let Some(cwd) = &request.cwd {
         lines.push(qcode_i18n::trp("core.judge.line_cwd", &[cwd.as_str()]));
     }
+    let roots = if request.workspace_roots.is_empty() {
+        "(none)".to_string()
+    } else {
+        request.workspace_roots.join(", ")
+    };
+    lines.push(qcode_i18n::trp(
+        "core.judge.line_workspace",
+        &[roots.as_str()],
+    ));
     if let Some(scope) = request.requested_scope {
         lines.push(qcode_i18n::trp("core.judge.line_scope", &[scope.label()]));
     }
@@ -207,6 +218,8 @@ pub struct ApprovalRequest {
     pub argv: Option<String>,
     /// Effective working directory for shell calls.
     pub cwd: Option<String>,
+    /// 任务授权的根目录：让预审器能区分「工作区外普通写入」与「系统目录」。
+    pub workspace_roots: Vec<String>,
     /// A `run_shell` call asking to widen its write scope (SANDBOX-MODE.md).
     pub requested_scope: Option<crate::write_scope::WriteScope>,
     /// The model's stated reason for the escalation, shown to the user.

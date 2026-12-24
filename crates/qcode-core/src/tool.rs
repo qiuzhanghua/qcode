@@ -17,6 +17,18 @@ use crate::provider::ToolSpec;
 use crate::scheduler::SchedulerHandle;
 use crate::task::{Root, RootAccess};
 
+/// 一次性审批授权：某次 Ask 被 AI 或用户放行后，仅对本次调用生效的额外权限。
+///
+/// 审批不能只改 `allowed` 布尔值：写越界与 shell 提权在执行层还要真的越过围栏，
+/// 否则批准了也只会撞上 `PathEscape` / 原沙箱。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ApprovalGrant {
+    /// 本次调用允许越过 roots 围栏（工作区外写入、只读 root 写入、越界 cwd）。
+    pub allow_outside: bool,
+    /// 本次 `run_shell` 允许使用的写范围（提权审批通过后）。
+    pub shell_scope: Option<crate::write_scope::WriteScope>,
+}
+
 /// Everything a tool is allowed to know about its surroundings.
 ///
 /// `cancel` is the run-wide cancellation token. Tools that can block for a long
@@ -72,6 +84,9 @@ pub struct ToolContext {
     /// 决定 Ask 是否静默放行，`path::resolve_ctx` 与 `run_shell` 据此决定还要
     /// 不要围栏。
     pub preset: crate::task::AccessPreset,
+    /// 本次调用的一次性审批授权。引擎在 `plan_call` 批准后按调用设置，
+    /// 默认空授权；不跨调用复用。
+    pub grant: ApprovalGrant,
     /// The session's model name, for the LLM judge's short call. Set by the
     /// engine per turn from `RunOptions.model`; empty in tests.
     pub model: String,
@@ -108,6 +123,7 @@ impl ToolContext {
             session_id: String::new(),
             approval_mode: crate::approval::ApprovalMode::Manual,
             preset: crate::task::AccessPreset::WorkspaceWrite,
+            grant: ApprovalGrant::default(),
             model: String::new(),
         }
     }
@@ -153,6 +169,7 @@ impl ToolContext {
             session_id: String::new(),
             approval_mode: crate::approval::ApprovalMode::Manual,
             preset: crate::task::AccessPreset::WorkspaceWrite,
+            grant: ApprovalGrant::default(),
             model: String::new(),
         }
     }
@@ -173,6 +190,12 @@ impl ToolContext {
     /// `run_shell` read it to decide whether a fence still applies.
     pub fn with_preset(mut self, preset: crate::task::AccessPreset) -> Self {
         self.preset = preset;
+        self
+    }
+
+    /// 注入本次调用的一次性审批授权（越界写 / shell 提权）。
+    pub fn with_grant(mut self, grant: ApprovalGrant) -> Self {
+        self.grant = grant;
         self
     }
 

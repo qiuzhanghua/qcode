@@ -15,7 +15,7 @@ use crate::provider::{
 };
 use crate::store::{SessionLock, SessionStore, StoreError};
 use crate::todo::{self, TodoItem};
-use crate::tool::{ApprovalClass, Tool, ToolContext, ToolOutput, ToolRegistry};
+use crate::tool::{ApprovalClass, ApprovalGrant, Tool, ToolContext, ToolOutput, ToolRegistry};
 use futures_util::StreamExt;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};

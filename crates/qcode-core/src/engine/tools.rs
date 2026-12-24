@@ -129,6 +129,8 @@ pub(crate) struct PlannedCall {
     call: ToolCallBlock,
     class: Option<ApprovalClass>,
     tool: Option<Arc<dyn Tool>>,
+    /// 审批通过后仅对本次调用生效的额外权限（越界写 / shell 提权）。
+    grant: ApprovalGrant,
     /// A result that was decided before execution: unknown tool, denied, or
     /// cancelled while waiting for approval.
     terminal: Option<ToolOutput>,
@@ -140,6 +142,7 @@ impl PlannedCall {
             call,
             class,
             tool: None,
+            grant: ApprovalGrant::default(),
             terminal: Some(output),
         }
     }
@@ -196,8 +199,9 @@ async fn run_parallel(
         let arguments = planned[slot].call.arguments.clone();
         let call_id = planned[slot].call.call_id.clone();
         let context = tool_context.clone();
+        let grant = planned[slot].grant;
         async move {
-            let call_context = context.with_call_id(&call_id);
+            let call_context = context.with_call_id(&call_id).with_grant(grant);
             let output = match tool.execute(&call_context, arguments).await {
                 Ok(output) => output,
                 Err(err) => ToolOutput::error(err.to_string()),
@@ -302,7 +306,8 @@ where
             .clone();
         let call_context = tool_context
             .clone()
-            .with_call_id(&planned[index].call.call_id);
+            .with_call_id(&planned[index].call.call_id)
+            .with_grant(planned[index].grant);
         let output = match tool
             .execute(&call_context, planned[index].call.arguments.clone())
             .await
@@ -464,6 +469,26 @@ where
 
     let mut allowed = decision.action == Action::Allow;
     let mut aborted = false;
+    let mut human_approved = false;
+    // An escalation request carries its scope and the model's reason
+    // (SANDBOX-MODE.md); the prompt shows both, and an allowed request becomes
+    // a one-shot grant for this call.
+    let requested_scope = (class == ApprovalClass::Escalation)
+        .then(|| {
+            call.arguments
+                .get("sandbox_permissions")
+                .and_then(Value::as_str)
+                .and_then(crate::write_scope::WriteScope::parse)
+        })
+        .flatten();
+    let justification = (class == ApprovalClass::Escalation)
+        .then(|| {
+            call.arguments
+                .get("justification")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .flatten();
 
     // 完全访问（FullAccess）：Ask 静默放行，不弹窗、也不做 LLM 预审。
     // `deny` 规则仍然优先——它走 `Action::Deny` 分支，到不了这里。
@@ -477,24 +502,6 @@ where
             on_event,
         )?;
     } else if decision.action == Action::Ask {
-        // An escalation request carries its scope and the model's reason
-        // (SANDBOX-MODE.md); the prompt shows both.
-        let requested_scope = (class == ApprovalClass::Escalation)
-            .then(|| {
-                call.arguments
-                    .get("sandbox_permissions")
-                    .and_then(Value::as_str)
-                    .and_then(crate::write_scope::WriteScope::parse)
-            })
-            .flatten();
-        let justification = (class == ApprovalClass::Escalation)
-            .then(|| {
-                call.arguments
-                    .get("justification")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            })
-            .flatten();
         let request = ApprovalRequest {
             call_id: call.call_id.clone(),
             tool: call.name.clone(),
@@ -507,10 +514,24 @@ where
                 .and_then(Value::as_str)
                 .map(str::to_string)
                 .or_else(|| {
-                    call.arguments
-                        .get("path")
-                        .and_then(Value::as_str)
-                        .map(|path| format!("path {path}"))
+                    if call.name == "apply_patch" {
+                        call.arguments
+                            .get("diff")
+                            .and_then(Value::as_str)
+                            .map(|diff| {
+                                let paths = patch_targets(diff);
+                                if paths.is_empty() {
+                                    "patch (no target paths)".to_string()
+                                } else {
+                                    format!("paths {}", paths.join(", "))
+                                }
+                            })
+                    } else {
+                        call.arguments
+                            .get("path")
+                            .and_then(Value::as_str)
+                            .map(|path| format!("path {path}"))
+                    }
                 }),
             cwd: (call.name == "run_shell").then(|| {
                 let Some(base) = tool_context.shell_cwd() else {
@@ -523,12 +544,17 @@ where
                     None => base.display().to_string(),
                 }
             }),
+            workspace_roots: tool_context
+                .roots
+                .iter()
+                .map(|root| root.path.display().to_string())
+                .collect(),
             requested_scope,
             justification,
         };
         // 自动审批（AutoJudge）：Ask 先交给 LLM 判断，安全直接放行（写
-        // `approval_auto_allowed` 事件供状态栏计数）；危险 / 失败 / 超时则
-        // 走原人工问询。普通模式（Manual）保持现状：直接问询。
+        // `approval_auto_allowed` 事件供状态栏计数）；仅危害系统的操作、或
+        // 判断失败/超时/取消才走人工问询。普通模式（Manual）保持现状。
         let judged = tool_context.approval_mode == crate::approval::ApprovalMode::AutoJudge;
         if judged {
             let judge = crate::approval::LlmApprovalJudge::new(ctx.provider, &tool_context.model);
@@ -557,6 +583,7 @@ where
                         .approve(&request, tool_context.cancel.clone())
                         .await;
                     allowed = answer.is_allow();
+                    human_approved = allowed;
                     // A denial that raced with cancellation is not a user decision.
                     aborted = tool_context.cancel.is_cancelled();
                 }
@@ -575,6 +602,7 @@ where
                 .approve(&request, tool_context.cancel.clone())
                 .await;
             allowed = answer.is_allow();
+            human_approved = allowed;
             // A denial that raced with cancellation is not a user decision.
             aborted = tool_context.cancel.is_cancelled();
         }
@@ -614,10 +642,34 @@ where
         ));
     }
 
+    // 审批通过后只给本次调用发一次性授权，不写回任务预设。
+    let mut grant = ApprovalGrant::default();
+    match class {
+        ApprovalClass::WriteOutside => grant.allow_outside = true,
+        ApprovalClass::Escalation => {
+            if let Some(scope) = requested_scope
+                && crate::write_scope::is_escalation(tool_context.preset.write_scope(), scope)
+            {
+                grant.shell_scope = Some(scope);
+                if scope == crate::write_scope::WriteScope::FullAccess {
+                    grant.allow_outside = true;
+                }
+            }
+        }
+        // AutoJudge 下被识别为危险的 shell 命令：AI 放行仍留在原沙箱，只有
+        // 人工明确批准才授予本次 full_access，让批准后的命令真的能执行。
+        ApprovalClass::Execute if call.name == "run_shell" && human_approved => {
+            grant.allow_outside = true;
+            grant.shell_scope = Some(crate::write_scope::WriteScope::FullAccess);
+        }
+        _ => {}
+    }
+
     Ok(PlannedCall {
         call,
         class: Some(class),
         tool: Some(tool),
+        grant,
         terminal: None,
     })
 }
@@ -721,6 +773,18 @@ pub(crate) fn summarize_call(name: &str, args: &Value) -> String {
             .and_then(|value| value.as_str())
             .unwrap_or_default()
             .to_string(),
+        "apply_patch" => {
+            let paths = args
+                .get("diff")
+                .and_then(Value::as_str)
+                .map(patch_targets)
+                .unwrap_or_default();
+            if paths.is_empty() {
+                args.to_string()
+            } else {
+                paths.join(", ")
+            }
+        }
         _ => args.to_string(),
     };
 
@@ -729,4 +793,29 @@ pub(crate) fn summarize_call(name: &str, args: &Value) -> String {
     } else {
         raw
     }
+}
+
+/// 从 unified diff 的 `---`/`+++` 头里提取目标路径，去重保序。
+pub(crate) fn patch_targets(diff: &str) -> Vec<String> {
+    let mut paths = Vec::new();
+    for line in diff.lines() {
+        let raw = line
+            .strip_prefix("+++ ")
+            .or_else(|| line.strip_prefix("--- "));
+        let Some(raw) = raw else {
+            continue;
+        };
+        let target = raw.split('\t').next().unwrap_or(raw).trim();
+        if target.is_empty() || target == "/dev/null" {
+            continue;
+        }
+        let target = target
+            .strip_prefix("a/")
+            .or_else(|| target.strip_prefix("b/"))
+            .unwrap_or(target);
+        if !paths.iter().any(|existing| existing == target) {
+            paths.push(target.to_string());
+        }
+    }
+    paths
 }

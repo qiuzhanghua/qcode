@@ -15,10 +15,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use qcode_core::approval::ApprovalMode;
 use qcode_core::event::{ToolMetadata, ToolStatus, Usage};
 use qcode_core::provider::ToolSpec;
+use qcode_core::task::RootAccess;
 use qcode_core::tool::{ApprovalClass, Tool, ToolContext, ToolError, ToolOutput};
-use qcode_core::write_scope::WriteScope;
+use qcode_core::write_scope::{WriteScope, is_escalation};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::io::AsyncReadExt;
@@ -273,7 +275,7 @@ impl Tool for RunShell {
         }
     }
 
-    fn approval(&self, _ctx: &ToolContext, args: &Value) -> ApprovalClass {
+    fn approval(&self, ctx: &ToolContext, args: &Value) -> ApprovalClass {
         // A call that asks to widen its write scope is the only one that
         // prompts (SANDBOX-MODE.md); everything else runs at the session's
         // scope without a per-command question.
@@ -282,10 +284,15 @@ impl Tool for RunShell {
             .and_then(Value::as_str)
             .is_some()
         {
-            ApprovalClass::Escalation
-        } else {
-            ApprovalClass::Shell
+            return ApprovalClass::Escalation;
         }
+        // 自动审批下所有 shell 命令都先由 AI 预审：git diff、构建、测试等
+        // 正常命令由 AI 自动放行，只有可能危害系统的命令才会被 AI 退回人工
+        // 问询；人工批准后才给本次调用 full_access。
+        if ctx.approval_mode == ApprovalMode::AutoJudge {
+            return ApprovalClass::Execute;
+        }
+        ApprovalClass::Shell
     }
 
     async fn execute(&self, ctx: &ToolContext, args: Value) -> Result<ToolOutput, ToolError> {
@@ -329,29 +336,56 @@ impl Tool for RunShell {
         // so grants and write scope follow the task's actual working directory
         // instead of the directory qc happened to start from.
         let needs_roots = !ctx.roots.is_empty() || ctx.temp_dir.is_some();
-        // 完全访问：任务级预设把围栏整个拆掉，命令直接以原始 argv 运行。沙箱
-        // 配置仍在（`[sandbox] mode` 不变），只是这一次任务不消费它。
-        let sandbox: Arc<dyn Sandbox> = if ctx.preset.is_full_access() {
-            tracing::info!(
-                command = %args.command,
-                "run_shell under full access: no sandbox"
-            );
-            Arc::new(NoSandbox)
-        } else if needs_roots {
-            // `run_shell` is the caller that needs the build caches: a build
-            // inside the workspace writes to CARGO_HOME / ~/.cargo, and it may
-            // write to the host /tmp. An MCP server explicitly does not (see
-            // `OutsideRoots`).
-            self.sandbox
-                .with_roots(
-                    &ctx.roots,
-                    ctx.temp_dir.as_deref(),
-                    OutsideRoots::BuildCaches,
-                )
-                .map_err(|err| ToolError::Sandbox(err.to_string()))?
-        } else {
-            self.sandbox.clone()
-        };
+        // 审批通过的一次性提权只作用于本次调用：先按阶梯确认它确实比当前
+        // 范围更宽，再决定是否拆掉沙箱 / 把 roots 临时改成可写。
+        let current_scope = ctx.preset.write_scope();
+        let effective_scope = ctx
+            .grant
+            .shell_scope
+            .filter(|scope| is_escalation(current_scope, *scope))
+            .unwrap_or(current_scope);
+        // 完全访问（或本次提权到 full_access）：任务级/本次调用把围栏整个拆掉，
+        // 命令直接以原始 argv 运行。
+        let sandbox: Arc<dyn Sandbox> =
+            if ctx.preset.is_full_access() || effective_scope == WriteScope::FullAccess {
+                tracing::info!(
+                    command = %args.command,
+                    scope = effective_scope.label(),
+                    "run_shell under full access: no sandbox"
+                );
+                Arc::new(NoSandbox)
+            } else if needs_roots {
+                // 提权到 workspace_write 时，当前只读 roots 在本次调用里临时可写。
+                let widened_roots: Vec<qcode_core::task::Root>;
+                let roots = if effective_scope == WriteScope::WorkspaceWrite
+                    && ctx
+                        .roots
+                        .iter()
+                        .any(|root| root.access != RootAccess::ReadWrite)
+                {
+                    widened_roots = ctx
+                        .roots
+                        .iter()
+                        .cloned()
+                        .map(|mut root| {
+                            root.access = RootAccess::ReadWrite;
+                            root
+                        })
+                        .collect();
+                    &widened_roots
+                } else {
+                    &ctx.roots
+                };
+                // `run_shell` is the caller that needs the build caches: a build
+                // inside the workspace writes to CARGO_HOME / ~/.cargo, and it may
+                // write to the host /tmp. An MCP server explicitly does not (see
+                // `OutsideRoots`).
+                self.sandbox
+                    .with_roots(roots, ctx.temp_dir.as_deref(), OutsideRoots::BuildCaches)
+                    .map_err(|err| ToolError::Sandbox(err.to_string()))?
+            } else {
+                self.sandbox.clone()
+            };
 
         if ctx.cancel.is_cancelled() {
             return Ok(ToolOutput::cancelled(format!(

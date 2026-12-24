@@ -98,8 +98,10 @@ pub fn resolve_ctx<'a>(
     if requested.trim().is_empty() {
         return Err(ToolError::Invalid("path is empty".to_string()));
     }
-    let full_access = ctx.preset.is_full_access();
-    if ctx.roots.is_empty() && !full_access {
+    // 一次性审批授权与完全访问一样拆掉本次调用的文件围栏：批准越界写之后
+    // 执行层必须真的能写出去，否则审批只是走个过场。
+    let unconfined = ctx.preset.is_full_access() || ctx.grant.allow_outside;
+    if ctx.roots.is_empty() && !unconfined {
         return Err(ToolError::NoRoots);
     }
 
@@ -114,7 +116,7 @@ pub fn resolve_ctx<'a>(
         } else {
             PathBuf::from(rest)
         };
-        return resolve_in_root(root, &raw, access, full_access);
+        return resolve_in_root(root, &raw, access, unconfined);
     }
 
     let raw = Path::new(requested);
@@ -133,9 +135,9 @@ pub fn resolve_ctx<'a>(
             .max_by_key(|(_, canonical)| canonical.as_os_str().len())
             .map(|(root, _)| root);
         if let Some(root) = owning {
-            return resolve_in_root(root, raw, access, full_access);
+            return resolve_in_root(root, raw, access, unconfined);
         }
-        if full_access {
+        if unconfined {
             let resolved = canonicalize_existing(&normalized, raw)?;
             return Ok(Resolved {
                 display: display_absolute(&resolved),
@@ -155,7 +157,7 @@ pub fn resolve_ctx<'a>(
         // 完全访问 + 无根：绝对路径可用（见上），相对路径没有基准可依。
         return Err(ToolError::NoRoots);
     };
-    resolve_in_root(root, raw, access, full_access)
+    resolve_in_root(root, raw, access, unconfined)
 }
 
 /// The absolute form a root-less path is displayed as.
@@ -192,15 +194,16 @@ pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
 
 /// Resolve `raw` against one root.
 ///
-/// Under 完全访问 (`full_access`) the root is only a base for relative paths
-/// and a source of the `@label/` display form: a target that lands outside it
-/// resolves anyway, the root's read-only flag no longer rejects a write, and a
-/// path outside every root loses its root entirely.
+/// Under 完全访问 (`unconfined`) or a one-shot outside-write grant, the root is
+/// only a base for relative paths and a source of the `@label/` display form: a
+/// target that lands outside it resolves anyway, the root's read-only flag no
+/// longer rejects a write, and a path outside every root loses its root
+/// entirely.
 fn resolve_in_root<'a>(
     root: &'a Root,
     raw: &Path,
     access: Access,
-    full_access: bool,
+    unconfined: bool,
 ) -> Result<Resolved<'a>, ToolError> {
     let canonical_root = strip_verbatim(&root.path.canonicalize().map_err(|_| {
         // A vanished directory is a task- level problem, not a bad path: say
@@ -219,7 +222,7 @@ fn resolve_in_root<'a>(
     let normalized = normalize(&absolute);
     let resolved = canonicalize_existing(&normalized, raw)?;
     if !resolved.starts_with(&canonical_root) {
-        if !full_access {
+        if !unconfined {
             return Err(ToolError::PathEscape(raw.display().to_string()));
         }
         return Ok(Resolved {
@@ -228,7 +231,7 @@ fn resolve_in_root<'a>(
             root: None,
         });
     }
-    if access == Access::Write && root.access == RootAccess::ReadOnly && !full_access {
+    if access == Access::Write && root.access == RootAccess::ReadOnly && !unconfined {
         return Err(ToolError::ReadOnly(root.label.clone()));
     }
     let relative = resolved

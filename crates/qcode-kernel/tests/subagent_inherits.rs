@@ -65,6 +65,7 @@ async fn child_session_carries_the_parent_instructions() {
         session_id: String::new(),
         approval_mode: qcode_core::approval::ApprovalMode::Manual,
         preset: qcode_core::task::AccessPreset::WorkspaceWrite,
+        grant: qcode_core::tool::ApprovalGrant::default(),
         model: String::new(),
     };
 
