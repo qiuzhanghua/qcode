@@ -13,6 +13,22 @@ use gpui_kit::{Context, Window};
 use qcode_kernel::config::TerminalConfig;
 use qcode_terminal::{Palette, Session, SessionConfig, shell};
 
+/// Hard ceiling on open terminals, whatever `[terminal] max_terminals` says.
+pub(crate) const MAX_TERMINALS: usize = 15;
+
+/// 终端标签右键菜单里的关闭动作。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TerminalTabClose {
+    /// 关闭该标签右侧的全部终端。
+    Right,
+    /// 关闭该标签左侧的全部终端。
+    Left,
+    /// 关闭该标签以外的全部终端。
+    Others,
+    /// 只关闭该标签。
+    This,
+}
+
 /// One open terminal.
 pub(crate) struct Tab {
     pub(crate) session: Session,
@@ -72,6 +88,15 @@ impl Terminals {
         self.tabs.get_mut(self.active)
     }
 
+    /// How many terminals may be open: the configured limit, never above 15.
+    pub(crate) fn limit(config: &TerminalConfig) -> usize {
+        config.max_terminals.clamp(1, MAX_TERMINALS)
+    }
+
+    pub(crate) fn at_limit(&self, config: &TerminalConfig) -> bool {
+        self.tabs.len() >= Self::limit(config)
+    }
+
     /// Start one terminal. `columns` / `screen_lines` come from the last frame so
     /// the shell's first prompt is already the right size.
     pub(crate) fn open(
@@ -82,10 +107,11 @@ impl Terminals {
         screen_lines: usize,
         dirty: &std::sync::Arc<std::sync::atomic::AtomicBool>,
     ) -> bool {
-        if self.tabs.len() >= config.max_terminals.max(1) {
+        let limit = Self::limit(config);
+        if self.tabs.len() >= limit {
             self.error = Some(qcode_i18n::trp(
                 "gui.terminal.too_many",
-                &[config.max_terminals.max(1).to_string()],
+                &[limit.to_string()],
             ));
             return false;
         }
@@ -133,6 +159,51 @@ impl Terminals {
             self.active = self.tabs.len().saturating_sub(1);
         }
         Some(id)
+    }
+
+    /// Close every tab for which `should_close(position)` is true. Returns
+    /// whether anything went away. The active terminal stays selected when it
+    /// survives; otherwise focus falls back to the tab with `keep_id`, then to
+    /// the nearest remaining tab.
+    pub(crate) fn close_where(
+        &mut self,
+        keep_id: usize,
+        mut should_close: impl FnMut(usize) -> bool,
+    ) -> bool {
+        let active_id = self.active().map(|tab| tab.id);
+        let mut closed = false;
+        let mut index = 0;
+        // `original` counts positions in the list as it was before any removal:
+        // after a removal every later tab shifts left, so comparing the live
+        // index against the predicate would keep matching (and closing) the tab
+        // that slid into the freed slot.
+        let mut original = 0;
+        while index < self.tabs.len() {
+            if should_close(original) {
+                let tab = self.tabs.remove(index);
+                // Same off-thread teardown as `close_active`.
+                std::thread::spawn(move || {
+                    tab.session.close();
+                });
+                closed = true;
+            } else {
+                index += 1;
+            }
+            original += 1;
+        }
+        if !closed {
+            return false;
+        }
+        if let Some(position) =
+            active_id.and_then(|id| self.tabs.iter().position(|tab| tab.id == id))
+        {
+            self.active = position;
+        } else if let Some(position) = self.tabs.iter().position(|tab| tab.id == keep_id) {
+            self.active = position;
+        } else {
+            self.active = self.active.min(self.tabs.len().saturating_sub(1));
+        }
+        true
     }
 
     /// Close every tab whose shell has exited. Returns how many went away.
@@ -263,6 +334,14 @@ impl crate::shell::Shell {
 
     pub(crate) fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let config = self.terminal_config();
+        if self.terminals.at_limit(&config) {
+            self.terminal_limit_dialog = Some(qcode_i18n::trp(
+                "gui.terminal.too_many",
+                &[crate::terminal::Terminals::limit(&config).to_string()],
+            ));
+            cx.notify();
+            return;
+        }
         let (columns, rows) = self.terminal_size.get().unwrap_or((100, 30));
         let inherited = self.terminals.inherited_cwd();
         self.terminals
@@ -273,11 +352,56 @@ impl crate::shell::Shell {
     }
 
     pub(crate) fn close_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminal_tab_menu = None;
+        self.terminal_tab_menu_dismissed_at = None;
         let closed = self.terminals.close_active();
         if self.terminals.is_empty() {
             self.view = crate::shell::MainView::Task;
         }
         let _ = (closed, window);
+        cx.notify();
+    }
+
+    /// 终端标签菜单是否刚在同一次鼠标按下事件里被「点菜单外」收起。
+    pub(crate) fn terminal_tab_menu_just_dismissed(&self) -> bool {
+        self.terminal_tab_menu_dismissed_at
+            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(150))
+    }
+
+    /// 终端标签右键菜单：关闭当前标签，或它右侧/左侧/以外的所有标签。
+    pub(crate) fn close_terminal_tabs(
+        &mut self,
+        index: usize,
+        action: crate::terminal::TerminalTabClose,
+        cx: &mut Context<Self>,
+    ) {
+        self.terminal_tab_menu = None;
+        self.terminal_tab_menu_dismissed_at = None;
+        let Some(tab) = self.terminals.tabs.get(index) else {
+            cx.notify();
+            return;
+        };
+        let keep_id = tab.id;
+        let changed = match action {
+            crate::terminal::TerminalTabClose::Right => self
+                .terminals
+                .close_where(keep_id, |position| position > index),
+            crate::terminal::TerminalTabClose::Left => self
+                .terminals
+                .close_where(keep_id, |position| position < index),
+            crate::terminal::TerminalTabClose::Others => self
+                .terminals
+                .close_where(keep_id, |position| position != index),
+            crate::terminal::TerminalTabClose::This => self
+                .terminals
+                .close_where(keep_id, |position| position == index),
+        };
+        if changed {
+            self.clear_selection(cx);
+        }
+        if self.terminals.is_empty() {
+            self.view = crate::shell::MainView::Task;
+        }
         cx.notify();
     }
 
@@ -389,10 +513,22 @@ pub fn is_paste(keystroke: &gpui_kit::Keystroke) -> bool {
     // Cmd+V, and also Cmd+Shift+V: a terminal has no rich text, so the "paste
     // as plain text" spelling is just paste.
     (modifiers.platform && !modifiers.control && !modifiers.alt)
-        // Ctrl+V must stay the program's byte — readline binds it to "quote the
-        // next character" — so on those platforms the terminal's paste is the
-        // shifted form.
-        || (modifiers.control && modifiers.shift && !modifiers.platform && !modifiers.alt)
+        // Windows style, on every platform: plain Ctrl+V pastes too, and
+        // Ctrl+Shift+V stays as the shifted spelling.
+        || (modifiers.control && !modifiers.platform && !modifiers.alt)
+}
+
+/// Whether this press is the Windows-style copy-or-interrupt stroke: plain
+/// `Ctrl+C`.
+///
+/// With a selection it copies (and ends the selection); with nothing selected
+/// it stays the program's interrupt byte, so the usual Ctrl+C habit is intact.
+fn is_copy_or_interrupt(keystroke: &gpui_kit::Keystroke) -> bool {
+    keystroke.key.eq_ignore_ascii_case("c")
+        && keystroke.modifiers.control
+        && !keystroke.modifiers.shift
+        && !keystroke.modifiers.alt
+        && !keystroke.modifiers.platform
 }
 
 /// Translate a GPUI key press into the terminal's own key type.
@@ -457,9 +593,10 @@ impl crate::shell::Shell {
     /// Send one key press to the active terminal. Returns whether it was consumed.
     /// Paste the clipboard into the terminal the way the program expects it.
     ///
-    /// `Cmd+V` and `Ctrl+Shift+V` only. Plain `Ctrl+V` stays the program's own
-    /// byte: readline binds it to "quote the next character", and stealing it
-    /// would break that for anyone who relies on it.
+    /// Windows style, on every platform: `Ctrl+V`, `Ctrl+Shift+V`, `Cmd+V` and
+    /// `Cmd+Shift+V` all paste. Plain `Ctrl+V` used to stay the program's byte
+    /// (readline's quote-next), but that is given up so the shortcut set matches
+    /// a system terminal on Windows.
     pub(crate) fn paste_into_terminal(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(tab) = self.terminals.active() else {
             return false;
@@ -619,8 +756,8 @@ impl crate::shell::Shell {
         self.terminal_selecting = false;
     }
 
-    /// Copy the selected cells to the system clipboard. Returns whether there was
-    /// anything to copy.
+    /// Copy the selected cells to the system clipboard and end the selection.
+    /// Returns whether there was anything to copy.
     pub(crate) fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(text) = self.terminal_selection.and_then(|(anchor, focus)| {
             let tab = self.terminals.active()?;
@@ -635,7 +772,23 @@ impl crate::shell::Shell {
             return false;
         }
         cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(text));
+        // Windows style: copying is the end of the selection, so the next
+        // Ctrl+C is an interrupt again and the highlight does not linger.
+        self.clear_selection(cx);
         true
+    }
+
+    /// Right button in the grid, Windows style on every platform: copy the
+    /// selection when there is one, paste when there is not.
+    pub(crate) fn terminal_right_click(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.terminal_selection.is_some() {
+            if !self.copy_selection(cx) {
+                self.clear_selection(cx);
+            }
+            true
+        } else {
+            self.paste_into_terminal(cx)
+        }
     }
 
     /// Move the terminal's view through its history.
@@ -662,6 +815,11 @@ impl crate::shell::Shell {
     ) -> bool {
         if is_paste(keystroke) {
             return self.paste_into_terminal(cx);
+        }
+        // Windows style, on every platform: Ctrl+C copies a selection (and ends
+        // it); with nothing selected it falls through to the program's 0x03.
+        if is_copy_or_interrupt(keystroke) && self.copy_selection(cx) {
+            return true;
         }
         let Some(press) = to_key_press(keystroke) else {
             return false;
@@ -726,20 +884,38 @@ pub(crate) fn selected_text(
     let (start, end) = ordered(start, end);
     let mut rows = Vec::new();
     for row in start.row..=end.row {
-        let from = if row == start.row { start.column } else { 0 };
+        let mut from = if row == start.row { start.column } else { 0 };
         let to = if row == end.row {
             end.column
         } else {
             view.columns().saturating_sub(1)
         };
+        // A wide glyph owns two cells; a selection may start on its right half.
+        // Pull the start back onto the glyph so the character is not lost.
+        if from > 0
+            && let Some(cell) = view.cell(row, from)
+            && cell
+                .flags
+                .contains(qcode_terminal::alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER)
+        {
+            from -= 1;
+        }
         let mut line = String::new();
         for column in from..=to {
             if let Some(cell) = view.cell(row, column) {
-                line.push(if cell.c.is_empty() {
-                    ' '
+                // The right half of a wide glyph is a spacer cell. Copying it as
+                // a space put a gap between every pair of Chinese characters.
+                if cell.flags.intersects(
+                    qcode_terminal::alacritty_terminal::term::cell::Flags::WIDE_CHAR_SPACER
+                        | qcode_terminal::alacritty_terminal::term::cell::Flags::LEADING_WIDE_CHAR_SPACER,
+                ) {
+                    continue;
+                }
+                if cell.c.is_empty() {
+                    line.push(' ');
                 } else {
-                    cell.c.chars().next().unwrap_or(' ')
-                });
+                    line.push_str(&cell.c);
+                }
             }
         }
         rows.push(line.trim_end().to_string());
@@ -855,13 +1031,7 @@ impl gpui_kit::EntityInputHandler for crate::shell::Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::{GridPoint, selected_text};
-    // The exit tests spawn real shells, so they are unix-only; on Windows these
-    // two would be unused imports — and `-D warnings` in the cross-check makes
-    // that an error rather than a warning.
-    #[cfg(unix)]
-    use super::Terminals;
-    #[cfg(unix)]
+    use super::{GridPoint, Terminals, is_copy_or_interrupt, selected_text};
     use qcode_kernel::config::TerminalConfig;
 
     fn screen(columns: usize, rows: usize, output: &[u8]) -> qcode_terminal::Screen {
@@ -882,6 +1052,31 @@ mod tests {
     }
 
     #[test]
+    fn the_terminal_limit_is_fifteen_by_default_and_never_higher() {
+        let mut config = TerminalConfig::default();
+        assert_eq!(config.max_terminals, 15);
+        assert_eq!(Terminals::limit(&config), 15);
+        config.max_terminals = 99;
+        assert_eq!(Terminals::limit(&config), 15);
+        config.max_terminals = 4;
+        assert_eq!(Terminals::limit(&config), 4);
+        config.max_terminals = 0;
+        assert_eq!(Terminals::limit(&config), 1);
+    }
+
+    #[test]
+    fn plain_ctrl_c_is_the_copy_or_interrupt_stroke() {
+        let parse = |text: &'static str| {
+            gpui_kit::Keystroke::parse(text).unwrap_or_else(|_| panic!("invalid keystroke: {text}"))
+        };
+        assert!(is_copy_or_interrupt(&parse("ctrl-c")));
+        // The shifted copy, the platform copy and Alt forms are not this stroke.
+        for text in ["ctrl-shift-c", "cmd-c", "ctrl-alt-c", "c", "shift-c"] {
+            assert!(!is_copy_or_interrupt(&parse(text)), "{text}");
+        }
+    }
+
+    #[test]
     fn a_reversed_selection_copies_the_same_text() {
         let screen = screen(20, 3, b"alpha\r\nbravo\r\ngamma");
         let start = GridPoint { row: 2, column: 2 };
@@ -897,6 +1092,19 @@ mod tests {
         let screen = screen(20, 2, b"alpha\r\nbravo");
         let point = GridPoint { row: 1, column: 0 };
         assert_eq!(selected_text(&screen.view(), point, point), "b");
+    }
+
+    #[test]
+    fn copying_chinese_does_not_insert_spaces_between_characters() {
+        // A hanzi owns two cells and the second one is a spacer. Copying the
+        // spacer as a space is what turned "汉字" into "汉 字".
+        let screen = screen(20, 2, "汉字A".as_bytes());
+        let start = GridPoint { row: 0, column: 0 };
+        let end = GridPoint { row: 0, column: 4 };
+        assert_eq!(selected_text(&screen.view(), start, end), "汉字A");
+        // Starting on the right half of a wide glyph still includes it.
+        let half = GridPoint { row: 0, column: 1 };
+        assert_eq!(selected_text(&screen.view(), half, end), "汉字A");
     }
 
     /// A shell that exits the moment it starts, so `has_exited` turns true

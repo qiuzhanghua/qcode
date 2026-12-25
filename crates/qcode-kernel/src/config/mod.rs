@@ -225,7 +225,7 @@ fn default_terminal_scrollback() -> usize {
 }
 
 fn default_terminal_max() -> usize {
-    8
+    15
 }
 
 impl Default for TerminalConfig {

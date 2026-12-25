@@ -240,9 +240,9 @@ pub fn run(
             // ...and the terminal takes them back at its own context depth. A
             // binding is dispatched before `on_key_down`, so the terminal's
             // key-down paste (`is_paste`) never sees a stroke the window binds:
-            // without this, Ctrl+Shift+V in the terminal is an image paste, and
-            // off macOS there is no paste key left at all (plain Ctrl+V is the
-            // program's byte). Deeper context wins. ADR-0062 §5.
+            // without this, Ctrl+Shift+V in the terminal is an image paste.
+            // Plain Ctrl+V is bound at the same depth (Windows style, all
+            // platforms). Deeper context wins. ADR-0062 §5.
             for key in terminal_paste_keystrokes() {
                 cx.bind_keys([KeyBinding::new(key, PasteIntoTerminal, Some("Terminal"))]);
             }

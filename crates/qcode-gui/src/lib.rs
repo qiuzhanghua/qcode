@@ -340,13 +340,13 @@ pub const fn image_paste_keystrokes() -> &'static [&'static str] {
 /// the two lists in step. Rebinding them at `Terminal` context depth wins,
 /// because bindings resolve by context depth first.
 ///
-/// Both spellings on both platforms: `cmd-shift-v` is what a macOS terminal
-/// gets, and `ctrl-shift-v` is the only paste a Linux or Windows terminal can
-/// have at all — plain `Ctrl+V` stays the program's byte (readline binds it to
-/// "quote the next character"), ADR-0062 §5.
+/// Windows style, on every platform: plain `Ctrl+V` pastes, and the shifted
+/// spellings (`cmd-shift-v`, `ctrl-shift-v`) stay as well. Plain `Ctrl+V` used
+/// to stay the program's byte (readline's quote-next), but that is given up so
+/// the shortcut set matches a system terminal on Windows.
 #[doc(hidden)]
 pub const fn terminal_paste_keystrokes() -> &'static [&'static str] {
-    &["ctrl-shift-v", "cmd-shift-v"]
+    &["ctrl-v", "ctrl-shift-v", "cmd-shift-v"]
 }
 
 /// The font-zoom keystrokes for one platform.

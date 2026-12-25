@@ -264,7 +264,20 @@ impl Render for Shell {
             // safe; deleting the registration is a behaviour change to input
             // handling that nothing here can verify, so it is not this ADR's
             // business.
-            .on_mouse_down(MouseButton::Left, |_event, _window, _cx| {})
+            .on_mouse_down(MouseButton::Left, {
+                let entity = cx.entity();
+                move |_event, _window, cx| {
+                    // 终端标签菜单打开时，左键点菜单外任意位置都要收起菜单；
+                    // 菜单内的左键已在菜单自身上 stop_propagation，不会到这里。
+                    entity.update(cx, |shell, cx| {
+                        shell.terminal_tab_menu_dismissed_at = None;
+                        if shell.terminal_tab_menu.is_some() {
+                            shell.terminal_tab_menu = None;
+                            cx.notify();
+                        }
+                    });
+                }
+            })
             // 右键：只在有文本选中时弹复制菜单（执行过程、执行结果都在
             // transcript 里，是窗口唯一的可选面）。无选中（侧栏/空白区）
             // 则关闭已有菜单，不误弹。选中文本的快照在按下时取，菜单项
@@ -273,6 +286,17 @@ impl Render for Shell {
                 let entity = cx.entity();
                 move |event, window, cx| {
                     entity.update(cx, |shell, cx| {
+                        // 终端标签菜单已打开时，右键菜单外任意位置（含标题栏）
+                        // 只收起菜单，不再弹出新的菜单。`dismissed` 覆盖菜单
+                        // 先被 on_mouse_down_out 收起的情况。
+                        let was_dismissed = shell.terminal_tab_menu_just_dismissed();
+                        shell.terminal_tab_menu_dismissed_at = None;
+                        if shell.terminal_tab_menu.is_some() || was_dismissed {
+                            shell.terminal_tab_menu = None;
+                            shell.context_menu = None;
+                            cx.notify();
+                            return;
+                        }
                         if gpui_kit::base::TextSelection::has_selection(window, cx) {
                             shell.context_menu = Some(crate::shell::ContextMenuState {
                                 x: event.position.x.as_f32(),
@@ -309,6 +333,8 @@ impl Render for Shell {
                                 || shell.schedule_form.is_some()
                                 || shell.pending_quit
                                 || shell.pending_terminal_paste.is_some()
+                                || shell.terminal_limit_dialog.is_some()
+                                || shell.terminal_tab_menu.is_some()
                                 || shell.ui.diff_view.is_some()
                                 || shell.search_open
                                 || shell.apps_menu_open
@@ -327,6 +353,9 @@ impl Render for Shell {
                                 shell.schedule_form = None;
                                 shell.pending_quit = false;
                                 shell.pending_terminal_paste = None;
+                                shell.terminal_limit_dialog = None;
+                                shell.terminal_tab_menu = None;
+                                shell.terminal_tab_menu_dismissed_at = None;
                                 shell.close_diff_view(cx);
                                 shell.search_open = false;
                                 shell.apps_menu_open = false;
@@ -503,6 +532,7 @@ impl Render for Shell {
             .child(self.render_task_delete_dialog(cx))
             .child(self.render_full_access_dialog(cx))
             .child(self.render_terminal_paste_dialog(cx))
+            .child(self.render_terminal_limit_dialog(cx))
             .child(self.render_rename_dialog(cx))
             .child(self.render_schedule_form_dialog(cx))
             .child(self.render_quit_dialog(cx))
@@ -516,6 +546,8 @@ impl Render for Shell {
             .child(self.render_search_dialog(window, cx))
             // 右键复制菜单放最后：盖在搜索弹窗之上，跟随鼠标位置弹出。
             .child(self.render_context_menu(window, cx))
+            // 终端标签右键菜单：同样跟随鼠标位置弹出。
+            .child(self.render_terminal_tab_menu(window, cx))
     }
 }
 

@@ -16,6 +16,7 @@ use crate::{
     PrevTerminalShortcut,
 };
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::button::{Button, ButtonCustomVariant, ButtonVariants as _};
 use gpui_kit::{
     App, Bounds, Context, FontStyle, FontWeight, Hsla, Pixels, SharedString, Styled, TextRun,
     Window, canvas, div, point, prelude::*, px, rgb, rgba,
@@ -31,12 +32,17 @@ use crate::sp;
 /// Tab label size. Chrome, not content: the pane draws at `COMPOSER_TEXT_SIZE`
 /// and the tab is a caption above it, so it follows the same `sp` zoom axis the
 /// rest of the window's small text uses.
-const TAB_TEXT_SIZE: f32 = 13.0;
+const TAB_TEXT_SIZE: f32 = 12.0;
 
 /// Widest a tab gets before its title is ellipsized. A shell names its tab after
 /// the directory it is in, and those names are long; without a cap two tabs
 /// leave no room for the `+`.
 const TAB_MAX_WIDTH: f32 = 180.0;
+
+/// Narrowest a tab gets when the bar is crowded: enough for the number prefix
+/// and the close button, with the title ellipsized away. Fifteen tabs at this
+/// width still fit in a default-sized window.
+const TAB_MIN_WIDTH: f32 = 52.0;
 
 /// The 16 ANSI colours, xterm's defaults. Programs pick these by number, so they
 /// have to be the ones every other terminal shows.
@@ -219,23 +225,28 @@ impl Shell {
             .flex()
             .flex_row()
             .items_center()
-            .gap_1()
-            .flex_1()
+            .gap(px(2.0))
+            .flex_shrink(1.0)
             .min_w(px(0.0))
             .overflow_hidden();
         for (index, tab) in self.terminals.tabs.iter().enumerate() {
             let active = index == self.terminals.active;
-            let label = tab.title();
+            let title = tab.title();
+            let tab_id = tab.id;
+            // 终端多时所有 tab 以相同权重同步收缩，宽度一起变窄；每个 tab
+            // 至少留出编号和关闭按钮，且溢出从右侧裁掉，不会把前面的 tab
+            // 挤出界面。
             tabs = tabs.child(
                 div()
-                    .id(("terminal-tab", tab.id))
+                    .id(("terminal-tab", tab_id))
                     .flex()
                     .flex_row()
                     .items_center()
-                    .gap_1()
-                    .min_w(px(0.0))
+                    .gap(px(2.0))
+                    .flex_shrink(1.0)
+                    .min_w(px(TAB_MIN_WIDTH))
                     .max_w(px(TAB_MAX_WIDTH))
-                    .px_2()
+                    .px(px(5.0))
                     .py(px(3.0))
                     .rounded_md()
                     .cursor_pointer()
@@ -245,24 +256,45 @@ impl Shell {
                         gpui_kit::transparent_black()
                     })
                     .text_color(if active { foreground } else { muted })
+                    // 编号固定在左侧、不参与省略，保证被压窄时编号仍可见。
+                    // 编号从 1 开始，后面跟两个空格再画分隔竖线。
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(sp(TAB_TEXT_SIZE))
+                            .line_height(sp(TAB_TEXT_SIZE + 5.0))
+                            .child(format!("{}  ", index + 1)),
+                    )
+                    // 编号和目录之间用一条竖线分隔。
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(2.0))
+                            .h(px(12.0))
+                            .bg(muted)
+                            .rounded(px(1.0)),
+                    )
                     // One line, always. A shell sets its title to the directory it
                     // is in, and left to wrap that path turns the tab bar into a
                     // two- or three-line block (ADR-0062 §4). The label is
-                    // `sp(13)` like every other piece of chrome: it is a caption
+                    // `sp(12)` like every other piece of chrome: it is a caption
                     // on the pane, not a heading.
                     .child(
                         div()
+                            .flex_shrink(1.0)
+                            .min_w(px(0.0))
+                            .pl(px(3.0))
                             .text_size(sp(TAB_TEXT_SIZE))
                             .line_height(sp(TAB_TEXT_SIZE + 5.0))
-                            .min_w(px(0.0))
                             .overflow_hidden()
                             .whitespace_nowrap()
                             .text_ellipsis()
-                            .child(label),
+                            .child(title),
                     )
                     .child(
                         div()
-                            .id(("terminal-close", tab.id))
+                            .id(("terminal-close", tab_id))
+                            .flex_none()
                             .flex()
                             .items_center()
                             .justify_center()
@@ -279,7 +311,31 @@ impl Shell {
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_terminal(index, window, cx);
-                    })),
+                    }))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Right,
+                        cx.listener(move |this, event: &gpui_kit::MouseDownEvent, _window, cx| {
+                            cx.stop_propagation();
+                            this.context_menu = None;
+                            // 已有菜单时右键不再弹新菜单，只收起当前菜单。
+                            // `dismissed` 覆盖「菜单先被 on_mouse_down_out 收起、
+                            // 本处理器随后才跑」的同一次按下事件。
+                            let was_dismissed = this.terminal_tab_menu_just_dismissed();
+                            this.terminal_tab_menu_dismissed_at = None;
+                            if this.terminal_tab_menu.is_some() || was_dismissed {
+                                this.terminal_tab_menu = None;
+                                cx.notify();
+                                return;
+                            }
+                            this.terminal_tab_menu = Some(crate::shell::TerminalTabMenuState {
+                                tab_id,
+                                index,
+                                x: event.position.x.as_f32(),
+                                y: event.position.y.as_f32(),
+                            });
+                            cx.notify();
+                        }),
+                    ),
             );
         }
 
@@ -294,21 +350,146 @@ impl Shell {
             .border_color(border)
             .child(tabs)
             .child(
+                // 新建 tab：加号按钮用灰色底并加粗，原来只有 muted 色的一个
+                // 细加号，在 tab 条右端几乎看不见。
                 div()
                     .id("terminal-new")
                     .flex()
+                    .flex_none()
                     .items_center()
                     .justify_center()
                     .w(px(20.0))
                     .h(px(20.0))
                     .rounded_sm()
+                    .bg(rgba(0x7f_7f_7f_88))
                     .text_size(sp(TAB_TEXT_SIZE))
+                    .font_weight(FontWeight::BOLD)
                     .cursor_pointer()
-                    .text_color(muted)
-                    .hover(|this| this.bg(secondary))
+                    .text_color(rgb(0xff_ff_ff))
+                    .hover(|this| this.bg(rgba(0x7f_7f_7f_bb)))
                     .child("+")
                     .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
             )
+    }
+
+    /// 终端标签的右键下拉菜单：关闭右侧/左侧/其他标签，以及关闭当前标签。
+    /// 菜单在窗口坐标系的 absolute 层里，左上角对齐右键按下时的鼠标位置，
+    /// 靠近窗口边缘时回收到窗口内。
+    pub(crate) fn render_terminal_tab_menu(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui_kit::AnyElement {
+        let Some(menu) = self.terminal_tab_menu else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let index = menu.index;
+        let tab_id = menu.tab_id;
+        let variant = |app: &gpui_kit::App| {
+            ButtonCustomVariant::new(app)
+                .color(app.theme().transparent)
+                .hover(rgb(0x888888).opacity(0.2).into())
+                .active(rgb(0x888888).opacity(0.45).into())
+                .foreground(app.theme().popover_foreground)
+        };
+        let danger_variant = |app: &gpui_kit::App| {
+            ButtonCustomVariant::new(app)
+                .color(app.theme().transparent)
+                .hover(rgb(0x888888).opacity(0.2).into())
+                .active(rgb(0x888888).opacity(0.45).into())
+                .foreground(app.theme().danger)
+        };
+        let item = |id: String,
+                    key: &'static str,
+                    action: crate::terminal::TerminalTabClose,
+                    cx: &mut Context<Self>| {
+            Button::new(id)
+                .label(qcode_i18n::tr(key))
+                .font_weight(FontWeight::NORMAL)
+                .custom(variant(cx))
+                .on_click(cx.listener(move |this, _, _window, cx| {
+                    cx.stop_propagation();
+                    this.close_terminal_tabs(index, action, cx);
+                }))
+        };
+        let width = 150.0_f32;
+        let height = 150.0_f32;
+        let bounds = window.window_bounds().get_bounds();
+        let x = menu
+            .x
+            .min((bounds.size.width.as_f32() - width - 8.0).max(0.0));
+        let y = menu
+            .y
+            .min((bounds.size.height.as_f32() - height - 8.0).max(0.0));
+        div()
+            .id(("terminal-tab-menu", tab_id))
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .rounded(px(8.0))
+            .bg(theme.popover)
+            .border_1()
+            .border_color(theme.border)
+            .p_1()
+            .text_color(theme.popover_foreground)
+            .on_mouse_down(
+                gpui_kit::MouseButton::Left,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            // 菜单内右键同样不冒泡到根节点，避免被当成「菜单外右键」关掉菜单。
+            .on_mouse_down(
+                gpui_kit::MouseButton::Right,
+                cx.listener(|_, _, _, cx| {
+                    cx.stop_propagation();
+                }),
+            )
+            .on_mouse_down_out(cx.listener(move |this, _, _window, cx| {
+                if this.terminal_tab_menu.map(|state| state.tab_id) == Some(tab_id) {
+                    this.terminal_tab_menu = None;
+                    this.terminal_tab_menu_dismissed_at = Some(std::time::Instant::now());
+                    cx.notify();
+                }
+            }))
+            .child(item(
+                format!("terminal-tab-close-right-{tab_id}"),
+                "gui.terminal.menu.close_right",
+                crate::terminal::TerminalTabClose::Right,
+                cx,
+            ))
+            .child(item(
+                format!("terminal-tab-close-left-{tab_id}"),
+                "gui.terminal.menu.close_left",
+                crate::terminal::TerminalTabClose::Left,
+                cx,
+            ))
+            .child(item(
+                format!("terminal-tab-close-others-{tab_id}"),
+                "gui.terminal.menu.close_others",
+                crate::terminal::TerminalTabClose::Others,
+                cx,
+            ))
+            .child(
+                Button::new(format!("terminal-tab-close-{tab_id}"))
+                    .label(qcode_i18n::tr("gui.terminal.menu.close"))
+                    .font_weight(FontWeight::NORMAL)
+                    .custom(danger_variant(cx))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        cx.stop_propagation();
+                        this.close_terminal_tabs(
+                            index,
+                            crate::terminal::TerminalTabClose::This,
+                            cx,
+                        );
+                    })),
+            )
+            .into_any_element()
     }
 
     fn render_terminal_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -498,6 +679,27 @@ impl Shell {
                 gpui_kit::MouseButton::Left,
                 cx.listener(|this, event: &gpui_kit::MouseDownEvent, _window, cx| {
                     this.begin_selection(event.position, cx);
+                }),
+            )
+            // Windows style, on every platform: with a selection the right
+            // button copies it (and ends it); with nothing selected it pastes.
+            // Stop here so the window's right-click handler does not open the
+            // transcript menu over the terminal.
+            .on_mouse_down(
+                gpui_kit::MouseButton::Right,
+                cx.listener(|this, _event: &gpui_kit::MouseDownEvent, window, cx| {
+                    // 标签菜单打开时，右键终端内容只收起菜单，不执行粘贴/复制。
+                    let was_dismissed = this.terminal_tab_menu_just_dismissed();
+                    this.terminal_tab_menu_dismissed_at = None;
+                    if this.terminal_tab_menu.is_some() || was_dismissed {
+                        this.terminal_tab_menu = None;
+                        cx.notify();
+                        cx.stop_propagation();
+                        return;
+                    }
+                    window.focus(&this.terminal_focus, cx);
+                    this.terminal_right_click(cx);
+                    cx.stop_propagation();
                 }),
             )
             .on_mouse_move(

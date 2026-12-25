@@ -1638,6 +1638,71 @@ impl Shell {
 }
 
 impl Shell {
+    /// 终端数量达到上限时的提示弹窗。
+    pub(crate) fn render_terminal_limit_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        let Some(message) = self.terminal_limit_dialog.clone() else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _event, _window, cx| {
+                    this.terminal_limit_dialog = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(420.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .rounded(px(10.0))
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .p_4()
+                    .text_color(theme.popover_foreground)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .text_size(sp(16.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(qcode_i18n::tr("gui.terminal.limit.title")),
+                    )
+                    .child(
+                        div()
+                            .text_size(sp(SECONDARY_SIZE))
+                            .text_color(theme.muted_foreground)
+                            .child(message),
+                    )
+                    .child(
+                        div().flex().flex_row().justify_end().child(
+                            Button::new("terminal-limit-ok")
+                                .label(qcode_i18n::tr("gui.main.close"))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.terminal_limit_dialog = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     /// A paste that would run more than one command asks first (ADR-0062 §5).
     pub(crate) fn render_terminal_paste_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some((_, lines)) = self.pending_terminal_paste.clone() else {

@@ -1210,6 +1210,23 @@ gui:
     too_many:
       en: "At most %{0} terminals; close one before opening another"
       zh-CN: 最多 %{0} 个终端；先关掉一个再开新的
+    limit:
+      title:
+        en: Too many terminals
+        zh-CN: 终端数量已达上限
+    menu:
+      close_right:
+        en: Close tabs to the right
+        zh-CN: 关闭右侧标签
+      close_left:
+        en: Close tabs to the left
+        zh-CN: 关闭左侧标签
+      close_others:
+        en: Close other tabs
+        zh-CN: 关闭其他标签
+      close:
+        en: Close
+        zh-CN: 关闭
     start_failed:
       en: "Could not start the terminal (%{0}): %{1}"
       zh-CN: 终端启动失败（%{0}）：%{1}

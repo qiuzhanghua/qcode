@@ -85,6 +85,16 @@ pub(crate) struct ContextMenuState {
     pub(crate) y: f32,
 }
 
+/// 终端标签右键菜单的打开状态：被右键的标签 id/位置，以及按下时的鼠标
+/// 坐标（窗口坐标，菜单左上角与鼠标对齐）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct TerminalTabMenuState {
+    pub(crate) tab_id: usize,
+    pub(crate) index: usize,
+    pub(crate) x: f32,
+    pub(crate) y: f32,
+}
+
 pub(crate) struct Shell {
     /// 当前任务的那一份视图。任务专属的状态全在这里（ADR-0058 §4）；窗口级
     /// 的东西（任务列表、侧栏、设置窗口、托盘）留在 `Shell` 上。
@@ -220,6 +230,13 @@ pub(crate) struct Shell {
     pub(crate) terminal_selecting: bool,
     /// A multi-line paste waiting for the user to say yes (ADR-0062 §5).
     pub(crate) pending_terminal_paste: Option<(String, usize)>,
+    /// 终端数量达到上限时的提示弹窗内容（`Some` = 打开中）。
+    pub(crate) terminal_limit_dialog: Option<String>,
+    /// 终端标签右键菜单的打开状态（`Some` = 打开中）。
+    pub(crate) terminal_tab_menu: Option<TerminalTabMenuState>,
+    /// 终端标签菜单刚被「点菜单外」收起的时刻：同一次鼠标按下事件里，
+    /// 后续的右键处理器看到它足够新时只收尾、不再弹新菜单。
+    pub(crate) terminal_tab_menu_dismissed_at: Option<std::time::Instant>,
     /// Family the terminal draws Latin with, picked once (see `pick_terminal_fonts`).
     pub(crate) terminal_font: std::rc::Rc<std::cell::RefCell<Option<gpui_kit::SharedString>>>,
     /// Family the terminal draws CJK with: the same face the composer uses, so Chinese
@@ -592,6 +609,9 @@ impl Shell {
             terminal_selection: None,
             terminal_selecting: false,
             pending_terminal_paste: None,
+            terminal_limit_dialog: None,
+            terminal_tab_menu: None,
+            terminal_tab_menu_dismissed_at: None,
             terminal_font: std::rc::Rc::new(std::cell::RefCell::new(None)),
             terminal_cjk_font: std::rc::Rc::new(std::cell::RefCell::new(None)),
             terminal_preedit: None,

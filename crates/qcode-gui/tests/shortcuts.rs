@@ -36,10 +36,7 @@ fn every_terminal_paste_binding_is_a_paste_stroke() {
 /// result — a typo panics when the window opens rather than failing a test.
 #[test]
 fn paste_keystrokes_parse() {
-    for key in image_paste_keystrokes()
-        .iter()
-        .chain(terminal_paste_keystrokes())
-    {
+    for key in image_paste_keystrokes() {
         let keystroke = gpui_kit::Keystroke::parse(key).expect(key);
         assert_eq!(keystroke.key, "v", "{key}");
         assert!(keystroke.modifiers.shift, "{key}");
@@ -48,20 +45,32 @@ fn paste_keystrokes_parse() {
             "{key}"
         );
     }
+    for key in terminal_paste_keystrokes() {
+        let keystroke = gpui_kit::Keystroke::parse(key).expect(key);
+        assert_eq!(keystroke.key, "v", "{key}");
+        assert!(
+            keystroke.modifiers.control || keystroke.modifiers.platform,
+            "{key}"
+        );
+    }
 }
 
-/// Plain `Ctrl+V` must never become a binding: readline uses it to quote the
-/// next character, and stealing it would break that for anyone who relies on it.
+/// Windows style, on every platform: plain `Ctrl+V` is a terminal paste now,
+/// alongside the shifted spellings. `Cmd+V` is handled by the key-down
+/// recogniser (`is_paste`) rather than a binding.
 #[test]
-fn plain_ctrl_v_is_not_a_terminal_paste_stroke() {
-    for key in ["ctrl-v", "cmd-v"] {
+fn plain_ctrl_v_is_a_terminal_paste_stroke() {
+    let keystroke = gpui_kit::Keystroke::parse("ctrl-v").expect("parse");
+    assert!(terminal_paste_keystrokes().contains(&"ctrl-v"));
+    assert!(is_paste(&keystroke));
+    for key in ["ctrl-shift-v", "cmd-v", "cmd-shift-v"] {
         let keystroke = gpui_kit::Keystroke::parse(key).expect(key);
-        assert!(!terminal_paste_keystrokes().contains(&key), "{key}");
-        // Cmd+V is handled by the key-down recogniser on macOS; Ctrl+V is the
-        // program's own byte and must not be recognised anywhere.
-        if key == "ctrl-v" {
-            assert!(!is_paste(&keystroke), "{key}");
-        }
+        assert!(is_paste(&keystroke), "{key}");
+    }
+    // Alt and the wrong platform modifier are still the program's bytes.
+    for key in ["ctrl-alt-v", "ctrl-shift-alt-v", "cmd-ctrl-v"] {
+        let keystroke = gpui_kit::Keystroke::parse(key).expect(key);
+        assert!(!is_paste(&keystroke), "{key}");
     }
 }
 
