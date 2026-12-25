@@ -2727,7 +2727,8 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
     let mut shells = 0usize;
     let mut subagents = 0usize;
     let mut reads = 0usize;
-    let mut web = false;
+    let mut web = 0usize;
+    let mut sites = 0usize;
     let mut questions = false;
     for block in blocks {
         let Some(Block::Tool(tool)) = shell.ui.app.blocks.get(*block) else {
@@ -2743,7 +2744,8 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
             "run_shell" => shells += 1,
             "subagent" => subagents += 1,
             "read_file" | "list_dir" | "grep" | "glob" => reads += 1,
-            "web_fetch" | "web_search" => web = true,
+            "web_fetch" => sites += 1,
+            "web_search" => web += 1,
             "ask_user" => questions = true,
             _ => {}
         }
@@ -2773,8 +2775,17 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
             &[subagents.to_string()],
         ));
     }
-    if web {
-        parts.push(qcode_i18n::tr("gui.transcript.did.web").into_owned());
+    if web > 0 {
+        parts.push(qcode_i18n::trp(
+            "gui.transcript.did.web",
+            &[web.to_string()],
+        ));
+    }
+    if sites > 0 {
+        parts.push(qcode_i18n::trp(
+            "gui.transcript.did.sites",
+            &[sites.to_string()],
+        ));
     }
     if questions {
         parts.push(qcode_i18n::tr("gui.transcript.did.questions").into_owned());

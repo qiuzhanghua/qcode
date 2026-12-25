@@ -951,8 +951,11 @@ gui:
         en: "read %{0} files"
         zh-CN: "读取%{0}个文件"
       web:
-        en: fetched the web
-        zh-CN: 联网搜索
+        en: "searched the web %{0} times"
+        zh-CN: "联网搜索%{0}次"
+      sites:
+        en: "fetched %{0} sites"
+        zh-CN: "查找%{0}次网站"
       questions:
         en: asked you
         zh-CN: 向你提问
