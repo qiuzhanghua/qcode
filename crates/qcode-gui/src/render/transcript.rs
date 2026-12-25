@@ -2790,11 +2790,16 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
     if questions {
         parts.push(qcode_i18n::tr("gui.transcript.did.questions").into_owned());
     }
-    // 开头统一一个「已」字（英文为空），分句不再重复「已」也不带「了」；
-    // 分隔符也是译文的一部分：中文用逗号、英文用逗号加空格。
-    let prefix = qcode_i18n::tr("gui.transcript.did.prefix");
+    // 分句里不再重复「已」也不带「了」：整句由 `summary` 在中文开头补一个
+    // 「已」字（英文原样输出）；分隔符也是译文的一部分：中文用逗号、英文用逗号
+    // 加空格。
     let separator = qcode_i18n::tr("gui.transcript.did.separator");
-    (!parts.is_empty()).then(|| format!("{}{}", prefix.as_ref(), parts.join(separator.as_ref())))
+    (!parts.is_empty()).then(|| {
+        qcode_i18n::trp(
+            "gui.transcript.did.summary",
+            &[parts.join(separator.as_ref())],
+        )
+    })
 }
 
 /// The pause card: why the turn stopped, what it got done, and the three ways
