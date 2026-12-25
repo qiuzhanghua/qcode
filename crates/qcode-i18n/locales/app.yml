@@ -2059,6 +2059,9 @@ gui:
     window_title:
       en: Settings
       zh-CN: 设置
+    open_config_file:
+      en: Open config file
+      zh-CN: 打开配置文件
     # 下面五条原本是**纯英文字面量**：门禁 2 只查中文，所以它们从第一批起就一直
     # 漏在中文界面里。硬棘轮对这一类的盲区见 I18N.md（en 是源语言，英文常量长得
     # 跟源语言一样）。

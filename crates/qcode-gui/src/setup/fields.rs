@@ -891,6 +891,11 @@ pub(crate) fn open_in_editor(path: &std::path::Path) -> Result<(), String> {
         let mut command = std::process::Command::new("open");
         command.arg("-e").arg(path);
         command
+    } else if cfg!(target_os = "windows") {
+        // Windows 没有 xdg-open；用系统自带的文本编辑器记事本打开。
+        let mut command = std::process::Command::new("notepad");
+        command.arg(path);
+        command
     } else {
         let mut command = std::process::Command::new("xdg-open");
         command.arg(path);

@@ -47,7 +47,7 @@ impl Render for SetupView {
         let page = Page::ALL[self.page];
         // w_full：正文宽度固定为滚动区宽度，长文本（如 MCP 说明）才能自动换行，
         // 否则按内容自然宽度排布会把设置框撑大。
-        let mut body = div().flex().flex_col().gap_3().p_4().w_full();
+        let mut body = div().flex().flex_col().gap_3().p_8().w_full();
         if page == Page::Welcome {
             body = body
                 .child(TextView::markdown(
@@ -355,7 +355,7 @@ impl Render for SetupView {
             }
         }
 
-        let mut footer = div().flex().flex_row().gap_2().p_2();
+        let mut footer = div().flex().flex_row().gap_2().p_4();
         if self.wizard {
             footer = footer
                 .child(
@@ -387,7 +387,7 @@ impl Render for SetupView {
             );
         }
 
-        let mut steps = div().w(px(200.0)).h_full().flex().flex_col().gap_1().p_2();
+        let mut steps = div().w(px(200.0)).h_full().flex().flex_col().gap_1().p_4();
         if self.wizard {
             for (index, item) in Page::ALL.iter().enumerate() {
                 let marker = if index == self.page {
@@ -446,7 +446,7 @@ impl Render for SetupView {
                 .flex_shrink(0.0)
                 .flex_col()
                 .gap_1()
-                .p_2();
+                .p_4();
             for (index, item) in Page::ALL.iter().enumerate() {
                 if *item == Page::Welcome {
                     continue;
@@ -491,6 +491,14 @@ impl Render for SetupView {
                 .into_any_element()
         };
 
+        // 设置模式的标题栏比主窗口高 10px，给「设置」标题上方多留一些空白；
+        // 向导保持与主窗口同高（`TOOLBAR_H`）。
+        let toolbar_h = if self.wizard {
+            crate::render::TOOLBAR_H
+        } else {
+            crate::render::TOOLBAR_H + 10.0
+        };
+
         div()
             .size_full()
             .flex()
@@ -527,12 +535,15 @@ impl Render for SetupView {
                 div()
                     .w_full()
                     .flex_shrink_0()
-                    .h(px(crate::render::TOOLBAR_H))
+                    .h(px(toolbar_h))
                     .flex()
                     .flex_row()
                     .items_center()
                     .gap_2()
-                    .px_2()
+                    .px_4()
+                    // 设置模式用顶部内边距把整行内容（标题、按钮、关闭）一起下移，
+                    // 保持三者垂直居中对齐，同时保留「设置」上方较大的留白。
+                    .when(!self.wizard, |this| this.pt(px(8.0)))
                     .when(cfg!(target_os = "macos"), |this| this.pl(px(80.0)))
                     .child(if self.wizard {
                         div().text_size(crate::sp(18.0)).child(format!(
@@ -550,6 +561,19 @@ impl Render for SetupView {
                     })
                     .child(if self.wizard { page.title() } else { "".into() })
                     .child(crate::render::window_drag_region(window, cx))
+                    .when(!self.wizard, |this| {
+                        this.child(
+                            Button::new("settings-open-config")
+                                .label(qcode_i18n::tr("gui.setup.open_config_file"))
+                                .outline()
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    if let Err(error) = open_in_editor(&this.path) {
+                                        this.error = Some(error);
+                                        cx.notify();
+                                    }
+                                })),
+                        )
+                    })
                     .child({
                         // 右上角关闭按钮。用显式 `on_click` 而不是只靠
                         // `window_control_area`：Linux 的 X11/Wayland 后端把
@@ -587,12 +611,12 @@ impl Render for SetupView {
             .children(
                 self.error
                     .as_ref()
-                    .map(|error| div().px_2().child(format!("error: {error}"))),
+                    .map(|error| div().px_4().child(format!("error: {error}"))),
             )
             .children(
                 self.info
                     .as_ref()
-                    .map(|info| div().px_2().child(format!("info: {info}"))),
+                    .map(|info| div().px_4().child(format!("info: {info}"))),
             )
             .child(content)
             .child(footer)
