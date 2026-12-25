@@ -86,6 +86,34 @@ pub(crate) fn is_image_path(path: &Path) -> bool {
         .is_some_and(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif"))
 }
 
+/// A file waiting in the composer: the store keeps the bytes, the composer
+/// keeps the name and size (ADR-0061 §7).
+#[derive(Debug, Clone)]
+pub(crate) struct PendingFile {
+    pub(crate) file: FileRef,
+}
+
+/// Copy `path` into the store, streaming it so a large file never sits in
+/// memory whole. The error text is user-facing.
+pub(crate) fn attach_file(data_dir: &Path, path: &Path) -> Result<PendingFile, String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| {
+            qcode_i18n::trp(
+                "gui.attachment.bad_file_name",
+                &[path.display().to_string()],
+            )
+        })?
+        .to_string();
+    let store = AttachmentStore::open(data_dir).map_err(|error| error.to_string())?;
+    let reader = std::fs::File::open(path).map_err(|error| format!("{name}: {error}"))?;
+    let file = store
+        .put_file(&name, reader)
+        .map_err(|error| format!("{name}: {error}"))?;
+    Ok(PendingFile { file })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -160,27 +188,4 @@ mod tests {
                 .is_none()
         );
     }
-}
-
-/// A file waiting in the composer: the store keeps the bytes, the composer
-/// keeps the name and size (ADR-0061 §7).
-#[derive(Debug, Clone)]
-pub(crate) struct PendingFile {
-    pub(crate) file: FileRef,
-}
-
-/// Copy `path` into the store, streaming it so a large file never sits in
-/// memory whole. The error text is user-facing.
-pub(crate) fn attach_file(data_dir: &Path, path: &Path) -> Result<PendingFile, String> {
-    let name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .ok_or_else(|| format!("{}: 不是有效的文件名", path.display()))?
-        .to_string();
-    let store = AttachmentStore::open(data_dir).map_err(|error| error.to_string())?;
-    let reader = std::fs::File::open(path).map_err(|error| format!("{name}: {error}"))?;
-    let file = store
-        .put_file(&name, reader)
-        .map_err(|error| format!("{name}: {error}"))?;
-    Ok(PendingFile { file })
 }
