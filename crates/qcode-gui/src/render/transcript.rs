@@ -2718,8 +2718,8 @@ fn thinking_live_title(shell: &Shell, with_detail: bool) -> String {
     label
 }
 
-/// What a turn did, the way the reference UI summarises it: "已编辑 3 个文件，
-/// 执行了 2 个命令，读取了 1 个文件". The counts are of **successful** calls:
+/// What a turn did, the way the reference UI summarises it: "已编辑3个文件，
+/// 读取1个文件，执行2个命令". The counts are of **successful** calls:
 /// a failed tool did not actually write / run / read. `None` when nothing falls
 /// into one of those buckets, so the caller can fall back to counting items.
 fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
@@ -2755,6 +2755,12 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
             &[writes.to_string()],
         ));
     }
+    if reads > 0 {
+        parts.push(qcode_i18n::trp(
+            "gui.transcript.did.reads",
+            &[reads.to_string()],
+        ));
+    }
     if shells > 0 {
         parts.push(qcode_i18n::trp(
             "gui.transcript.did.shells",
@@ -2767,21 +2773,17 @@ fn process_label(shell: &Shell, blocks: &[usize]) -> Option<String> {
             &[subagents.to_string()],
         ));
     }
-    if reads > 0 {
-        parts.push(qcode_i18n::trp(
-            "gui.transcript.did.reads",
-            &[reads.to_string()],
-        ));
-    }
     if web {
         parts.push(qcode_i18n::tr("gui.transcript.did.web").into_owned());
     }
     if questions {
         parts.push(qcode_i18n::tr("gui.transcript.did.questions").into_owned());
     }
-    // 分隔符也是译文的一部分：中文用顿号、英文用逗号加空格。
+    // 开头统一一个「已」字（英文为空），分句不再重复「已」也不带「了」；
+    // 分隔符也是译文的一部分：中文用逗号、英文用逗号加空格。
+    let prefix = qcode_i18n::tr("gui.transcript.did.prefix");
     let separator = qcode_i18n::tr("gui.transcript.did.separator");
-    (!parts.is_empty()).then(|| parts.join(separator.as_ref()))
+    (!parts.is_empty()).then(|| format!("{}{}", prefix.as_ref(), parts.join(separator.as_ref())))
 }
 
 /// The pause card: why the turn stopped, what it got done, and the three ways
