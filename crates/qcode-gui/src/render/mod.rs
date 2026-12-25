@@ -44,6 +44,104 @@ mod transcript;
 pub(crate) use sidebar::task_titles;
 pub(crate) use transcript::*;
 
+/// 卡片内容区的最大行数：正文按 `BODY_LINE` 的行高计，超出后先降一号字号，
+/// 降号后仍超出再由纵向滚动容器展示（带滚动条），避免提问、报错、权限问询
+/// 等卡片被超长内容撑出卡片/窗口。
+const CARD_CONTENT_MAX_LINES: f32 = 12.0;
+
+/// 卡片内容区的字号档位：正常 / 内容超长时的小一号。
+#[derive(Clone, Copy)]
+struct CardText {
+    compact: bool,
+}
+
+impl CardText {
+    /// 按估算的内容行数决定档位：超过 12 行降一号字号；降号后仍超过
+    /// 12 行时由调用方的滚动容器提供纵向滚动条。
+    fn from_lines(lines: usize) -> Self {
+        Self {
+            compact: lines > CARD_CONTENT_MAX_LINES as usize,
+        }
+    }
+
+    /// 正文字号；`compact` 时小一号（减 1px，最小 10px）。
+    fn size(self, base: f32) -> gpui_kit::Pixels {
+        sp(if self.compact {
+            (base - 1.0).max(10.0)
+        } else {
+            base
+        })
+    }
+
+    /// 配套行高；`compact` 时随字号收紧（减 2px，最小 12px）。
+    fn line(self, base: f32) -> gpui_kit::Pixels {
+        sp(if self.compact {
+            (base - 2.0).max(12.0)
+        } else {
+            base
+        })
+    }
+
+    /// 卡片内容区最大高度：12 行正文（随当前档位的行高缩放）。
+    fn max_h(self) -> gpui_kit::Pixels {
+        self.line(BODY_LINE) * CARD_CONTENT_MAX_LINES
+    }
+}
+
+/// 全角字符判定（与终端/转录列宽口径一致）。
+fn is_wide_char(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x1100..=0x11FF
+        | 0x2E80..=0x303F
+        | 0x3040..=0x30FF
+        | 0x3400..=0x4DBF
+        | 0x4E00..=0x9FFF
+        | 0xA000..=0xA4CF
+        | 0xAC00..=0xD7AF
+        | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFF60
+        | 0xFFE0..=0xFFE6
+        | 0x20000..=0x2FA1F
+    )
+}
+
+/// 估算文本按 `font_size` 在 `width` 宽度内折行后的行数（全角按 1em、
+/// 其余按 0.55em 估算），用于判断卡片内容是否需要降一号字号。
+fn estimate_card_lines(text: &str, font_size: f32, width: f32) -> usize {
+    let usable = width.max(1.0);
+    let mut lines = 0usize;
+    for line in text.split('\n') {
+        if line.is_empty() {
+            lines += 1;
+            continue;
+        }
+        let mut used = 0.0f32;
+        let mut count = 1usize;
+        for ch in line.chars() {
+            let w = if is_wide_char(ch) {
+                font_size
+            } else {
+                font_size * 0.55
+            };
+            if used > 0.0 && used + w > usable {
+                count += 1;
+                used = w;
+            } else {
+                used += w;
+            }
+        }
+        lines += count;
+    }
+    lines.max(1)
+}
+
+/// 卡片内容区的默认最大高度（未降字号时 12 行正文）。
+fn card_content_max_h() -> gpui_kit::Pixels {
+    sp(BODY_LINE) * CARD_CONTENT_MAX_LINES
+}
+
 /// The brand blue: the `QC` mark as the dock and tray show it.
 ///
 /// `#2F6BFF` is `build-icons.sh`'s `BRAND_BLUE` — the colour `windows/qcode-tray.ico`

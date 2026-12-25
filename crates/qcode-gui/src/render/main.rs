@@ -949,6 +949,20 @@ impl Shell {
         self.conversation_limit_value().is_some()
     }
 
+    /// 估算卡片内容区可用的文字宽度：卡片宽是主列的 0.9，扣掉左右内边距
+    /// 与纵向滚动条占位；首帧测量尚未就绪时退回常见列宽。
+    pub(crate) fn card_content_width(&self) -> f32 {
+        let measured = self.transcript_width.get();
+        let column = if measured > 0.0 {
+            measured + TURN_RAIL_WIDTH + TRANSCRIPT_PAD_L + TRANSCRIPT_PAD_R
+                - MAIN_PAD_L
+                - MAIN_PAD_R
+        } else {
+            760.0
+        };
+        (column * 0.9 - 34.0).max(160.0)
+    }
+
     /// 三张超限卡的公共骨架：黄色 header + 内容区（用量行 + 正文 + 可选暂停
     /// 说明）。按钮行由调用方按槽位追加——三张卡的按钮不同（新建任务 /
     /// 暂停会话 / 新建会话 + 各自的忽略）。
@@ -959,6 +973,17 @@ impl Shell {
         pause_hint: bool,
         value: Option<&qcode_core::event::BudgetHint>,
     ) -> impl IntoElement {
+        let width = self.card_content_width();
+        let limit_text = limit_line(value);
+        let pause_text = qcode_i18n::tr("gui.main.limit_body_pauses");
+        let lines = estimate_card_lines(&limit_text, 15.0, width)
+            + estimate_card_lines(&body, 15.0, width)
+            + if pause_hint {
+                estimate_card_lines(&pause_text, 15.0, width)
+            } else {
+                0
+            };
+        let card_text = CardText::from_lines(lines);
         div()
             .child(
                 div()
@@ -986,28 +1011,38 @@ impl Shell {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    // 内容区约三行文本高度。
+                    // 内容区最多 12 行正文：超长先降一号字号，仍超出再纵向滚动。
                     .child(
                         div()
-                            .text_size(sp(15.0))
-                            .line_height(sp(24.0))
-                            .text_color(rgb(0x000000))
-                            .child(limit_line(value)),
-                    )
-                    .child(
-                        div()
-                            .text_size(sp(15.0))
-                            .line_height(sp(24.0))
-                            .text_color(rgb(0x000000))
-                            .child(body),
-                    )
-                    .children(pause_hint.then(|| {
-                        div()
-                            .text_size(sp(15.0))
-                            .line_height(sp(24.0))
-                            .text_color(rgb(0x666666))
-                            .child(qcode_i18n::tr("gui.main.limit_body_pauses"))
-                    })),
+                            .id("limit-card-content")
+                            .h_auto()
+                            .max_h(card_text.max_h())
+                            .overflow_y_scrollbar()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(card_text.size(15.0))
+                                    .line_height(card_text.line(24.0))
+                                    .text_color(rgb(0x000000))
+                                    .child(limit_text),
+                            )
+                            .child(
+                                div()
+                                    .text_size(card_text.size(15.0))
+                                    .line_height(card_text.line(24.0))
+                                    .text_color(rgb(0x000000))
+                                    .child(body),
+                            )
+                            .children(pause_hint.then(|| {
+                                div()
+                                    .text_size(card_text.size(15.0))
+                                    .line_height(card_text.line(24.0))
+                                    .text_color(rgb(0x666666))
+                                    .child(pause_text)
+                            })),
+                    ),
             )
     }
 
@@ -1184,6 +1219,12 @@ impl Shell {
             std::rc::Rc::new(std::cell::Cell::new(None));
         let tb_for_prepaint = transcript_bounds.clone();
         let tb_for_scroll = transcript_bounds.clone();
+        // 前台卡片（提问 / 报错 / 权限问询等）的 bounds。鼠标落在卡片内部时，
+        // 滚轮只交给卡片自身的滚动容器，不再转发去滚动对话展示框。
+        let card_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>> =
+            std::rc::Rc::new(std::cell::Cell::new(None));
+        let cb_for_prepaint = card_bounds.clone();
+        let cb_for_scroll = card_bounds.clone();
         let theme = cx.theme();
         let popover = theme.popover;
         let border = theme.border;
@@ -1275,6 +1316,14 @@ impl Shell {
                 let Some(bounds) = tb_for_scroll.get() else {
                     return;
                 };
+                // 卡片内部有独立的纵向滚动容器：鼠标在卡片内时滚轮只响应
+                // 卡片内容，不再同时滚动对话展示框。
+                if cb_for_scroll
+                    .get()
+                    .is_some_and(|card| card.contains(&event.position))
+                {
+                    return;
+                }
                 // 对话展示框在顶部/底部到顶时会「放弃认领」该方向的滚轮，事件
                 // 继续冒泡到这里；若不甄别来源，把它再转回展示框中心，就会形成
                 // 每帧一次的重新派发回路——顶部/底部滚轮要滚一段才真的滚、点击
@@ -1381,9 +1430,20 @@ impl Shell {
                     .pl(px(MAIN_PAD_L))
                     .pr(px(MAIN_PAD_R))
                     .pb_2()
+                    .on_children_prepainted(move |bounds, _window, _cx| {
+                        cb_for_prepaint.set(bounds.first().copied());
+                    })
                     .children(
                         // 七类卡片按仲裁器前端门控：只有序号最小的那张渲染。
                         (front == Some(crate::arbiter::AlertSlot::BudgetHint)).then(|| {
+                                let width = self.card_content_width();
+                                let limit_text = limit_line(budget_hint.as_ref());
+                                let more_text = qcode_i18n::tr("gui.main.budget_body_more");
+                                let pauses_text = qcode_i18n::tr("gui.main.budget_body_pauses");
+                                let lines = estimate_card_lines(&limit_text, 15.0, width)
+                                    + estimate_card_lines(&more_text, 15.0, width)
+                                    + estimate_card_lines(&pauses_text, 15.0, width);
+                                let card_text = CardText::from_lines(lines);
                                 // 和权限问询同款卡片：黄色 title「预算接近上限」，
                                 // 内容区为当前用量，两个按钮：新建任务 / 忽略。
                                 // 与提问 / 报错框统一宽度（比满宽窄 1/10）。
@@ -1424,33 +1484,38 @@ impl Shell {
                                             .flex()
                                             .flex_col()
                                             .gap_1()
-                                            // 内容区约三行文本高度。
+                                            // 内容区最多 12 行正文：超长先降一号字号，
+                                            // 仍超出再纵向滚动；按钮行固定在底部。
                                             .child(
                                                 div()
-                                                    .text_size(sp(15.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x000000))
-                                                    .child(limit_line(
-                                                        budget_hint.as_ref(),
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(sp(15.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x000000))
-                                                    .child(qcode_i18n::tr(
-                                                        "gui.main.budget_body_more",
-                                                    )),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_size(sp(15.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x666666))
-                                                    .child(qcode_i18n::tr(
-                                                        "gui.main.budget_body_pauses",
-                                                    )),
+                                                    .id("budget-hint-content")
+                                                    .h_auto()
+                                                    .max_h(card_text.max_h())
+                                                    .overflow_y_scrollbar()
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_size(card_text.size(15.0))
+                                                            .line_height(card_text.line(24.0))
+                                                            .text_color(rgb(0x000000))
+                                                            .child(limit_text),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(card_text.size(15.0))
+                                                            .line_height(card_text.line(24.0))
+                                                            .text_color(rgb(0x000000))
+                                                            .child(more_text),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_size(card_text.size(15.0))
+                                                            .line_height(card_text.line(24.0))
+                                                            .text_color(rgb(0x666666))
+                                                            .child(pauses_text),
+                                                    ),
                                             )
                                             .child(
                                                 div()
@@ -1843,6 +1908,49 @@ impl Shell {
                                     ],
                                 )
                             };
+                            let width = self.card_content_width();
+                            let summary_text = format!("> {}", view.summary);
+                            let judge_text = view.judged.then(|| {
+                                match view
+                                    .judge_reason
+                                    .as_deref()
+                                    .filter(|reason| !reason.trim().is_empty())
+                                {
+                                    Some(reason) => qcode_i18n::trp(
+                                        "gui.main.approval.judge_reason",
+                                        &[reason],
+                                    )
+                                    .to_string(),
+                                    None => qcode_i18n::tr(
+                                        "gui.main.approval.judge_unavailable",
+                                    )
+                                    .to_string(),
+                                }
+                            });
+                            let escalate_text = view.requested_scope.as_ref().map(|scope| {
+                                qcode_i18n::trp(
+                                    "gui.main.approval.escalate",
+                                    &[
+                                        scope.as_str(),
+                                        view.justification.as_deref().unwrap_or(
+                                            qcode_i18n::tr(
+                                                "gui.main.approval.no_reason",
+                                            )
+                                            .as_ref(),
+                                        ),
+                                    ],
+                                )
+                                .to_string()
+                            });
+                            let mut lines = estimate_card_lines(&explain, 15.0, width)
+                                + estimate_card_lines(&summary_text, 15.0, width - 20.0);
+                            if let Some(text) = judge_text.as_deref() {
+                                lines += estimate_card_lines(text, 13.0, width - 20.0);
+                            }
+                            if let Some(text) = escalate_text.as_deref() {
+                                lines += estimate_card_lines(text, 13.0, width - 20.0);
+                            }
+                            let card_text = CardText::from_lines(lines);
                             div()
                                 // 与报错 / 提示框统一宽度：比满宽窄 1/10。
                                 .w(relative(0.9))
@@ -1881,65 +1989,52 @@ impl Shell {
                                         .flex()
                                         .flex_col()
                                         .gap_2()
+                                        // 说明/命令/预审/提权理由最多 12 行正文：
+                                        // 超长先降一号字号，仍超出再纵向滚动；
+                                        // 按钮行固定在底部。
                                         .child(
                                             div()
-                                                .text_size(sp(15.0))
-                                                .line_height(sp(24.0))
-                                                .text_color(rgb(0x000000))
-                                                .child(explain),
-                                        )
-                                        .child(
-                                            div()
-                                                .pl(px(20.0))
-                                                .text_size(sp(15.0))
-                                                .line_height(sp(24.0))
-                                                .text_color(rgb(0x666666))
-                                                .child(format!("> {}", view.summary)),
-                                        )
-                                        .children(view.judged.then(|| {
-                                            let text = match view
-                                                .judge_reason
-                                                .as_deref()
-                                                .filter(|reason| !reason.trim().is_empty())
-                                            {
-                                                Some(reason) => qcode_i18n::trp(
-                                                    "gui.main.approval.judge_reason",
-                                                    &[reason],
+                                                .id("approval-card-content")
+                                                .h_auto()
+                                                .max_h(card_text.max_h())
+                                                .overflow_y_scrollbar()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_size(card_text.size(15.0))
+                                                        .line_height(card_text.line(24.0))
+                                                        .text_color(rgb(0x000000))
+                                                        .child(explain),
                                                 )
-                                                .to_string(),
-                                                None => qcode_i18n::tr(
-                                                    "gui.main.approval.judge_unavailable",
+                                                .child(
+                                                    div()
+                                                        .pl(px(20.0))
+                                                        .text_size(card_text.size(15.0))
+                                                        .line_height(card_text.line(24.0))
+                                                        .text_color(rgb(0x666666))
+                                                        .child(summary_text),
                                                 )
-                                                .to_string(),
-                                            };
-                                            div()
-                                                .pl(px(20.0))
-                                                .text_size(sp(13.0))
-                                                .line_height(sp(22.0))
-                                                .text_color(rgb(0x666666))
-                                                .child(text)
-                                        }))
-                                        .children(view.requested_scope.as_ref().map(|scope| {
-                                            // 提权请求（SANDBOX-MODE.md）：把
-                                            // 模型申请的范围和理由直接摆给用户。
-                                            div()
-                                                .pl(px(20.0))
-                                                .text_size(sp(13.0))
-                                                .line_height(sp(22.0))
-                                                .text_color(rgb(0xb45309))
-                                                .child(qcode_i18n::trp(
-                                                    "gui.main.approval.escalate",
-                                                    &[
-                                                        scope.as_str(),
-                                                        view.justification.as_deref().unwrap_or(
-                                                            qcode_i18n::tr(
-                                                                "gui.main.approval.no_reason",
-                                                            )
-                                                            .as_ref(),
-                                                        ),
-                                                    ],
-                                                ))
-                                        }))
+                                                .children(judge_text.as_ref().map(|text| {
+                                                    div()
+                                                        .pl(px(20.0))
+                                                        .text_size(card_text.size(13.0))
+                                                        .line_height(card_text.line(22.0))
+                                                        .text_color(rgb(0x666666))
+                                                        .child(text.clone())
+                                                }))
+                                                .children(escalate_text.as_ref().map(|text| {
+                                                    // 提权请求（SANDBOX-MODE.md）：把
+                                                    // 模型申请的范围和理由直接摆给用户。
+                                                    div()
+                                                        .pl(px(20.0))
+                                                        .text_size(card_text.size(13.0))
+                                                        .line_height(card_text.line(22.0))
+                                                        .text_color(rgb(0xb45309))
+                                                        .child(text.clone())
+                                                })),
+                                        )
                                         .child(
                                             div()
                                                 .flex()
@@ -1997,6 +2092,43 @@ impl Shell {
                                 // title 的浅蓝：比原来的 0x38bdf8 调浅一档。
                                 rgb(0x7dd3fc)
                             };
+                            let width = self.card_content_width();
+                            let type_label = qcode_i18n::tr(if question.multi_select {
+                                "gui.main.question.multi"
+                            } else {
+                                "gui.main.question.single"
+                            });
+                            // 题面（类型标签 + 问题正文）单独限高 12 行。
+                            let question_lines =
+                                estimate_card_lines(&type_label, 15.0, width - 48.0)
+                                    + estimate_card_lines(&question.question, 15.0, width - 48.0);
+                            let question_text = CardText::from_lines(question_lines);
+                            // 选项区（选项 / 其他输入 / 自由输入 / 周期选择器）另行
+                            // 限高 12 行，不并入题面的行数。
+                            let mut option_lines = 0usize;
+                            for option in &question.options {
+                                option_lines +=
+                                    estimate_card_lines(&option.label, 14.0, width - 56.0);
+                            }
+                            if !question.options.is_empty() && !question.schedule_rule {
+                                option_lines += 1;
+                                if let Some(state) = state_input {
+                                    let input = state.input.read(cx).value();
+                                    if !input.trim().is_empty() {
+                                        option_lines +=
+                                            estimate_card_lines(&input, 14.0, width - 80.0)
+                                                .min(6);
+                                    }
+                                }
+                            } else if question.options.is_empty() && !question.schedule_rule {
+                                // 自由文本输入框按两行预留。
+                                option_lines += 2;
+                            }
+                            if question.schedule_rule {
+                                // 周期选择器（类型下拉 + 参数）按两行预留。
+                                option_lines += 2;
+                            }
+                            let options_text = CardText::from_lines(option_lines);
                             div()
                                 // 左右各收窄 5%，整体比满宽窄 1/10。
                                 .w(relative(0.9))
@@ -2034,27 +2166,28 @@ impl Shell {
                                         .flex()
                                         .flex_col()
                                         .gap_2()
-                                        // 模型填的 header / detail 是「开场问题」、
-                                        // 「随便选一项…」这类客套话，不展示；题号/
-                                        // 进度挪到左下角。
-                                        // 题目前面标注类型：单选 / 多选。
+                                        // 题面单独成区，最多 12 行正文：超长先降一号
+                                        // 字号，仍超出再纵向滚动；选项区与按钮行各自
+                                        // 独立占高，不计入这里的 12 行。
                                         .child(
                                             div()
+                                                .id("question-card-question")
+                                                .h_auto()
+                                                .max_h(question_text.max_h())
+                                                .overflow_y_scrollbar()
                                                 .flex()
                                                 .flex_row()
                                                 .gap_1()
-                                                .text_size(sp(15.0))
-                                                .line_height(sp(24.0))
+                                                .text_size(question_text.size(15.0))
+                                                .line_height(question_text.line(24.0))
+                                                // 模型填的 header / detail 是「开场问题」、
+                                                // 「随便选一项…」这类客套话，不展示；题号/
+                                                // 进度挪到左下角。
+                                                // 题目前面标注类型：单选 / 多选。
                                                 .child(
                                                     div()
                                                         .text_color(rgb(0x888888))
-                                                        .child(qcode_i18n::tr(if question
-                                                            .multi_select
-                                                        {
-                                                            "gui.main.question.multi"
-                                                        } else {
-                                                            "gui.main.question.single"
-                                                        })),
+                                                        .child(type_label),
                                                 )
                                                 .child(
                                                     div()
@@ -2066,7 +2199,18 @@ impl Shell {
                                                         .child(question.question.clone()),
                                                 ),
                                         )
-                                        .children(question.options.iter().enumerate().map(
+                                        // 选项区独立成区，最多 12 行正文：超长先降一号
+                                        // 字号，仍超出再纵向滚动；滚轮只滚动选项区。
+                                        .child(
+                                            div()
+                                                .id("question-card-options")
+                                                .h_auto()
+                                                .max_h(options_text.max_h())
+                                                .overflow_y_scrollbar()
+                                                .flex()
+                                                .flex_col()
+                                                .gap_2()
+                                                .children(question.options.iter().enumerate().map(
                                             |(i, option)| {
                                                 let selected = panel.is_selected(i);
                                                 // 选项做成左对齐行：无边框、悬浮变
@@ -2083,8 +2227,8 @@ impl Shell {
                                                     .py_1()
                                                     .rounded(px(6.0))
                                                     .cursor_pointer()
-                                                    .text_size(sp(14.0))
-                                                    .line_height(sp(22.0))
+                                                    .text_size(options_text.size(14.0))
+                                                    .line_height(options_text.line(22.0))
                                                     .hover(|style| {
                                                         style.bg(rgb(0x888888).opacity(0.2))
                                                     })
@@ -2141,8 +2285,8 @@ impl Shell {
                                                             .items_center()
                                                             .gap_1()
                                                             .cursor_pointer()
-                                                            .text_size(sp(14.0))
-                                                            .line_height(sp(22.0))
+                                                            .text_size(options_text.size(14.0))
+                                                            .line_height(options_text.line(22.0))
                                                             .on_click(cx.listener(
                                                                 |this, _, _window, cx| {
                                                                     this.question_toggle_other(cx);
@@ -2189,14 +2333,18 @@ impl Shell {
                                         // 与定时任务编辑表单的周期区同构。
                                         .children(question.schedule_rule.then(|| {
                                             self.render_question_rule_picker(cx)
-                                        }))
+                                        })),
+                                        )
                                         // 底行：题号/进度在左下角，动作按钮在右下角。
+                                        // 上间距在 gap_2（8px）基础上收紧 60%（约 3.2px），
+                                        // 避免最后一个选项与提交按钮之间留白过大。
                                         .child(
                                             div()
                                                 .flex()
                                                 .flex_row()
                                                 .items_center()
                                                 .gap_2()
+                                                .mt(px(-4.8))
                                                 .child(
                                                     div()
                                                         .flex_1()
@@ -2279,6 +2427,11 @@ impl Shell {
                                         &[card.label.as_str()],
                                     ),
                                 };
+                                let card_text = CardText::from_lines(estimate_card_lines(
+                                    &body,
+                                    15.0,
+                                    self.card_content_width(),
+                                ));
                                 div()
                                     .w(relative(0.9))
                                     .mx_auto()
@@ -2316,10 +2469,17 @@ impl Shell {
                                             .gap_2()
                                             .child(
                                                 div()
-                                                    .text_size(sp(15.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x000000))
-                                                    .child(body),
+                                                    .id("auth-card-content")
+                                                    .h_auto()
+                                                    .max_h(card_text.max_h())
+                                                    .overflow_y_scrollbar()
+                                                    .child(
+                                                        div()
+                                                            .text_size(card_text.size(15.0))
+                                                            .line_height(card_text.line(24.0))
+                                                            .text_color(rgb(0x000000))
+                                                            .child(body),
+                                                    ),
                                             )
                                             .child(
                                                 div()
@@ -2417,6 +2577,11 @@ impl Shell {
                                 qcode_kernel::providers::oauth2::is_oauth2_route(
                                     &self.ui.app.status.provider,
                                 ) && message == oauth2_not_signed_in;
+                            let card_text = CardText::from_lines(estimate_card_lines(
+                                &message,
+                                15.0,
+                                self.card_content_width(),
+                            ));
                             div()
                                 // 与提问面板同宽：比满宽窄 1/10，居中。
                                 .w(relative(0.9))
@@ -2455,10 +2620,17 @@ impl Shell {
                                         .gap_2()
                                         .child(
                                             div()
-                                                .text_size(sp(15.0))
-                                                .line_height(sp(24.0))
-                                                .text_color(rgb(0x000000))
-                                                .child(message),
+                                                .id("error-card-content")
+                                                .h_auto()
+                                                .max_h(card_text.max_h())
+                                                .overflow_y_scrollbar()
+                                                .child(
+                                                    div()
+                                                        .text_size(card_text.size(15.0))
+                                                        .line_height(card_text.line(24.0))
+                                                        .text_color(rgb(0x000000))
+                                                        .child(message),
+                                                ),
                                         )
                                         .child(
                                             div()
@@ -2520,6 +2692,12 @@ impl Shell {
                             .as_ref()
                             .filter(|_| front == Some(crate::arbiter::AlertSlot::Restoring))
                             .map(|_| {
+                                let text = qcode_i18n::tr("gui.main.submitted");
+                                let card_text = CardText::from_lines(estimate_card_lines(
+                                    &text,
+                                    SECONDARY_SIZE,
+                                    self.card_content_width(),
+                                ));
                                 div()
                                     .w_full()
                                     .rounded(px(10.0))
@@ -2528,10 +2706,17 @@ impl Shell {
                                     .bg(rgb(0xffffff))
                                     .px_3()
                                     .py_2()
-                                    .text_size(sp(SECONDARY_SIZE))
-                                    .line_height(sp(SECONDARY_LINE))
-                                    .text_color(rgb(0x777777))
-                                    .child(qcode_i18n::tr("gui.main.submitted"))
+                                    .child(
+                                        div()
+                                            .id("restoring-card-content")
+                                            .h_auto()
+                                            .max_h(card_text.max_h())
+                                            .overflow_y_scrollbar()
+                                            .text_size(card_text.size(SECONDARY_SIZE))
+                                            .line_height(card_text.line(SECONDARY_LINE))
+                                            .text_color(rgb(0x777777))
+                                            .child(text),
+                                    )
                             }),
                     )
                     .children(
@@ -2542,6 +2727,11 @@ impl Shell {
                             .as_ref()
                             .filter(|_| front == Some(crate::arbiter::AlertSlot::CommandOutput))
                             .map(|text| {
+                                let card_text = CardText::from_lines(estimate_card_lines(
+                                    text,
+                                    14.0,
+                                    self.card_content_width() - 8.0,
+                                ));
                                 div()
                                     .w(relative(0.9))
                                     .mx_auto()
@@ -2583,19 +2773,20 @@ impl Shell {
                                             ),
                                     )
                                     .child(
-                                        div()
-                                            .id("command-output-scroll")
-                                            .max_h(relative(0.6))
-                                            .overflow_y_scroll()
-                                            .px_4()
-                                            .py_2()
-                                            .child(
-                                                div()
-                                                    .text_size(sp(14.0))
-                                                    .line_height(sp(24.0))
-                                                    .text_color(rgb(0x000000))
-                                                    .child(text.clone()),
-                                            ),
+                                        div().px_4().py_2().child(
+                                            div()
+                                                .id("command-output-scroll")
+                                                .h_auto()
+                                                .max_h(card_text.max_h())
+                                                .overflow_y_scrollbar()
+                                                .child(
+                                                    div()
+                                                        .text_size(card_text.size(14.0))
+                                                        .line_height(card_text.line(24.0))
+                                                        .text_color(rgb(0x000000))
+                                                        .child(text.clone()),
+                                                ),
+                                        ),
                                     )
                             }),
                     )

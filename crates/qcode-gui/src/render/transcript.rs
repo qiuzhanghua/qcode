@@ -1,5 +1,8 @@
 use super::*;
 
+use super::{CardText, estimate_card_lines};
+use gpui_kit::component::scroll::ScrollableElement as _;
+
 pub(crate) enum MarkdownSegment {
     Text(String),
     Code { language: String, body: String },
@@ -2220,6 +2223,14 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                 let open = shell.ui.scheduled_open.contains(&index);
                 let prompt = scheduled.prompt.clone();
                 let entity = entity.clone();
+                let width = shell.card_content_width();
+                let title_lines = estimate_card_lines(&scheduled.title, 14.0, width - 60.0);
+                let lines = if open {
+                    title_lines + estimate_card_lines(&prompt, BODY_SIZE, width)
+                } else {
+                    title_lines
+                };
+                let card_text = CardText::from_lines(lines);
                 return div()
                     .flex()
                     .flex_col()
@@ -2257,8 +2268,8 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                                     })
                                     .child(
                                         div()
-                                            .text_size(sp(14.0))
-                                            .line_height(sp(22.0))
+                                            .text_size(card_text.size(14.0))
+                                            .line_height(card_text.line(22.0))
                                             .text_color(rgb(0x555555))
                                             .child(qcode_i18n::trp(
                                                 "gui.transcript.scheduled",
@@ -2267,8 +2278,8 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                                     )
                                     .child(
                                         div()
-                                            .text_size(sp(14.0))
-                                            .line_height(sp(22.0))
+                                            .text_size(card_text.size(14.0))
+                                            .line_height(card_text.line(22.0))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(0x1a1a1a))
                                             .child(scheduled.title.clone()),
@@ -2293,14 +2304,25 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                             .when(open, |this| {
                                 this.child(
                                     div().px_3().py_2().flex().flex_col().child(
-                                        cached_text_view(
-                                            shell,
-                                            format!("scheduled-{index}"),
-                                            &prompt,
-                                        )
-                                        .code_block_actions(|_, _, _| div().into_any_element())
-                                        .text_size(sp(BODY_SIZE))
-                                        .line_height(sp(BODY_LINE)),
+                                        // 展开正文最多 12 行：超长先降一号字号，
+                                        // 仍超出再纵向滚动（带滚动条）。
+                                        div()
+                                            .id(("scheduled-content", index))
+                                            .h_auto()
+                                            .max_h(card_text.max_h())
+                                            .overflow_y_scrollbar()
+                                            .child(
+                                                cached_text_view(
+                                                    shell,
+                                                    format!("scheduled-{index}"),
+                                                    &prompt,
+                                                )
+                                                .code_block_actions(|_, _, _| {
+                                                    div().into_any_element()
+                                                })
+                                                .text_size(card_text.size(BODY_SIZE))
+                                                .line_height(card_text.line(BODY_LINE)),
+                                            ),
                                     ),
                                 )
                             }),
@@ -2775,59 +2797,11 @@ fn pause_card(
     let card = qcode_ui_state::PauseCard::of(app, index)?;
     let amber = rgb(0xd9a441);
     let muted = rgba(0x7f7f7fcc);
-    let mut body = div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .px_6()
-        .py_2()
-        .w_full()
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .text_size(sp(BODY_SIZE))
-                        .text_color(amber)
-                        .child(qcode_i18n::trp(
-                            "gui.transcript.paused",
-                            &[card.headline.as_str()],
-                        )),
-                )
-                .children(card.window_note.map(|note| {
-                    div()
-                        .text_size(sp(CAPTION_SIZE))
-                        .text_color(muted)
-                        .child(note)
-                })),
-        );
-    if let Some(files) = card.files {
-        body = body.child(
-            div()
-                .text_size(sp(SECONDARY_SIZE))
-                .text_color(muted)
-                .child(files),
-        );
-    }
-    if let Some(summary) = card.summary {
-        body = body.child(
-            cached_text_view(shell, format!("pause-summary-{index}"), &summary)
-                .text_size(sp(BODY_SIZE))
-                .line_height(sp(BODY_LINE)),
-        );
-    }
-    for failure in card.failures {
-        body = body.child(
-            div()
-                .text_size(sp(SECONDARY_SIZE))
-                .text_color(rgb(0xd05050))
-                .child(format!("✗ {failure}")),
-        );
-    }
-    if !card.commands.is_empty() {
+    let width = shell.card_content_width();
+    let headline_text = qcode_i18n::trp("gui.transcript.paused", &[card.headline.as_str()]);
+    let commands_line = if card.commands.is_empty() {
+        String::new()
+    } else {
         let runs: Vec<&str> = card
             .commands
             .iter()
@@ -2840,11 +2814,73 @@ fn pause_card(
                 &[(runs.len() + card.more_commands).to_string()],
             ));
         }
-        body = body.child(
+        line
+    };
+    let mut lines = estimate_card_lines(&headline_text, BODY_SIZE, width);
+    if let Some(note) = card.window_note.as_deref() {
+        lines += estimate_card_lines(note, CAPTION_SIZE, width);
+    }
+    if let Some(files) = card.files.as_deref() {
+        lines += estimate_card_lines(files, SECONDARY_SIZE, width);
+    }
+    if let Some(summary) = card.summary.as_deref() {
+        lines += estimate_card_lines(summary, BODY_SIZE, width);
+    }
+    for failure in &card.failures {
+        lines += estimate_card_lines(failure, SECONDARY_SIZE, width);
+    }
+    if !commands_line.is_empty() {
+        lines += estimate_card_lines(&commands_line, SECONDARY_SIZE, width);
+    }
+    let card_text = CardText::from_lines(lines);
+    let mut content = div().flex().flex_col().gap_1().child(
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .text_size(card_text.size(BODY_SIZE))
+                    .text_color(amber)
+                    .child(headline_text),
+            )
+            .children(card.window_note.as_ref().map(|note| {
+                div()
+                    .text_size(card_text.size(CAPTION_SIZE))
+                    .text_color(muted)
+                    .child(note.clone())
+            })),
+    );
+    if let Some(files) = card.files.as_ref() {
+        content = content.child(
             div()
-                .text_size(sp(SECONDARY_SIZE))
+                .text_size(card_text.size(SECONDARY_SIZE))
                 .text_color(muted)
-                .child(line),
+                .child(files.clone()),
+        );
+    }
+    if let Some(summary) = card.summary.as_ref() {
+        content = content.child(
+            cached_text_view(shell, format!("pause-summary-{index}"), summary)
+                .text_size(card_text.size(BODY_SIZE))
+                .line_height(card_text.line(BODY_LINE)),
+        );
+    }
+    for failure in &card.failures {
+        content = content.child(
+            div()
+                .text_size(card_text.size(SECONDARY_SIZE))
+                .text_color(rgb(0xd05050))
+                .child(format!("✗ {failure}")),
+        );
+    }
+    if !commands_line.is_empty() {
+        content = content.child(
+            div()
+                .text_size(card_text.size(SECONDARY_SIZE))
+                .text_color(muted)
+                .child(commands_line),
         );
     }
     let buttons = div()
@@ -2895,6 +2931,23 @@ fn pause_card(
                     &[shell.ui.app.status.window.to_string()],
                 ))
         }));
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px_6()
+        .py_2()
+        .w_full()
+        .child(
+            // 卡片内容最多 12 行：超长先降一号字号，仍超出再纵向滚动。
+            div()
+                .id(("pause-card-content", index))
+                .h_auto()
+                .max_h(card_text.max_h())
+                .overflow_y_scrollbar()
+                .child(content),
+        )
+        .child(buttons);
     Some(
         div()
             .mx_6()
@@ -2903,7 +2956,7 @@ fn pause_card(
             .border_1()
             .border_color(rgba(0x7f7f7f30))
             .bg(rgba(0xd9a44112))
-            .child(body.child(buttons))
+            .child(body)
             .into_any_element(),
     )
 }
