@@ -417,6 +417,10 @@ impl Shell {
             .provider()
             .unwrap_or_else(|| app.status.provider.clone());
         let configured_model = backend.model().unwrap_or_else(|| app.status.model.clone());
+        // 状态栏的沙箱以装配好的 backend 为准，不只依赖调用方预填到 `App` 的值。
+        if let Some(sandbox) = backend.sandbox() {
+            app.sandbox = sandbox;
+        }
         let mut active = None;
         // 被忽略过超限提示的任务（持久化在 `sessions/<id>/state.json`）：启动恢复
         // 时先读进来，避免恢复出的会话再次弹卡。三张超限卡各自独立字段。

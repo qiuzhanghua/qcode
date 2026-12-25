@@ -368,7 +368,7 @@ impl Shell {
     /// O(1) and infallible: no entity is created, so this is safe to call for
     /// every event of a background session (P3) as well as on a user switch.
     pub(crate) fn install(&mut self, ui: TaskUi) -> TaskUi {
-        TaskUi {
+        let outgoing = TaskUi {
             id: std::mem::replace(&mut self.ui.id, ui.id),
             app: std::mem::replace(&mut self.ui.app, ui.app),
             seen_seq: std::mem::replace(&mut self.ui.seen_seq, ui.seen_seq),
@@ -428,7 +428,14 @@ impl Shell {
                 &mut self.ui._scroller_subscription,
                 ui._scroller_subscription,
             ),
+        };
+        // 沙箱是内核级事实，不属于某个任务：换入视图时用当前 backend 校准，
+        // 否则切回停放视图会显示它停放时的旧值。`UnconfiguredBackend` 报不出
+        // 时保留视图上的原值（与 `apply_rebuild` 的约定一致）。
+        if let Some(sandbox) = self.backend.sandbox() {
+            self.ui.app.sandbox = sandbox;
         }
+        outgoing
     }
 
     /// Take the current task's view out, leaving an empty one in its place.
@@ -437,7 +444,11 @@ impl Shell {
     /// flash empty while the new view loads.
     pub(crate) fn capture(&mut self, window: &mut Window, cx: &mut Context<Self>) -> TaskUi {
         let (provider, model) = self.ui.route();
-        let fresh = self.fresh_task_ui(App::new(provider, model), window, cx);
+        let mut app = App::new(provider, model);
+        // 沙箱不是转录状态，`App::new` 的默认值（`none`）会让新任务/占位视图
+        // 把状态栏从「windows-acl 沙箱」打回「无沙箱」：随视图一起带过去。
+        app.sandbox = self.ui.app.sandbox.clone();
+        let fresh = self.fresh_task_ui(app, window, cx);
         self.install(fresh)
     }
 
