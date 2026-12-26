@@ -706,42 +706,77 @@ fn macos_keychain_store_keeps_the_secret_out_of_argv() {
     );
     // Saving the same provider twice goes through the duplicate-item branch.
     keychain_store(&provider, secret).expect("rewrite the existing item");
-    // Bounded, because an unbounded `.output()` here hangs the whole CI job: the
-    // item was created by *this* process, so its ACL trusts this process, but
-    // `security` is a different program and reading it may need a GUI prompt
-    // ("allow security to access the item"). A headless runner has no one to
-    // answer that prompt, so `security` never exits — it is not refused, it just
-    // waits. That is not an error the code below can inspect, which is why the
-    // timeout has to catch it first.
-    let Some(output) = run_bounded(&argv[0], &argv[1..], KEYCHAIN_READ_TIMEOUT) else {
-        let _ = macos::delete("qcode", &provider);
-        eprintln!(
-            "skipping: the keychain read did not finish within {}s; this session \
-             cannot show the approval prompt",
-            KEYCHAIN_READ_TIMEOUT.as_secs()
-        );
-        return;
-    };
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    if !output.status.success() {
-        // The item was created by *this* process, so its ACL trusts this
-        // process; `security` is a different program and reading it can need an
-        // interaction ("allow security to access the item"). A headless or
-        // loaded session refuses that with errSecInteractionNotAllowed — an
-        // environment property, not a bug in the store path — so skip instead
-        // of reporting a failure the next machine would not reproduce.
-        let _ = macos::delete("qcode", &provider);
-        if stderr.contains("User interaction is not allowed")
-            || stderr.contains("-25308")
-            || stderr.contains("errSecInteractionNotAllowed")
-        {
-            eprintln!("skipping: keychain refused a non-interactive read ({stderr})");
-            return;
+    // The argv is the whole contract with the runtime: it must read the item
+    // that was just written, and nothing in it may be the secret.
+    assert_eq!(
+        argv,
+        vec![
+            "security".to_string(),
+            "find-generic-password".to_string(),
+            "-w".to_string(),
+            "-s".to_string(),
+            "qcode".to_string(),
+            "-a".to_string(),
+            provider.clone(),
+        ],
+        "the stored command must read the item that was written"
+    );
+
+    // Reading back has two paths, and only the first one may run unattended:
+    //
+    // * in-process (Security framework): the process that created the item is
+    //   on its ACL, so the read is answered without a dialog. Runs every time,
+    //   and proves the secret actually round-trips.
+    // * `/usr/bin/security`: the real runtime path (`api_key_command`), but a
+    //   *different program* than the one that stored the item, so macOS puts up
+    //   "security wants to use the confidential information stored in your
+    //   keychain 'qcode'" — and waits for a human. It pops once per test run,
+    //   the dialog is usually left behind, and it is why `cargo test` kept
+    //   interrupting whoever was using the machine (reported 2026-12-26;
+    //   nothing to do with the sandbox). Opt in to check it:
+    //
+    //       QCODE_TEST_KEYCHAIN_PROMPT=1 cargo test -p qcode-gui --lib keychain
+    match macos::read("qcode", &provider) {
+        Ok(read) => assert_eq!(read, secret, "the stored secret must read back"),
+        Err(status) => {
+            let _ = macos::delete("qcode", &provider);
+            panic!("in-process read failed: {}", macos::describe(status));
         }
-        panic!("read command failed: {stderr}");
     }
-    assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), secret);
+    if std::env::var_os("QCODE_TEST_KEYCHAIN_PROMPT").is_some() {
+        // Bounded, because an unbounded `.output()` here hangs the whole CI job:
+        // the prompt nobody answers never returns, it just waits.
+        let Some(output) = run_bounded(&argv[0], &argv[1..], KEYCHAIN_READ_TIMEOUT) else {
+            let _ = macos::delete("qcode", &provider);
+            eprintln!(
+                "skipping: the keychain read did not finish within {}s; nobody \
+                 answered the approval prompt",
+                KEYCHAIN_READ_TIMEOUT.as_secs()
+            );
+            return;
+        };
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        if !output.status.success() {
+            let _ = macos::delete("qcode", &provider);
+            // A headless or loaded session refuses the interaction with
+            // errSecInteractionNotAllowed — an environment property, not a bug
+            // in the store path — so skip instead of failing the next machine.
+            if stderr.contains("User interaction is not allowed")
+                || stderr.contains("-25308")
+                || stderr.contains("errSecInteractionNotAllowed")
+            {
+                eprintln!("skipping: keychain refused a non-interactive read ({stderr})");
+                return;
+            }
+            panic!("read command failed: {stderr}");
+        }
+        assert_eq!(String::from_utf8_lossy(&output.stdout).trim(), secret);
+    }
     macos::delete("qcode", &provider).expect("delete the probe item");
+    assert!(
+        macos::read("qcode", &provider).is_err(),
+        "the probe item must be gone"
+    );
 }
 
 /// How long the keychain read gets before the test calls the session headless.

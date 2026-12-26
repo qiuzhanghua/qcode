@@ -131,6 +131,8 @@ pub(crate) mod macos {
         ) -> i32;
         #[cfg(test)]
         fn SecKeychainItemDelete(item_ref: *mut c_void) -> i32;
+        #[cfg(test)]
+        fn SecKeychainItemFreeContent(attr_list: *const c_void, data: *mut c_void) -> i32;
     }
 
     #[link(name = "CoreFoundation", kind = "framework")]
@@ -248,6 +250,49 @@ pub(crate) mod macos {
             ERR_SEC_ITEM_NOT_FOUND => Err(status),
             other => Err(other),
         }
+    }
+
+    /// Reads a generic password's secret back **through the framework**, in
+    /// this very process.
+    ///
+    /// Test-only, and the reason is the whole point: the runtime path reads keys
+    /// by running `/usr/bin/security` (`api_key_command`), and that is a
+    /// *different program* than the one that stored the item — macOS then puts
+    /// up "security wants to use the confidential information stored in your
+    /// keychain 'qcode'" and waits for a human. A test that took that path would
+    /// pop a system dialog on every `cargo test`, once per run, forever.
+    ///
+    /// This read is answered by the item's ACL (the process that created it is
+    /// trusted), so it is silent and can run every time.
+    #[cfg(test)]
+    pub(crate) fn read(service: &str, account: &str) -> Result<String, i32> {
+        use std::slice;
+
+        let mut length: u32 = 0;
+        let mut data: *mut c_void = std::ptr::null_mut();
+        let status = unsafe {
+            SecKeychainFindGenericPassword(
+                std::ptr::null(),
+                len(service),
+                service.as_ptr().cast::<c_char>(),
+                len(account),
+                account.as_ptr().cast::<c_char>(),
+                &mut length,
+                &mut data,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != ERR_SEC_SUCCESS {
+            return Err(status);
+        }
+        // SAFETY: a successful find hands back `length` bytes we own until
+        // `SecKeychainItemFreeContent`; the slice is copied out before that.
+        let bytes = unsafe { slice::from_raw_parts(data.cast::<u8>(), length as usize) };
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        unsafe {
+            SecKeychainItemFreeContent(std::ptr::null(), data);
+        }
+        Ok(text)
     }
 
     /// Whether the process can reach a default keychain at all; headless or
