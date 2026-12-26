@@ -15,14 +15,12 @@
 //! 路，只有它不是这个形态（用户自己写了别的命令）时才交给 [`key_from_command`]
 //! 去 spawn。`key_from_command` 是那个调用的入口。
 
-use std::ffi::{c_char, c_void};
-
 #[cfg(target_os = "macos")]
 pub mod macos {
     //! Security framework 的最小封装。`security` CLI 只能把密码当参数传
     //!（`-w <key>`），那会漏进 `ps`；C API 没这个限制，所以写入走这里。
 
-    use super::{c_char, c_void};
+    use std::ffi::{c_char, c_void};
 
     const ERR_SEC_SUCCESS: i32 = 0;
     const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
@@ -262,6 +260,11 @@ pub fn read_from_security_argv(_argv: &[String]) -> Option<Result<String, String
 ///
 /// 只认这一种命令，而且必须带 `-w`（问的是密码本身）与 `-s` / `-a` 两个
 /// 选择器 —— 少一个都不能拿 C API 顶替 CLI：读出来的东西会不一样。
+///
+/// 只有 macOS 有这条读法（别的平台的 `read_from_security_argv` 直接返回 `None`），
+/// 所以函数与它的测试都跟着平台门控 —— 不门控的话 Linux / Windows 上它就是一段
+/// 没被调用的死代码，CI 的 `-D warnings` 会当场把它判成错误。
+#[cfg(target_os = "macos")]
 pub(crate) fn security_read_target(argv: &[String]) -> Option<(String, String)> {
     let mut args = argv.iter();
     if args.next().map(String::as_str) != Some("security") {
@@ -292,7 +295,7 @@ pub(crate) fn security_read_target(argv: &[String]) -> Option<(String, String)> 
     Some((service?, account?))
 }
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 mod tests {
     use super::security_read_target;
 
@@ -337,7 +340,6 @@ mod tests {
     /// write into a half-minute stall. Deleting the item on the way out keeps
     /// the keychain clean, but the write itself is not something `cargo test`
     /// should do unasked.
-    #[cfg(target_os = "macos")]
     #[test]
     fn the_canonical_security_read_is_answered_in_process() {
         use super::{macos, read_from_security_argv};
