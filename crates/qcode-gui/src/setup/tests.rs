@@ -678,14 +678,55 @@ fn windows_credential_scripts_quote_provider_names() {
     );
 }
 
+/// The argv the settings page writes into `api_key_command` after storing a key.
+///
+/// Pure string work on purpose: `qcode_kernel::keychain` recognises this exact
+/// shape and answers the read in-process (no system dialog), so its shape is a
+/// contract worth pinning without touching the real keychain.
+#[test]
+#[cfg(target_os = "macos")]
+fn the_stored_read_command_has_the_shape_the_kernel_recognises() {
+    let argv = super::keychain_read_argv("deepseek");
+    assert_eq!(
+        argv,
+        vec![
+            "security",
+            "find-generic-password",
+            "-w",
+            "-s",
+            "qcode",
+            "-a",
+            "deepseek",
+        ]
+    );
+    // 密钥不能出现在命令里：`argv` 对同用户的每个进程都可见（`ps`）。
+    assert!(!argv.iter().any(|arg| arg.starts_with("sk-")), "{argv:?}");
+}
+
 /// macOS round trip: the key reaches the keychain without passing through
-/// `argv`, and the command stored in `api_key_command` reads it back.
+/// `argv`, and it reads back.
+///
+/// **Opt-in.** This is the one test that touches the user's real login keychain,
+/// and macOS makes that observable: writing an item goes through the framework's
+/// authorization session (a killed or wedged `SecurityAgent` turns it into a
+/// 30-second stall), and reading through `/usr/bin/security` puts a system
+/// dialog on screen that nobody is there to answer. `cargo test` must not do
+/// that behind a developer's back:
+///
+/// ```text
+/// QCODE_TEST_KEYCHAIN=1 cargo test -p qcode-gui --lib keychain
+/// QCODE_TEST_KEYCHAIN=1 QCODE_TEST_KEYCHAIN_PROMPT=1 …   # 连 /usr/bin/security 那条也验
+/// ```
 #[test]
 #[cfg(target_os = "macos")]
 fn macos_keychain_store_keeps_the_secret_out_of_argv() {
     use super::credentials::macos;
     use super::keychain_store;
 
+    if std::env::var_os("QCODE_TEST_KEYCHAIN").is_none() {
+        eprintln!("skipping: set QCODE_TEST_KEYCHAIN=1 to touch the real login keychain");
+        return;
+    }
     if !macos::available() {
         eprintln!("skipping: this session has no default keychain");
         return;

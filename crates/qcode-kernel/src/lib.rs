@@ -6,6 +6,9 @@
 pub mod config;
 pub mod config_edit;
 pub mod config_watch;
+/// macOS 登录钥匙串：进程内访问，以及把 `security … find-generic-password`
+/// 形态的命令接到这条路（不弹系统授权框）。见模块文档。
+pub mod keychain;
 /// 日志初始化与 `qc.log` 的落点。
 ///
 /// 在 `qcode-kernel` 而不是某个二进制里：`qc` 与 `qcd` 都要写同一份 `qc.log`，

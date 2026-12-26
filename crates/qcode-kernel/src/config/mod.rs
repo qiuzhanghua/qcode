@@ -1419,6 +1419,23 @@ pub fn key_from_command(provider: &str, argv: &[String]) -> Result<String, Confi
             detail: "the command is empty".to_string(),
         });
     };
+    // macOS 上「读登录钥匙串」的 canonical 命令走进程内读：`security` 是另一个
+    // 程序，条目 ACL 不认它，每读一次就弹一次系统授权框（`config::resolve`
+    // 每次装配都读）。命中时就在本进程读，不 spawn、不弹框、不等 60 秒超时；
+    // 不是这个形态（用户自己写的命令）照旧 spawn。见 `keychain` 模块文档。
+    if let Some(read) = crate::keychain::read_from_security_argv(argv) {
+        return match read {
+            Ok(key) if !key.is_empty() => Ok(key),
+            Ok(_) => Err(ConfigError::KeyCommand {
+                provider: provider.to_string(),
+                detail: "printed nothing on stdout".to_string(),
+            }),
+            Err(status) => Err(ConfigError::KeyCommand {
+                provider: provider.to_string(),
+                detail: format!("keychain read failed: {status}"),
+            }),
+        };
+    }
     let mut command = Command::new(program);
     command
         .args(rest)

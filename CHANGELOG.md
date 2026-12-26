@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.30.1 — 2026-12-26
+
+**读钥匙串不再弹「security 想要使用你储存在钥匙串的 qcode 中的机密信息」**：macOS 上
+`api_key_command` 的 canonical 形态改走**进程内**读取（`SecKeychainFindGenericPassword`），
+不 spawn `security`、不弹系统授权框、也不再有 60 秒超时等待。**`cargo test` 不再碰真实的
+登录钥匙串**。协议零变更：`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 patch
+
+- 行为修正 + 测试卫生，没有新能力、没有协议变更。
+
+### 修复：运行期读钥匙串不再弹系统授权框
+
+- `config::key_from_command` 先认 canonical 的
+  `security find-generic-password -w -s <svc> -a <acct>`（设置页「存入钥匙串」与
+  `qc doctor` 写进 `api_key_command` 的形态，`-s` / `-a` 顺序不限）。命中就在**本进程**
+  读：读回方就是创建条目的 `qc`，条目 ACL 直接放行 —— 不弹框、不 spawn、不等超时。
+  别的命令形态（用户自己写的 `op read …` 之类）照旧 spawn。
+- 之前这不是小概率事件：`config::resolve` 每次装配都会跑一遍 `api_key_command`（启动、
+  配置文件变更、切模型、设置页探测），所以存过钥匙串的机器**每次启动都弹一次**，
+  没人点就等 60 秒（`KEY_COMMAND_TIMEOUT` 在 macOS/Linux 放宽到 60s 就是为它留的）。
+- Security framework 封装从 `qcode-gui/src/setup/credentials.rs` 挪进
+  `qcode-kernel/src/keychain.rs`（新 `keychain` 模块）；GUI 侧改成
+  `pub(crate) use qcode_kernel::keychain::macos`。
+- 新增 3 条 kernel 测试：canonical 形态被认出（两种参数顺序）、其余形态一律交回 spawn
+  （别的程序 / 别的子命令 / 少 `-w` / 少选择器 / 多带选择器）、macOS 真钥匙串的进程内
+  往返（opt-in，见下）。
+
+### 修复：`cargo test` 不再动真实登录钥匙串
+
+- `qcode-gui` 的 `macos_keychain_store_keeps_the_secret_out_of_argv` 与 kernel 的往返
+  测试现在都要 **`QCODE_TEST_KEYCHAIN=1`** 才跑；其中会弹系统框的
+  `/usr/bin/security` 那一段还要再加 `QCODE_TEST_KEYCHAIN_PROMPT=1`。
+- 抽 `keychain_read_argv(provider)`（纯拼串，供「存入」与「存在性恢复」共用），并加一条
+  **不碰钥匙串**的形状测试 —— kernel 认的就是这个形态，改了那边就读不到。
+- `cargo test -p qcode-gui --lib`：**30.1s → 0.19s**。之前的 30 秒全是那条 `security`
+  子进程在等授权框（`KEYCHAIN_READ_TIMEOUT` 一到就跳过），每跑一次测试就往屏幕上丢
+  一个系统弹窗；被中断时还会把探针条目留在用户的钥匙串里。顺手清掉历史残留的几条
+  （`service=qcode` / `acct=test-<pid>`）。
+
+### 给撞上的人：那个窗口怎么关
+
+- 弹窗由 `SecurityAgent` 渲染，请求方 `security` 子进程被超时杀掉后窗口会挂着不消失：
+  `pkill -9 SecurityAgent`（或 `kill -9 <pid>`）即可，系统会按需重新拉起它。
+- 与 `[sandbox] mode = "sandbox-exec"` **无关**：沙箱只作用于 `run_shell` 的子进程，
+  读钥匙串发生在 `qc` 自己进程里。
+
+### 验证
+
+- workspace 全量：1840 项通过（0.30.0 时 1836）
+- `cargo clippy --workspace --all-targets -D warnings`（rustc 1.101.0）、`cargo fmt --all --check`
+- `cargo deny check` 四项、双语 golden 92 项
+
 ## 0.30.0 — 2026-12-25
 
 **自动审批改由 AI 预判并让一次性授权真正生效**（越界写 / 沙箱提权批准后，那次调用

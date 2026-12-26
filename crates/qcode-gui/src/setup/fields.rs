@@ -693,6 +693,25 @@ pub(crate) fn parse_scope(value: Option<&str>) -> Scope {
     }
 }
 
+/// 读回一条存进 macOS 登录钥匙串的 key 的 argv（`api_key_command` 的内容）。
+///
+/// 取出来单独放，是为了让它的形状有个**不碰钥匙串**的测试：存/读的回环需要
+/// 真实的登录钥匙串，而这条只是拼字符串。形状本身是有约定的 ——
+/// `qcode_kernel::keychain` 认的就是这个形态（认出来才走进程内读，不弹框），
+/// 改了这里那边就读不到。
+#[cfg(target_os = "macos")]
+pub(crate) fn keychain_read_argv(provider: &str) -> Vec<String> {
+    vec![
+        "security".to_string(),
+        "find-generic-password".to_string(),
+        "-w".to_string(),
+        "-s".to_string(),
+        "qcode".to_string(),
+        "-a".to_string(),
+        provider.to_string(),
+    ]
+}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn keychain_store(provider: &str, key: &str) -> Result<Vec<String>, String> {
     // Written through the Security framework rather than `security
@@ -703,15 +722,7 @@ pub(crate) fn keychain_store(provider: &str, key: &str) -> Result<Vec<String>, S
             &[credentials::macos::describe(status)],
         )
     })?;
-    Ok(vec![
-        "security".to_string(),
-        "find-generic-password".to_string(),
-        "-w".to_string(),
-        "-s".to_string(),
-        "qcode".to_string(),
-        "-a".to_string(),
-        provider.to_string(),
-    ])
+    Ok(keychain_read_argv(provider))
 }
 
 #[cfg(target_os = "linux")]
@@ -798,15 +809,7 @@ pub(crate) fn keychain_exists(provider: &str) -> Option<Vec<String>> {
     #[cfg(target_os = "macos")]
     {
         if credentials::macos::find("qcode", provider).is_ok() {
-            return Some(vec![
-                "security".to_string(),
-                "find-generic-password".to_string(),
-                "-w".to_string(),
-                "-s".to_string(),
-                "qcode".to_string(),
-                "-a".to_string(),
-                provider.to_string(),
-            ]);
+            return Some(keychain_read_argv(provider));
         }
         // Tail expression, not `return None;`: the latter trips `needless_return`
         // on whichever platform's block this is — and only on that one, since the
