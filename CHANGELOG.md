@@ -1,5 +1,68 @@
 # Changelog
 
+## 0.30.2 — 2026-12-26
+
+**模型把工具参数写坏时不再整轮失败**：能救的救（字符串里的裸换行转义），救不回来
+的（截断、漏出模型自己的标记）变成一条**工具错误回给模型**，模型照着自己的错重发
+一次，会话不断。协议零变更：`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 patch
+
+- 行为修正（把「整轮 turn failed」换成「回一条工具错误、继续这一轮」），没有新能力、
+  没有协议变更。
+
+### 现场
+
+2026-12-26 有两次回合当场失败（`qc.log`），都是 `deepseek-flash` 发来的 `run_shell`
+参数不是合法 JSON：
+
+```
+WARN qcode_providers::diagnose: tool arguments are not valid JSON tool="run_shell"
+  raw_len=1024 … snippet=…print(p.read_text()[-700:])\nPY", "timeout_secs": 300, "full_access</｜｜DSML｜｜ parameter>
+WARN qcode_gui::runtime: turn failed error=协议错误：tool arguments for run_shell are
+  not valid JSON: control character (\u0000-\u001F) found while parsing a string at line 2 column 0
+```
+
+两种坏法：**字符串里是裸换行**（多行脚本原样塞进 JSON）与**参数截断**（写到
+`"full_access` 就断了，尾部还漏出模型自己的 `<｜｜DSML｜｜ parameter>` 标记）。原先
+这两种都走 `ProviderError::Protocol`，而 `is_retryable` 只认 RateLimit / Server /
+Network、错误又发生在流末尾（`started = true`），于是直接 `turn failed` —— 用户看到
+的就是会话「异常中断」，得自己重发。
+
+### 改了什么
+
+- **能救的救（内容不变，只换写法）**：`diagnose::parse_tool_arguments` 在解析失败后，
+  把 JSON 字符串字面量里的裸控制字符转义成 `\n` / `\t` / `\u00XX` 再试一次。换行
+  不是内容，所以修出来的参数就是模型想写的那个。
+- **不补结构**：没闭合的字符串/括号**一律不补**。把 `{"command": "mv /tmp/a /tmp/b`
+  补成 `{"command": "mv /tmp/a /tmp/b"}` 等于执行了半条命令 —— 截断的 `command` 就是
+  另一个意思。这条是刻意的取舍，注释与测试都钉着。
+- **救不回来的不再结束回合**：新增 `StreamEvent::ToolCallMalformed { call_id, name,
+  detail }`（`qcode-core::provider`），`openai_compat` 与 `anthropic` 的解析失败改成发
+  这个事件；引擎把它记成一次调用（参数是占位 `{"__qcode_invalid_arguments": detail}`），
+  `plan_call` 见到占位就直接回一条工具错误：`tool.err.malformed_arguments` ——
+  「这次调用的参数不是合法 JSON（…）；请用合法的 JSON 重新发起这次调用」。**不审批、
+  不执行**：一份连语法都解析不出来的参数无从判断它要干什么。
+- 占位而不是丢弃，是因为「assistant 的 `tool_calls` 必须各有一条 tool 结果跟着」——
+  少一条，provider 会在之后每次请求都拒收这段历史。
+- `tool_arguments_error` 降级为 `#[cfg(test)]` 辅助（它的诊断现在走 `detail` 字段）。
+
+### 测试
+
+- `qcode-providers`：裸换行的参数被转义后照常 `ToolCallDone`（断言 `command` 内容
+  一字不差）；截断 + 漏出 DSML 标记的变成 `ToolCallMalformed`（且**没有** `ToolCallDone`）
+- `diagnose`：转义只动裸控制字符（已转义的 `\n` 不会被二次转义）、截断的不补全、
+  转义后仍不合法时错误仍指向原文
+- `qcode-providers/tests/tool_loop.rs`：脚本化 provider 发 `ToolCallMalformed` →
+  回合 `Completed`、`turns == 2`（模型确实被给了重发机会）、工具结果是 `Error` 且带上
+  「not valid JSON」、**没有任何审批决定**（坏参数不进审批）
+
+### 验证
+
+- workspace 全量：1847 项通过（0.30.1 时 1840）
+- `cargo clippy --workspace --all-targets -D warnings`（rustc 1.101.0）、`cargo fmt --all --check`
+- `cargo deny check` 四项、双语 golden 92 项
+
 ## 0.30.1 — 2026-12-26
 
 **读钥匙串不再弹「security 想要使用你储存在钥匙串的 qcode 中的机密信息」**：macOS 上

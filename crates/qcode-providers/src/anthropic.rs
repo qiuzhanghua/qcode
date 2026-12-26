@@ -27,7 +27,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::diagnose::tool_arguments_error;
+use crate::diagnose::parse_tool_arguments;
 use crate::sse::{SseDecoder, SseEvent};
 
 const ANTHROPIC_VERSION: &str = "2023-06-01";
@@ -593,7 +593,7 @@ fn process_event(
         "content_block_stop" => {
             let index = value.get("index").and_then(Value::as_u64).unwrap_or(0);
             if let Some(tool) = state.tools.remove(&index) {
-                return Ok(vec![emit_tool(tool)?]);
+                return Ok(vec![emit_tool(tool)]);
             }
         }
         "message_delta" => {
@@ -611,7 +611,7 @@ fn process_event(
         "message_stop" => {
             let mut out = Vec::new();
             for (_, tool) in std::mem::take(&mut state.tools) {
-                out.push(emit_tool(tool)?);
+                out.push(emit_tool(tool));
             }
             if !state.usage_sent {
                 out.push(StreamEvent::Usage(state.usage.clone()));
@@ -642,7 +642,7 @@ fn process_event(
 fn finish(state: &mut StreamState) -> Result<Vec<StreamEvent>, ProviderError> {
     let mut out = Vec::new();
     for (_, tool) in std::mem::take(&mut state.tools) {
-        out.push(emit_tool(tool)?);
+        out.push(emit_tool(tool));
     }
     if !state.usage_sent {
         out.push(StreamEvent::Usage(state.usage.clone()));
@@ -653,20 +653,28 @@ fn finish(state: &mut StreamState) -> Result<Vec<StreamEvent>, ProviderError> {
     Ok(out)
 }
 
-fn emit_tool(tool: ToolAccum) -> Result<StreamEvent, ProviderError> {
-    let arguments: Value = if tool.arguments.trim().is_empty() {
-        json!({})
-    } else {
-        serde_json::from_str(&tool.arguments).map_err(|err| {
-            // i18n:keep 模型给的参数不合法，诊断给模型/排障看
-            tool_arguments_error(&tool.name, &tool.arguments, &err)
-        })?
-    };
-    Ok(StreamEvent::ToolCallDone {
-        call_id: tool.id,
-        name: tool.name,
-        arguments,
-    })
+fn emit_tool(tool: ToolAccum) -> StreamEvent {
+    // An empty `input` is a legitimate call with no arguments (`` `{}` ``).
+    if tool.arguments.trim().is_empty() {
+        return StreamEvent::ToolCallDone {
+            call_id: tool.id,
+            name: tool.name,
+            arguments: json!({}),
+        };
+    }
+    match parse_tool_arguments(&tool.name, &tool.arguments) {
+        Ok(arguments) => StreamEvent::ToolCallDone {
+            call_id: tool.id,
+            name: tool.name,
+            arguments,
+        },
+        // 同 openai_compat：参数写坏了交给引擎回工具错误，模型自己重发。
+        Err(detail) => StreamEvent::ToolCallMalformed {
+            call_id: tool.id,
+            name: tool.name,
+            detail,
+        },
+    }
 }
 
 fn merge_usage(current: &Usage, value: &Value) -> Usage {

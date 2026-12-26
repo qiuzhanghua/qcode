@@ -447,6 +447,26 @@ where
         ));
     }
 
+    // 模型给的参数不是合法 JSON（`StreamEvent::ToolCallMalformed` 记下来的占位
+    // 参数）。这不是「这一轮失败」：回一条工具错误，模型看到后照着自己的错误
+    // 重发 —— 跟「未知工具」同一条路。审批与执行都不做：一份连语法都解析不出来
+    // 的参数无从判断它要干什么。
+    if let Some(detail) = call
+        .arguments
+        .get(super::stream::MALFORMED_ARGUMENTS_KEY)
+        .and_then(Value::as_str)
+        .map(str::to_string)
+    {
+        return Ok(PlannedCall::terminal(
+            call,
+            None,
+            ToolOutput::error(qcode_i18n::trp(
+                "tool.err.malformed_arguments",
+                &[detail.as_str()],
+            )),
+        ));
+    }
+
     let Some(tool) = ctx.tools.get(&call.name) else {
         // "unknown tool" and "that tool was dropped between turns" are
         // different problems with different fixes, and the model can only pick

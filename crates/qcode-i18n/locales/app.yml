@@ -2453,6 +2453,11 @@ tool:
     extra_writable:
       en: "[sandbox] extra_writable: %{0} is %{1}; narrow it to a subdirectory"
       zh-CN: "[sandbox] extra_writable：%{0} 是%{1}；请收窄到子目录"
+    # 模型给的参数连 JSON 都不是（截断、漏出模型自己的标记…）。这不是这一轮的
+    # 终点：引擎把这条回给模型，让它照着自己的错重发一次。
+    malformed_arguments:
+      en: "the arguments for this call were not valid JSON (%{0}); re-issue the call with valid JSON arguments"
+      zh-CN: "这次调用的参数不是合法 JSON（%{0}）；请用合法的 JSON 重新发起这次调用"
     sandbox:
       unsupported:
         en: "sandbox `%{0}` is not supported on this platform"

@@ -6,6 +6,18 @@ pub(crate) struct ToolCallBlock {
     pub(crate) arguments: Value,
 }
 
+/// 模型给的 `arguments` 不是合法 JSON 时，事件日志里记的参数占位。
+///
+/// `plan_call` 认这个键：直接回一条工具错误给模型（不审批、不看参数、不执行），
+/// 模型看到后自己重发。占位而不是丢弃，是因为「assistant 的 tool_calls 必须各
+/// 有一条 tool 结果跟着」——少一条，provider 会在之后每次请求都拒收这段历史。
+pub(crate) const MALFORMED_ARGUMENTS_KEY: &str = "__qcode_invalid_arguments";
+
+/// 把一条参数不合法的调用包成占位参数（值就是诊断串）。
+pub(crate) fn malformed_arguments(detail: &str) -> Value {
+    serde_json::json!({ MALFORMED_ARGUMENTS_KEY: detail })
+}
+
 pub(crate) struct Collected {
     pub(crate) blocks: Vec<ContentBlock>,
     pub(crate) usage: Usage,
@@ -196,6 +208,20 @@ pub(crate) async fn collect_once(
                     call_id,
                     name,
                     arguments,
+                });
+            }
+            // 模型写坏了参数：照样记成一次调用（占位参数），由 `plan_call` 回一条
+            // 工具错误让模型自己重发。这里不能当 provider 错误 —— 那会把整轮结束掉。
+            Ok(StreamEvent::ToolCallMalformed {
+                call_id,
+                name,
+                detail,
+            }) => {
+                started = true;
+                tool_blocks.push(ContentBlock::ToolCall {
+                    call_id,
+                    name,
+                    arguments: malformed_arguments(&detail),
                 });
             }
             Ok(StreamEvent::Usage(reported)) => usage = reported,

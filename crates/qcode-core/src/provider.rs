@@ -81,6 +81,17 @@ pub enum StreamEvent {
         name: String,
         arguments: Value,
     },
+    /// 模型给的 `arguments` 不是合法 JSON，连「把裸控制字符转义」这种自愈都救不
+    /// 回来（典型：流在半条命令处断了，还漏出了模型自己的标记）。
+    ///
+    /// 这不是 `ProviderError`：模型写坏参数是它的小失误，整轮不该因此结束。引擎
+    /// 把它记成一次工具调用并回一条工具错误，模型看到后自己重发。
+    ToolCallMalformed {
+        call_id: String,
+        name: String,
+        /// 解析失败的位置与原文片段，回给模型的那条错误里带上它。
+        detail: String,
+    },
     Usage(Usage),
     Ended {
         stop_reason: StopReason,

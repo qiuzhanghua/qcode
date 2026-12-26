@@ -830,3 +830,97 @@ async fn the_no_progress_stop_leaves_no_call_without_a_result() {
         "the call that never ran must not be left in the log"
     );
 }
+
+/// 模型把参数写坏到连 JSON 都不是（截断、漏出模型自己的标记）时，整轮**不该**
+/// 结束：引擎记一次调用、回一条工具错误，模型照着自己的错重发一次就继续了。
+///
+/// 2026-12-26 现场：deepseek-flash 两次把 `run_shell` 的参数写成没闭合的 JSON，
+/// 每次都是整轮 `turn failed`（协议错误），会话就断在那里。模型写坏参数是它的
+/// 小失误，不该由用户去重发。
+#[tokio::test]
+async fn a_malformed_tool_call_is_reported_back_and_the_turn_continues() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = SessionStore::new(dir.path().join("data"));
+    let (id, _) = store.create(&meta()).unwrap();
+
+    let malformed = vec![
+        StreamEvent::Started,
+        StreamEvent::ToolCallMalformed {
+            call_id: "call-bad".to_string(),
+            name: "fake".to_string(),
+            detail: "tool arguments for fake are not valid JSON: EOF while parsing an object"
+                .to_string(),
+        },
+        StreamEvent::Ended {
+            stop_reason: StopReason::ToolUse,
+        },
+    ];
+    let provider = MockProvider::scripted(vec![malformed, text_response("done")]);
+    let tools = ToolRegistry::new(vec![Arc::new(FakeTool)]);
+    let policy = Policy::default();
+
+    let outcome = run_turn(
+        TurnContext {
+            store: &store,
+            provider: &provider,
+            tools: &tools,
+            policy: &policy,
+            approver: &AutoApprove,
+            snapshots: None,
+            scheduler: None,
+            driver: qcode_core::scheduler::DriverStatus::Unknown,
+            questioner: None,
+        },
+        RunOptions {
+            session_id: &id,
+            model: "mock-1",
+            input: "go".to_string(),
+            cwd: dir.path().to_path_buf(),
+            max_turns: 4,
+            cancel: CancellationToken::new(),
+            pricing: None,
+            max_cost_usd: None,
+            on_delta: None,
+            context_window: None,
+            agents_md: None,
+            skills: None,
+            network: None,
+            attachments: Vec::new(),
+            inbox: None,
+            continuation: None,
+            scheduled: None,
+            goal_round: None,
+        },
+        |_| {},
+    )
+    .await
+    .expect("a malformed tool call must not fail the turn");
+
+    assert_eq!(outcome.text, "done");
+    assert_eq!(outcome.turns, 2, "the model got a second round to re-issue");
+
+    let events = store.load(&id).unwrap();
+    let result = events
+        .iter()
+        .find_map(|event| match &event.kind {
+            EventKind::ToolResult(result) if result.call_id == "call-bad" => Some(result.clone()),
+            _ => None,
+        })
+        .expect("the malformed call must still get a tool result");
+    assert_eq!(result.status, ToolStatus::Error);
+    assert!(
+        result.output.contains("not valid JSON"),
+        "the model must be told what was wrong: {}",
+        result.output
+    );
+    assert!(
+        events
+            .iter()
+            .all(|event| !matches!(&event.kind, EventKind::ApprovalDecided(_))),
+        "a payload that does not parse cannot be judged, so nothing is put up for approval"
+    );
+    assert!(matches!(
+        events.last().map(|event| &event.kind),
+        Some(EventKind::TurnEnded(ended)) if ended.status == TurnStatus::Completed
+    ));
+}

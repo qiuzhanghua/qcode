@@ -14,8 +14,19 @@
 //! [`tool_arguments_error`] embeds a bounded window around the error position
 //! in both the error and a `warn` log line, so the raw text that serde choked
 //! on is visible to whoever reads the log or the error.
+//!
+//! One failure shape is worth repairing rather than reporting:
+//! [`parse_tool_arguments`] escapes raw control characters that ended up inside
+//! a JSON string. A model that writes a multi-line script into a string value
+//! emits real newlines instead of `\n` — same content, invalid syntax. Escaping
+//! them changes nothing about what was said, so the call can go ahead. Anything
+//! else (a string that never closed, a stream cut mid-argument) is **not**
+//! repaired: closing an unterminated `command` would turn half a command into a
+//! whole one, and `rm -rf /tmp/foo` cut at `rm -rf /tmp` means something else.
 
+#[cfg(test)]
 use qcode_core::provider::ProviderError;
+use serde_json::Value;
 
 /// Half of the snippet window on each side of the error position, in
 /// characters. Bounded so a pathological payload cannot blow up the log line
@@ -23,13 +34,44 @@ use qcode_core::provider::ProviderError;
 /// what actually needs reading).
 const SNIPPET_HALF: usize = 200;
 
+/// Parse a model's `arguments` string, repairing the one shape that is safe to
+/// repair.
+///
+/// `Err` carries the diagnostic (position + snippet) for the message the model
+/// gets back — the caller turns it into `StreamEvent::ToolCallMalformed` rather
+/// than a `ProviderError`, because a malformed tool call is the model's slip,
+/// not the end of the turn.
+pub(crate) fn parse_tool_arguments(tool: &str, raw: &str) -> Result<Value, String> {
+    let err = match serde_json::from_str::<Value>(raw) {
+        Ok(value) => return Ok(value),
+        Err(err) => err,
+    };
+    if let Some(escaped) = escape_control_characters(raw)
+        && let Ok(value) = serde_json::from_str::<Value>(&escaped)
+    {
+        tracing::warn!(
+            tool = tool,
+            raw_len = raw.len(),
+            "tool arguments had raw control characters inside a string; escaped them and parsed",
+        );
+        return Ok(value);
+    }
+    Err(tool_arguments_detail(tool, raw, &err))
+}
+
 /// Build the `ProviderError::Protocol` for a tool-arguments parse failure,
 /// logging a diagnostic with the raw payload around the error position.
+#[cfg(test)]
 pub(crate) fn tool_arguments_error(
     tool: &str,
     raw: &str,
     err: &serde_json::Error,
 ) -> ProviderError {
+    ProviderError::Protocol(tool_arguments_detail(tool, raw, err))
+}
+
+/// The message (and the log line) for a payload serde cannot parse.
+fn tool_arguments_detail(tool: &str, raw: &str, err: &serde_json::Error) -> String {
     let position = byte_offset(raw, err.line(), err.column());
     let snippet = window_around(raw, position);
     tracing::warn!(
@@ -41,9 +83,54 @@ pub(crate) fn tool_arguments_error(
         snippet = %snippet,
         "tool arguments are not valid JSON",
     );
-    ProviderError::Protocol(format!(
-        "tool arguments for {tool} are not valid JSON: {err}; raw around the error: {snippet}"
-    ))
+    format!("tool arguments for {tool} are not valid JSON: {err}; raw around the error: {snippet}")
+}
+
+/// Escape the raw control characters that sit inside JSON string literals.
+///
+/// `{"command": "cat <<'PY'\n…\nPY"}` written with real newlines becomes the same
+/// value with `\n` escapes. Returns `None` when there is nothing to escape (so
+/// the caller reports the original error) or when the escaped text still does
+/// not parse — an unterminated string stays unterminated, which is exactly the
+/// case that must not be "fixed" by closing it.
+fn escape_control_characters(raw: &str) -> Option<String> {
+    let mut out = String::with_capacity(raw.len() + 16);
+    let mut changed = false;
+    let mut in_string = false;
+    let mut chars = raw.chars();
+    while let Some(ch) = chars.next() {
+        if !in_string {
+            if ch == '"' {
+                in_string = true;
+            }
+            out.push(ch);
+            continue;
+        }
+        match ch {
+            // 反斜杠后面的那个字符照抄：`\"` 不结束字符串，`\n` 也别再动。
+            '\\' => {
+                out.push(ch);
+                if let Some(next) = chars.next() {
+                    out.push(next);
+                }
+            }
+            '"' => {
+                in_string = false;
+                out.push(ch);
+            }
+            control if (control as u32) < 0x20 => {
+                changed = true;
+                match control {
+                    '\n' => out.push_str("\\n"),
+                    '\r' => out.push_str("\\r"),
+                    '\t' => out.push_str("\\t"),
+                    other => out.push_str(&format!("\\u{:04x}", other as u32)),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    changed.then_some(out)
 }
 
 /// Map serde's 1-based line/column back to a byte offset into `raw`.
@@ -98,6 +185,47 @@ fn window_around(raw: &str, position: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn raw_control_characters_inside_a_string_are_escaped() {
+        // 模型把多行脚本原样塞进字符串：真的换行，不是 `\n`。
+        let raw = "{\"command\": \"cat <<'PY'\nprint(1)\nPY\"}";
+        let value = parse_tool_arguments("run_shell", raw).expect("the repair must save it");
+        assert_eq!(value["command"], "cat <<'PY'\nprint(1)\nPY");
+    }
+
+    #[test]
+    fn a_truncated_payload_is_not_papered_over() {
+        // 字符串没闭合、括号没闭合：补全会让半条命令变成整条（`mv /tmp/a /tmp/b`
+        // 截到 `mv /tmp/a` 就是另一个意思），所以这条必须原样报错。
+        let raw = r#"{"command": "mv /tmp/a /tmp/b"#;
+        assert!(
+            escape_control_characters(raw).is_none(),
+            "there is nothing to escape here"
+        );
+        let detail = parse_tool_arguments("run_shell", raw).expect_err("must not be repaired");
+        assert!(detail.contains("not valid JSON"), "{detail}");
+    }
+
+    #[test]
+    fn an_already_escaped_payload_is_left_alone() {
+        let raw = r#"{"command": "a\nb"}"#;
+        let value = parse_tool_arguments("run_shell", raw).expect("valid JSON");
+        assert_eq!(value["command"], "a\nb");
+        assert!(
+            escape_control_characters(raw).is_none(),
+            "a valid payload must not be touched"
+        );
+    }
+
+    #[test]
+    fn escaping_that_still_does_not_parse_is_reported_unchanged() {
+        // 有裸换行，但结构本身也坏了（多一个逗号）：转义救不回来，报错仍然指向
+        // 原来的原文。
+        let raw = "{\"command\": \"a\nb\", }";
+        let detail = parse_tool_arguments("run_shell", raw).expect_err("still broken");
+        assert!(detail.contains("not valid JSON"), "{detail}");
+    }
 
     #[test]
     fn trailing_characters_show_the_extra_text() {

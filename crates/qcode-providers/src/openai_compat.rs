@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use tokio_stream::wrappers::ReceiverStream;
 use tokio_util::sync::CancellationToken;
 
-use crate::diagnose::tool_arguments_error;
+use crate::diagnose::parse_tool_arguments;
 use crate::sse::{SseDecoder, SseEvent};
 
 const DEFAULT_MAX_TOKENS: u64 = 393_216;
@@ -585,15 +585,20 @@ fn emit_tool_calls(
     out: &mut Vec<StreamEvent>,
 ) -> Result<(), ProviderError> {
     for (_, call) in std::mem::take(&mut state.tool_calls) {
-        let arguments: Value = serde_json::from_str(&call.arguments).map_err(|err| {
-            // i18n:keep 模型给的参数不合法，诊断给模型/排障看
-            tool_arguments_error(&call.name, &call.arguments, &err)
-        })?;
-        out.push(StreamEvent::ToolCallDone {
-            call_id: call.id,
-            name: call.name,
-            arguments,
-        });
+        match parse_tool_arguments(&call.name, &call.arguments) {
+            Ok(arguments) => out.push(StreamEvent::ToolCallDone {
+                call_id: call.id,
+                name: call.name,
+                arguments,
+            }),
+            // 模型写坏参数是它的小失误，不是这一轮的终点：发一个「参数不合法」
+            // 的调用让引擎回工具错误，模型自己重发（见 diagnose 模块文档）。
+            Err(detail) => out.push(StreamEvent::ToolCallMalformed {
+                call_id: call.id,
+                name: call.name,
+                detail,
+            }),
+        }
     }
     Ok(())
 }
@@ -772,6 +777,83 @@ mod tests {
             .expect("a completed tool call");
         assert_eq!(name, "read_file");
         assert_eq!(arguments["path"], "src/main.rs");
+        assert!(matches!(
+            events.last(),
+            Some(StreamEvent::Ended {
+                stop_reason: StopReason::ToolUse
+            })
+        ));
+    }
+
+    /// 一条 SSE 流：先给 name，再把 `raw` 整段当作一次 arguments delta 发出去。
+    ///
+    /// 用 `json!` 拼而不是手写字符串：模型给的参数本身就是 JSON 文本，手写要
+    /// 两层转义，写错了测试就在测别的东西。
+    fn tool_call_sse(name: &str, raw: &str) -> String {
+        let open = json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":name,"arguments":""}}]},"finish_reason":null}]});
+        let args = json!({"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments": raw}}]},"finish_reason":null}]});
+        let end = json!({"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]});
+        format!("data: {open}\n\ndata: {args}\n\ndata: {end}\n\ndata: [DONE]\n\n")
+    }
+
+    /// 模型把多行脚本原样塞进 JSON 字符串（真的换行而不是 `\n`）：内容没写错，
+    /// 只是写法不合法 —— 转义后照常执行，不打断这一轮。
+    #[test]
+    fn raw_newlines_inside_the_arguments_are_escaped_and_the_call_survives() {
+        let script = "cat <<'PY'\nprint(1)\nPY";
+        let raw = json!({"command": script, "timeout_secs": 300})
+            .to_string()
+            .replace(
+                // 把合法的 `\n` 换回模型实际发出来的裸换行。
+                "\\n", "\n",
+            );
+        assert!(raw.contains('\n') && !raw.contains("\\n"), "{raw}");
+
+        let events = collect(&tool_call_sse("run_shell", &raw));
+        let (name, arguments) = events
+            .iter()
+            .find_map(|event| match event {
+                StreamEvent::ToolCallDone {
+                    name, arguments, ..
+                } => Some((name.clone(), arguments.clone())),
+                _ => None,
+            })
+            .expect("the call must survive the repair");
+        assert_eq!(name, "run_shell");
+        assert_eq!(arguments["command"], script);
+        assert_eq!(arguments["timeout_secs"], 300);
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::ToolCallMalformed { .. })),
+            "a payload the repair fixed must not be reported as malformed"
+        );
+    }
+
+    /// 现场抄下来的那一次（2026-12-26 00:12）：字符串没闭合，尾部漏出了模型自己
+    /// 的标记。**不能**补全 —— 补出来的 `command` 可能是半条命令。改成发一个
+    /// 「参数不合法」的调用，让引擎回工具错误、模型自己重发。
+    #[test]
+    fn a_truncated_argument_payload_becomes_a_malformed_call_not_a_dead_turn() {
+        let raw = r#"{"command": "ls", "timeout_secs": 300, "full_access</｜｜DSML｜｜ parameter>"#;
+        let events = collect(&tool_call_sse("run_shell", raw));
+
+        let detail = events
+            .iter()
+            .find_map(|event| match event {
+                StreamEvent::ToolCallMalformed { name, detail, .. } if name == "run_shell" => {
+                    Some(detail.clone())
+                }
+                _ => None,
+            })
+            .expect("a malformed call must be surfaced, not swallowed");
+        assert!(detail.contains("not valid JSON"), "{detail}");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::ToolCallDone { .. })),
+            "a call with unparseable arguments must not be handed to a tool"
+        );
         assert!(matches!(
             events.last(),
             Some(StreamEvent::Ended {
