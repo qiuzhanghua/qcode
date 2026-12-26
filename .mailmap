@@ -7,3 +7,8 @@
 # q <q@local> 不是第三个人：某个未配置 git 身份的会话（2026-11-11，AI 代理）直接
 # commit，git 用「用户名@主机名」兜底生成了这个身份。见 3fd3abf。
 qiuzhanghua <qiuzhanghua@icloud.com> q <q@local>
+
+# zhangqy <zhangqy@mail.taiji.com.cn> 是同一个人在公司的提交身份（工作邮箱、白天；
+# qiuzhanghua@icloud.com 是个人邮箱、多在晚上）。两个身份的提交日期互补而不是并行，
+# 2026-12-22 那天尤其明显：zhangqy 10:18–16:21，qiuzhanghua 20:39 起。
+qiuzhanghua <qiuzhanghua@icloud.com> zhangqy <zhangqy@mail.taiji.com.cn>
