@@ -51,6 +51,18 @@ fn flat_model_rows(
     flat
 }
 
+/// 提问卡的答案输入框：自由文本题与「其他」行共用同一份样式。
+///
+/// 无边框、无白底（下边框由外层画）。字号取选项那一号（14，同
+/// `options_text.size(14.0)`）：组件默认的 `text_sm` 是 0.875rem，而本应用从不设
+/// rem，等于固定的 14px、不跟全局字号轴走；写成 `sp` 之后才和其它文字一起缩放。
+fn question_answer_textarea(state: &QuestionInputState) -> impl IntoElement {
+    Textarea::new(&state.input)
+        .bordered(false)
+        .appearance(false)
+        .text_size(sp(14.0))
+}
+
 impl Shell {
     /// Provider/Model 选择弹层：顶部搜索框实时过滤模型（仅匹配模型名，
     /// 大小写不敏感），列表最多显示 10 行、超出出现纵向滚动条，保留
@@ -802,12 +814,8 @@ impl Shell {
                     .border_b_1()
                     .border_color(cx.theme().border)
                     // appearance(false)：去掉输入框自己的白底，否则悬浮时
-                    // 外层「其他」单元的灰色会被它盖住。
-                    .child(
-                        Textarea::new(&state.input)
-                            .bordered(false)
-                            .appearance(false),
-                    ),
+                    // 外层「其他」单元的灰色会被它盖住（见 question_answer_textarea）。
+                    .child(question_answer_textarea(state)),
             )
             .into_any_element()
     }
@@ -2306,13 +2314,7 @@ impl Shell {
                                                             .border_b_1()
                                                             .border_color(border)
                                                             .when_some(state_input, |this, state| {
-                                                                this.child(
-                                                                    Textarea::new(&state.input)
-                                                                        .bordered(false)
-                                                                        // appearance(false)：不画
-                                                                        // 白底，悬浮灰才能透过来。
-                                                                        .appearance(false),
-                                                                )
+                                                                this.child(question_answer_textarea(state))
                                                             }),
                                                     )
                                             }),
