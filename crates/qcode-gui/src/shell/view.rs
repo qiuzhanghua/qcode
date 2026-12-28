@@ -670,9 +670,11 @@ impl Shell {
         #[cfg(target_os = "windows")]
         let hwnd = settings_hwnd;
         cx.spawn(async move |shell, cx| match result.await {
-            Ok((handle, _view)) => {
+            Ok((handle, view)) => {
                 let _ = shell.update(cx, |shell, cx| {
                     shell.settings_window = Some(handle);
+                    // 退出前要它刷掉还没落盘的输入（见 `Shell::quit_now`）。
+                    shell.settings_view = Some(view.downgrade());
                     #[cfg(target_os = "windows")]
                     {
                         shell.settings_hwnd = hwnd.get();

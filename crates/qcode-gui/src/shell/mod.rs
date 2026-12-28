@@ -40,6 +40,12 @@ pub enum SidebarSection {
 /// 这里只做「配置读不到」时的兜底。
 pub(crate) const DEFAULT_MAX_MESSAGES: u32 = 100;
 
+/// 配置写完到开始重建之间的静默窗口。
+///
+/// 开关动画约 150~200ms：窗口取 300ms，重建就落在动画结束之后，不会再把
+/// 动画冻在中间；连拨多个开关也只重建一次（每次变化把窗口起点往后推）。
+const CONFIG_REBUILD_DEBOUNCE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// 关于弹窗的展示数据：打开时读一次 config 缓存（渲染时不再做文件系统调用）。
 pub(crate) struct AboutSummary {
     pub(crate) version: String,
@@ -328,6 +334,13 @@ pub(crate) struct Shell {
     /// Last seen config mtime: a change means Settings was saved, and the
     /// backend has to be rebuilt so the new provider takes effect.
     pub(crate) config_mtime: Option<std::time::SystemTime>,
+    /// 上次读到的配置文本：配置变化时用它判断「内核相关的键有没有变」
+    /// （`qcode_kernel::config::rebuild_relevant_change`）。
+    pub(crate) config_doc: Option<String>,
+    /// 有内核相关改动待重建时的静默窗口起点；`None` = 没有待办。
+    pub(crate) config_dirty_since: Option<std::time::Instant>,
+    /// 这次待重建已经提示过（运行中连拨开关只提示一次）。
+    pub(crate) config_dirty_notified: bool,
     /// The first check only records the baseline. It cannot compare against
     /// `config_mtime`, because a missing file is `None` and the first save then
     /// looks like the baseline again, swallowing the one change that matters.
@@ -340,6 +353,8 @@ pub(crate) struct Shell {
     /// 已打开的设置窗口句柄：重复点「设置」只复用这一个窗口（被遮挡/最小化
     /// 时调到最上层），不再叠加新窗口。
     pub(crate) settings_window: Option<gpui_kit::AnyWindowHandle>,
+    /// 设置窗口的弱引用：退出前要它把还没落盘的输入刷掉（见 `quit_now`）。
+    pub(crate) settings_view: Option<gpui_kit::WeakEntity<crate::setup::SetupView>>,
     /// 设置窗口的原生 HWND（仅 Windows 设置）：置顶直接用原生 API，不经过
     /// GPUI 窗口 update，避开跨窗口 update 期间同步 WM_* 输入派发的双重借用。
     /// 其它平台保持 `None`，也就没人读它。
@@ -666,9 +681,13 @@ impl Shell {
             conversation_limit_dismissed_tasks,
             conversation_message_limit,
             config_mtime: config_mtime_of(&config_path),
+            config_doc: std::fs::read_to_string(&config_path).ok(),
+            config_dirty_since: None,
+            config_dirty_notified: false,
             config_watch_armed: false,
             pending_backend: None,
             settings_window: None,
+            settings_view: None,
             settings_hwnd: None,
             tj_login_pending: false,
             // 凭证卡片的第一次检查在窗口起来之后（`run.rs` 建好 Shell 就调
@@ -698,7 +717,7 @@ impl Shell {
             cx.notify();
             return;
         }
-        cx.quit();
+        self.quit_now(cx);
     }
 
     pub(crate) fn cancel_quit(&mut self, cx: &mut Context<Self>) {
@@ -714,7 +733,7 @@ impl Shell {
     pub(crate) fn confirm_quit(&mut self, cx: &mut Context<Self>) {
         self.pending_quit = false;
         if !self.any_turn_running() {
-            cx.quit();
+            self.quit_now(cx);
             return;
         }
         self.backend.cancel_all();
@@ -742,7 +761,7 @@ impl Shell {
             let _ = this.update(cx, |shell, cx| {
                 if shell.quitting {
                     shell.quitting = false;
-                    cx.quit();
+                    shell.quit_now(cx);
                 }
             });
         })
@@ -1101,11 +1120,14 @@ impl Shell {
             // Tail mode keeps the view pinned unless the user scrolled away.
             cx.notify();
         }
-        // A settings change waits for every session to be idle (§7): a rebuild
-        // swaps the engine out from under whichever turn is live, so the last
-        // turn back is the moment to do it.
-        if self.pending_rebuild && !self.any_turn_running() {
+        // 设置窗口开着时不重建：那正是用户在连点开关的时候，而重建（在 UI 线程
+        // 上组装内核）会把点击卡住。改动的静默窗口照常走，等设置窗关掉、这道门放
+        // 行之后才补这一次重建。换引擎必须在空闲时（§7）：重建会把引擎从活着的
+        // turn 底下换走，所以最后一个 turn 回来才是时机。
+        if self.pending_rebuild && !self.any_turn_running() && !self.settings_window_open(cx) {
             self.pending_rebuild = false;
+            self.config_dirty_since = None;
+            self.config_dirty_notified = false;
             self.apply_config_change(cx);
         }
         // Quitting waits for the turns we just cancelled (§6): a turn that has
@@ -1114,7 +1136,7 @@ impl Shell {
         // hard kill needs no recovery.
         if self.quitting && !self.any_turn_running() {
             self.quitting = false;
-            cx.quit();
+            self.quit_now(cx);
         }
     }
 
@@ -1426,20 +1448,66 @@ impl Shell {
             cx.notify();
             return;
         }
+        // 只有内核真的会读的键变了才值得重建：`[ui]`、`agent.max_messages` 这些
+        // shell 自己读的键改了不该触发一次全量 assemble（那一步会重连 MCP、扫
+        // 技能目录、起 egress，全在 UI 线程上）。
+        let text = std::fs::read_to_string(&self.config_path).ok();
+        let kernel_relevant = match (&self.config_doc, &text) {
+            (Some(old), Some(new)) => qcode_kernel::config::rebuild_relevant_change(old, new),
+            // 读不到当前文本（被删了 / 权限）就当变了：宁可多重建一次。
+            _ => true,
+        };
+        if let Some(text) = text {
+            self.config_doc = Some(text);
+        }
+        if !kernel_relevant {
+            cx.notify();
+            return;
+        }
+        // 静默窗口：连拨多个开关只重建一次，也让重建落在开关动画（约 150~200ms）
+        // 之后，不再把动画冻在中间。标志位在 `poll` 里兑现。
+        self.pending_rebuild = true;
+        self.config_dirty_since = Some(std::time::Instant::now());
         // 换 backend 等于换一条引擎任务：在跑的 turn 不会跟着过去。等所有会话
         // 都回到 Idle 再重建（§7）——以前是直接打断当前 turn，并行之后那样会
-        // 把别的任务的输出一起掐掉。标志位在 `poll` 里兑现。
-        if self.any_turn_running() {
-            self.pending_rebuild = true;
+        // 把别的任务的输出一起掐掉。
+        if self.any_turn_running() && !self.config_dirty_notified {
+            self.config_dirty_notified = true;
             self.set_notice(
                 qcode_i18n::tr("gui.notice.settings_pending_all_idle").to_string(),
                 false,
                 cx,
             );
             cx.notify();
-            return;
         }
-        self.apply_config_change(cx);
+    }
+
+    /// 静默窗口是否已过：配置改动之后至少安静 `CONFIG_REBUILD_DEBOUNCE`，才真的
+    /// 重建。没有待办（`config_dirty_since == None`）也算到点。
+    fn config_rebuild_due(&self, now: std::time::Instant) -> bool {
+        rebuild_window_passed(self.config_dirty_since, now)
+    }
+
+    /// 设置窗口是否还开着。开着的时候不重建：用户正在连点开关，而重建是在 UI
+    /// 线程上组装内核，会把点击卡住。关掉之后 `poll` 的门就放行，补一次重建。
+    fn settings_window_open(&self, cx: &gpui_kit::App) -> bool {
+        self.settings_window
+            .is_some_and(|handle| cx.windows().contains(&handle))
+    }
+
+    /// 退出前的统一收口：先把设置窗里还没落盘的那一笔写掉，再退出。
+    ///
+    /// 文本/数字输入是 debounce 写盘的，而应用退出（托盘「退出」、全部回合收口）
+    /// 不经过设置窗的 `on_window_should_close`，不刷一次就会丢掉最后几百毫秒的
+    /// 输入。`prepare_to_close` 走同步写盘；它返回 false 也照样退出——那是「写
+    /// 失败」，不该把用户困在退不出去的窗口里。
+    fn quit_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.settings_view.take() {
+            let _ = view.update(cx, |view, cx| {
+                view.prepare_to_close(cx);
+            });
+        }
+        cx.quit();
     }
 
     /// 重建引擎并重新挂上屏上的会话。调用前必须没有 turn 在跑（§7）。
@@ -1507,11 +1575,16 @@ impl Shell {
             cx.notify();
             return;
         }
-        if !self.pending_rebuild {
+        if !self.pending_rebuild
+            || !self.config_rebuild_due(std::time::Instant::now())
+            || self.settings_window_open(cx)
+        {
             return;
         }
-        // 重建还没组装（被推迟时只是打了标记）：现在空闲，补跑一次。
+        // 重建还没组装（被推迟时只是打了标记）：空闲且静默窗口已过，补跑一次。
         self.pending_rebuild = false;
+        self.config_dirty_since = None;
+        self.config_dirty_notified = false;
         let Some(rebuild) = self.backend.rebuild_hook() else {
             return;
         };
@@ -1712,5 +1785,36 @@ impl Shell {
     /// 让配置同步、端点探测这类同步工作离开每帧渲染路径。
     pub(crate) fn refresh_model_groups(&mut self) {
         self.model_groups = crate::provider_models(&self.config_path);
+    }
+}
+
+/// 静默窗口是否已过：`dirty_since` 是最近一次内核相关配置改动的时刻。
+///
+/// 纯函数，方便单测（`Shell` 本身要窗口才能造）。`None`（没有待办）也算到点。
+fn rebuild_window_passed(dirty_since: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    dirty_since.is_none_or(|since| now.duration_since(since) >= CONFIG_REBUILD_DEBOUNCE)
+}
+
+#[cfg(test)]
+mod tests {
+    // 显式 import：`use super::*` 会把 gpui 的 `test` 宏拉进来（`setup/mod.rs`
+    // 顶部记过这条坑）。
+    use super::{CONFIG_REBUILD_DEBOUNCE, rebuild_window_passed};
+    use std::time::{Duration, Instant};
+
+    /// 静默窗口没过就不重建，过了才重建；没有待办时直接算到点。
+    #[test]
+    fn rebuild_window_waits_for_the_debounce() {
+        let now = Instant::now();
+        assert!(rebuild_window_passed(None, now));
+        assert!(!rebuild_window_passed(Some(now), now));
+        assert!(!rebuild_window_passed(
+            Some(now - CONFIG_REBUILD_DEBOUNCE / 2),
+            now
+        ));
+        assert!(rebuild_window_passed(
+            Some(now - CONFIG_REBUILD_DEBOUNCE - Duration::from_millis(1)),
+            now
+        ));
     }
 }

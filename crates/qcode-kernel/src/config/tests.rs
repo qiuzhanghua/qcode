@@ -2653,3 +2653,37 @@ fn settle_default_provider_ignores_model_less_stray_rows() {
         Some("deepseek-v4-flash-ga-260731")
     );
 }
+
+/// 只有内核真的会读的键变了才需要重新 assemble（GUI 主窗口据此跳过重建）。
+#[test]
+fn rebuild_relevant_change_ignores_shell_only_keys() {
+    use super::rebuild_relevant_change;
+
+    let base = "[ui]\nbusy_delivery = 'queue'\nlanguage = 'auto'\n[agent]\nmax_messages = 100\nmax_turns = 8\n";
+
+    // 文本没变。
+    assert!(!rebuild_relevant_change(base, base));
+    // shell 自己读的键：不重建。
+    assert!(!rebuild_relevant_change(
+        base,
+        &base.replace("queue", "steer")
+    ));
+    assert!(!rebuild_relevant_change(base, &base.replace("auto", "en")));
+    assert!(!rebuild_relevant_change(base, &base.replace("100", "50")));
+    // 内核会读的键：要重建。
+    assert!(rebuild_relevant_change(
+        base,
+        &base.replace("max_turns = 8", "max_turns = 16")
+    ));
+    assert!(rebuild_relevant_change(
+        "[skills]\nenabled = true\n",
+        "[skills]\nenabled = false\n"
+    ));
+    assert!(rebuild_relevant_change(
+        "[providers.deepseek]\nbase_url = 'https://a.example'\n",
+        "[providers.deepseek]\nbase_url = 'https://b.example'\n"
+    ));
+    // 解析不了就当变了（保守）。
+    assert!(rebuild_relevant_change(base, "this is not toml"));
+    assert!(rebuild_relevant_change("not toml either", base));
+}

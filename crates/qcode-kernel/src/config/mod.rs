@@ -1501,3 +1501,63 @@ fn command_source(argv: &[String]) -> String {
         .map(|program| format!("command {program}"))
         .unwrap_or_else(|| "command".to_string())
 }
+
+/// 两次配置文件文本之间，是否有「内核相关」的键变了。
+///
+/// GUI 主窗口据此决定要不要重新 `assemble` 内核：那一步会重新连 MCP、扫技能
+/// 目录、起 egress，全在 UI 线程上跑，所以只有内核真的会读的键变了才值得重来。
+/// 忽略的键（改了不需要重建）：
+/// - `ui.*`：`busy_delivery` 由 shell 直读，`language` 只在重启后生效；
+/// - `agent.max_messages`：只给 GUI 的长对话提醒卡用，引擎不读；
+/// - `log.level`：进程启动时定；
+/// - `version` / `_version`：schema 标记。
+///
+/// 默认是「要重建」：以后新增的键不会被漏掉。两份文本任一解析失败也返回
+/// `true` —— 宁可多重建一次，也不能让改动静默不生效。
+pub fn rebuild_relevant_change(old_text: &str, new_text: &str) -> bool {
+    if old_text == new_text {
+        return false;
+    }
+    let (Ok(old), Ok(new)) = (
+        old_text.parse::<toml::Table>(),
+        new_text.parse::<toml::Table>(),
+    ) else {
+        return true;
+    };
+    kernel_paths(&old) != kernel_paths(&new)
+}
+
+/// 把文档展平成「点分路径 → 值」，并去掉 shell 自己读的那几个键。
+fn kernel_paths(table: &toml::Table) -> std::collections::BTreeMap<String, toml::Value> {
+    let mut out = std::collections::BTreeMap::new();
+    flatten_table(table, "", &mut out);
+    out.retain(|path, _| !is_shell_only_key(path));
+    out
+}
+
+fn flatten_table(
+    table: &toml::Table,
+    prefix: &str,
+    out: &mut std::collections::BTreeMap<String, toml::Value>,
+) {
+    for (key, value) in table {
+        let path = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            toml::Value::Table(child) => flatten_table(child, &path, out),
+            other => {
+                out.insert(path, other.clone());
+            }
+        }
+    }
+}
+
+fn is_shell_only_key(path: &str) -> bool {
+    matches!(
+        path,
+        "version" | "_version" | "log.level" | "agent.max_messages"
+    ) || path.starts_with("ui.")
+}
