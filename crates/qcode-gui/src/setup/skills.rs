@@ -4,14 +4,16 @@
 //! Three things live here rather than in `render.rs`, because all three are//! about *state*, not layout: which index the rows come from (§2), what a
 //! switch writes (§4/§5), and which skill the dialog has open (§7).
 //!
-//! The list is deliberately not a `forms::TABLES` table: that path is a paged
-//! grid of input cells, and this page wants "scroll to the bottom" over
-//! read-only rows.
+//! The list is deliberately not a `forms::TABLES` table: that path is a grid of
+//! input cells, while this page wants read-only rows with a pager of its own
+//! ([`SKILLS_PAGE_SIZE`] rows a page, [`skill_page_window`] for the numbers).
 
 use std::sync::Arc;
 
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::Button;
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::text::TextView;
 // `*` re-exports `gpui_macros::test`; see the warning on `setup::mod`'s imports.
@@ -21,6 +23,38 @@ use qcode_tools::skills::{Skill, SkillIndex, SkillSummary};
 use std::path::PathBuf;
 
 use super::{AutoSaveKind, SetupView};
+
+/// How many skills one page of the list shows.
+pub(crate) const SKILLS_PAGE_SIZE: usize = 5;
+/// How many page numbers the pager may list; past that the window slides (see
+/// [`skill_page_window`]).
+pub(crate) const SKILLS_PAGE_WINDOW: usize = 10;
+
+/// Page count of the skill list: never zero, so the pager always has a page to
+/// name — before anything is discovered too.
+pub(crate) fn skill_page_count(rows: usize) -> usize {
+    rows.div_ceil(SKILLS_PAGE_SIZE).max(1)
+}
+
+/// Which consecutive page numbers the pager lists.
+///
+/// With at most [`SKILLS_PAGE_WINDOW`] pages there is nothing to slide: every
+/// page is listed. Past that the window stays that wide and slides so the
+/// current page sits in its middle (`current` minus half a window), then is
+/// clamped into `1..=total`: with 20 pages, pages 1-6 all show 1-10, page 7
+/// shows 2-11, and the last four (17-20) show 11-20. Both ends stay reachable
+/// and the current page is never pushed out to an edge.
+pub(crate) fn skill_page_window(current: usize, total: usize) -> std::ops::RangeInclusive<usize> {
+    let total = total.max(1);
+    if total <= SKILLS_PAGE_WINDOW {
+        return 1..=total;
+    }
+    let last_start = total - SKILLS_PAGE_WINDOW + 1;
+    let start = current
+        .saturating_sub(SKILLS_PAGE_WINDOW / 2)
+        .clamp(1, last_start);
+    start..=(start + SKILLS_PAGE_WINDOW - 1)
+}
 
 /// The skill whose content dialog is open.
 ///
@@ -283,22 +317,19 @@ impl SetupView {
             }
             card = card.child(empty);
         } else {
-            // The list scrolls itself instead of pushing the three settings
-            // fields above it off the page. `.id()` is load-bearing:
-            // `overflow_y_scroll` needs a stateful element.
-            let mut list = div()
-                .id("skills-list-scroll")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .w_full()
-                .min_w_0()
-                .when(self.skill_rows.len() > 8, |this| {
-                    this.max_h(px(360.0)).overflow_y_scroll()
-                });
-            for row in self.skill_rows.clone() {
-                list = list.child(self.render_skill_row(&row, cx));
+            // One page of rows with a pager under it. The list used to scroll
+            // inside itself, which hid how many skills there were and let it
+            // push the three settings fields above it around.
+            let total_pages = skill_page_count(self.skill_rows.len());
+            let page = self.skill_page.clamp(1, total_pages);
+            self.skill_page = page;
+            let start = (page - 1) * SKILLS_PAGE_SIZE;
+            let end = (start + SKILLS_PAGE_SIZE).min(self.skill_rows.len());
+            let mut list = div().flex().flex_col().gap_1().w_full().min_w_0();
+            for row in &self.skill_rows[start..end] {
+                list = list.child(self.render_skill_row(row, cx));
             }
+            let pager = (total_pages > 1).then(|| self.render_skill_pager(page, total_pages, cx));
             card = card.child(
                 div()
                     .border_t_1()
@@ -306,7 +337,8 @@ impl SetupView {
                     .pt_2()
                     .w_full()
                     .min_w_0()
-                    .child(list),
+                    .child(list)
+                    .children(pager),
             );
         }
 
@@ -359,6 +391,75 @@ impl SetupView {
         }
 
         card.into_any_element()
+    }
+
+    /// The pager under the list: ‹, the page numbers of the window, ›. Not
+    /// rendered at all when everything fits on one page.
+    fn render_skill_pager(
+        &self,
+        page: usize,
+        total_pages: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut pager = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_center()
+            .gap_1()
+            .pt_2()
+            .w_full()
+            .child(
+                Button::new("skills-page-prev")
+                    .ghost()
+                    .compact()
+                    .label("‹")
+                    .accessibility_label(qcode_i18n::tr("gui.skills.pager.prev"))
+                    .disabled(page <= 1)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        let previous = this.skill_page.saturating_sub(1);
+                        this.goto_skill_page(previous, cx);
+                    })),
+            );
+        for number in skill_page_window(page, total_pages) {
+            let selected = number == page;
+            pager = pager.child(
+                Button::new(format!("skills-page-{number}"))
+                    .compact()
+                    .when(selected, |button| button.outline())
+                    .when(!selected, |button| button.ghost())
+                    .label(number.to_string())
+                    .aria_selected(selected)
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.goto_skill_page(number, cx);
+                    })),
+            );
+        }
+        pager
+            .child(
+                Button::new("skills-page-next")
+                    .ghost()
+                    .compact()
+                    .label("›")
+                    .accessibility_label(qcode_i18n::tr("gui.skills.pager.next"))
+                    .disabled(page >= total_pages)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        let next = this.skill_page.saturating_add(1);
+                        this.goto_skill_page(next, cx);
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// Turn to `page` (1-based). Out-of-range values are clamped, so the arrows
+    /// never have to know the page count.
+    fn goto_skill_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let total = skill_page_count(self.skill_rows.len());
+        let page = page.clamp(1, total);
+        if self.skill_page != page {
+            self.skill_page = page;
+            cx.notify();
+        }
     }
 
     /// One row: switch, identity, and (for a local skill) where it lives.

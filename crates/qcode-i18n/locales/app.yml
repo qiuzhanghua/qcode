@@ -2347,6 +2347,14 @@ gui:
     clear_stale:
       en: "Clean up"
       zh-CN: "清理"
+    # 技能列表页码条：首尾两个箭头按钮的无障碍文案（可见内容就是左右箭头本身）。
+    pager:
+      prev:
+        en: "Previous page"
+        zh-CN: "上一页"
+      next:
+        en: "Next page"
+        zh-CN: "下一页"
     dialog:
       copy:
         en: "Copy"

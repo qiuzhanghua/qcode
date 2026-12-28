@@ -252,6 +252,8 @@ pub struct SetupView {
     /// Rows for the list, rebuilt when the index revision moves.
     skill_rows: Vec<SkillSummary>,
     skill_rows_revision: u64,
+    /// Which page of the 技能 list is showing (1-based; clamped on render).
+    skill_page: usize,
     /// `[skills] disabled` entries that match nothing discovered.
     stale_skill_keys: Vec<String>,
     /// The content dialog (ADR-0110 §7).
@@ -542,6 +544,7 @@ impl SetupView {
             skills_live,
             skill_rows: Vec::new(),
             skill_rows_revision: u64::MAX,
+            skill_page: 1,
             stale_skill_keys: Vec::new(),
             open_skill: None,
             template_manager: None,

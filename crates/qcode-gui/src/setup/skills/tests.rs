@@ -6,7 +6,10 @@
 //! `proptest ^1.12` the mirror does not carry). Splitting the decision out from
 //! the `Context::notify` around it is what makes the behaviour checkable at all.
 
-use super::{SkillSummary, stale_disabled, toggle_disabled};
+use super::{
+    SKILLS_PAGE_WINDOW, SkillSummary, skill_page_count, skill_page_window, stale_disabled,
+    toggle_disabled,
+};
 
 fn row(key: &str, name: &str) -> SkillSummary {
     SkillSummary {
@@ -113,4 +116,59 @@ fn a_qualified_entry_does_not_match_a_different_origin() {
         ["mcp:github:report"],
         "the served one is gone; its entry is stale, the local row is another skill"
     );
+}
+
+/// 页码窗口：页数不超过 10 就全列；超过时窗口固定 10 个，选中页尽量居中。
+/// 20 页时第 1~6 页都看 1-10，第 7 页滑到 2-11，最后四页看 11-20。
+#[test]
+fn the_page_window_keeps_the_current_page_in_the_middle() {
+    assert_eq!(skill_page_window(1, 1), 1..=1);
+    assert_eq!(skill_page_window(1, 10), 1..=10);
+    assert_eq!(
+        skill_page_window(4, 3),
+        1..=3,
+        "越界的 current 不该撑破窗口"
+    );
+    for current in 1..=6 {
+        assert_eq!(skill_page_window(current, 20), 1..=10, "current={current}");
+    }
+    assert_eq!(skill_page_window(7, 20), 2..=11);
+    assert_eq!(skill_page_window(10, 20), 5..=14);
+    assert_eq!(skill_page_window(11, 20), 6..=15);
+    for current in 17..=20 {
+        assert_eq!(skill_page_window(current, 20), 11..=20, "current={current}");
+    }
+}
+
+/// 页数向上取整，且永远至少一页：空列表也要让页码条有个数可数。
+#[test]
+fn the_page_count_rounds_up_and_never_reaches_zero() {
+    assert_eq!(skill_page_count(0), 1);
+    assert_eq!(skill_page_count(1), 1);
+    assert_eq!(skill_page_count(5), 1);
+    assert_eq!(skill_page_count(6), 2);
+    assert_eq!(skill_page_count(100), 20);
+}
+
+/// 窗口的硬约束：宽度恒为上限、一定含当前页、一定落在 `1..=total` 内。
+#[test]
+fn the_page_window_always_fits_the_list() {
+    for total in 11..=40 {
+        for current in 1..=total {
+            let window = skill_page_window(current, total);
+            assert_eq!(
+                window.clone().count(),
+                SKILLS_PAGE_WINDOW,
+                "total={total} current={current} window={window:?}"
+            );
+            assert!(
+                window.contains(&current),
+                "total={total} current={current} window={window:?}"
+            );
+            assert!(
+                *window.start() >= 1 && *window.end() <= total,
+                "total={total} current={current} window={window:?}"
+            );
+        }
+    }
 }
