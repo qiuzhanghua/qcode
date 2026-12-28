@@ -5,19 +5,13 @@ use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Textarea;
 use gpui_kit::component::popover::Popover;
-use gpui_kit::component::text::markdown_ast;
-use gpui_kit::component::text::{
-    InlineElement, InlineRenderContext, MarkdownExtensions, MarkdownNode, MarkdownParseContext,
-    MarkdownPlugin,
-};
 
-/// A small circular "?" glyph drawn by hand (a bordered circle with a "?"
-/// inside). The Button component enforces a minimum size too large for this
-/// affordance, so the trigger is a stateful div wrapped in a [`Selectable`]
-/// — the contract the [`Popover`] trigger requires.
-struct HelpCircle(Stateful<Div>);
+/// The hoverable field label that triggers the help popover. A plain
+/// stateful div is not [`Selectable`], which is the contract [`Popover`]
+/// triggers require, so it is wrapped here.
+struct HelpTrigger(Stateful<Div>);
 
-impl Selectable for HelpCircle {
+impl Selectable for HelpTrigger {
     fn selected(self, _selected: bool) -> Self {
         self
     }
@@ -27,7 +21,7 @@ impl Selectable for HelpCircle {
     }
 }
 
-impl IntoElement for HelpCircle {
+impl IntoElement for HelpTrigger {
     type Element = <Stateful<Div> as IntoElement>::Element;
 
     fn into_element(self) -> Self::Element {
@@ -678,107 +672,15 @@ fn group_heading(title: impl Into<gpui::SharedString>) -> Div {
         .child(title.into())
 }
 
-/// 行内问号圆圈携带的数据：哪个键（hover_help 的键）与它的帮助文本。
-struct HelpInlineData {
-    key: String,
-    /// 已经翻译好的帮助文本（节点在构造时就译好，渲染阶段只读它）。
-    help: std::borrow::Cow<'static, str>,
-}
-
-/// 该节点是否是 `<qc-help/>` 行内 HTML 标记（独立函数便于直接测试）。
-pub(super) fn is_help_marker(node: &markdown_ast::Node) -> bool {
-    matches!(
-        node,
-        markdown_ast::Node::Html(html) if html.value == "<qc-help/>"
-    )
-}
-
-/// 把 `<qc-help/>` 行内 HTML 标记替换为悬浮提示圆圈（MarkdownPlugin）。
-///
-/// 为什么走 markdown 行内元素管线：普通 div 布局做不到「圆圈跟在换行标签
-/// 最后一个字后面」——换行的文本盒占满整列，圆圈作为兄弟元素只能对齐盒子
-/// 右缘。把圆圈做成文本行内元素（InlineElement）后它随文字一起换行，
-/// 永远停在最后一个字符后面。
-struct HelpInlinePlugin {
-    entity: Entity<SetupView>,
-    key: String,
-    /// 帮助文本的**译文 key**（`gui.setup.spec.<path>.help`）。在这里翻译而不是
-    /// 在数据表里存英文原文：数据表是 `const`，译不了语言。
-    help: &'static str,
-}
-
-impl MarkdownPlugin for HelpInlinePlugin {
-    fn name(&self) -> &str {
-        "qc-help"
-    }
-
-    fn parse(
-        &self,
-        node: &markdown_ast::Node,
-        _cx: &MarkdownParseContext<'_>,
-    ) -> Option<MarkdownNode> {
-        // 标签文案里不可能出现 `<qc-help/>`，匹配它是安全的。解析在后台任务
-        // 上运行，不能碰 Window/App，只用节点值判断。
-        if is_help_marker(node) {
-            Some(MarkdownNode::new(
-                "qc-help",
-                HelpInlineData {
-                    key: self.key.clone(),
-                    help: qcode_i18n::tr(self.help),
-                },
-            ))
-        } else {
-            None
-        }
-    }
-
-    fn render_inline(
-        &self,
-        node: &MarkdownNode,
-        context: &InlineRenderContext,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> Option<InlineElement> {
-        let data = node.data::<HelpInlineData>()?;
-        let theme = cx.theme();
-        let open = self.entity.read(cx).hover_help.as_deref() == Some(data.key.as_str());
-        let popover = help_popover(
-            self.entity.clone(),
-            data.key.clone(),
-            data.help.clone(),
-            open,
-            theme.muted_foreground,
-            theme.border,
-        );
-        let circle = InlineElement::new(popover.into_any_element());
-        // 默认对齐把元素底边贴到行底（descent 侧），14px 圆圈因此在行内
-        // 明显偏低。行内图片用的居中算法是 size.height/2 + 正文基线 - 行高/2；
-        // 正文基线即文字在其行框内的基线（centered_baseline），用正文的
-        // 字号与行高重新 shape 一行就能拿到。
-        let line_height = context.line_height();
-        let body = window.text_system().shape_line(
-            " ".into(),
-            context.font_size(),
-            &[context.text_style().to_run(1)],
-            None,
-        );
-        let body_baseline = (line_height - body.ascent - body.descent) / 2. + body.ascent;
-        let baseline = (px(7.0) + body_baseline - line_height / 2.).max(Pixels::ZERO);
-        Some(circle.with_baseline(baseline))
-    }
-}
-
-/// 问号圆圈的悬浮提示 popover：hover 触发（`hover_help` 受控）、移开/Esc/
-/// 点外部关闭。Split 布局（兄弟元素）与 Inline 布局（文本行内元素）共用。
-/// 帮助气泡。`help` 是**已翻译**的文本：数据表里存的是 key，翻译发生在构造
-/// `HelpInlineData` 的时候（数据表是 `const`，译不了语言）。
+/// 字段标签的悬浮帮助 popover：标签文字本身就是 trigger（`hover_help` 受控），
+/// 移开/Esc/点外部关闭。`help` 是**已翻译**的文本（数据表是 `const`，译不了
+/// 语言，翻译在构造时做）。
 fn help_popover(
     entity: Entity<SetupView>,
     key: String,
+    label: std::borrow::Cow<'static, str>,
     help: std::borrow::Cow<'static, str>,
     open: bool,
-    muted_foreground: Hsla,
-    border_color: Hsla,
 ) -> Popover {
     let open_entity = entity.clone();
     let hover_entity = entity.clone();
@@ -786,7 +688,9 @@ fn help_popover(
     let id = format!("help-{key}");
     let trigger_id = format!("help-trigger-{key}");
     Popover::new(id)
-        .anchor(Anchor::BottomLeft)
+        // 气泡在标签的下方、向右展开（`TopLeft` 把气泡左上角贴在 trigger
+        // 左下角）：贴着文字读，不盖住字段控件。
+        .anchor(Anchor::TopLeft)
         .offset(px(1.5))
         .appearance(false)
         .open(open)
@@ -799,18 +703,10 @@ fn help_popover(
                 }
             });
         })
-        .trigger(HelpCircle(
+        .trigger(HelpTrigger(
             div()
                 .id(trigger_id)
-                .size(px(14.0))
-                .rounded_full()
-                .border_1()
-                .border_color(border_color)
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.0))
-                .text_color(muted_foreground)
+                .w_full()
                 .on_hover(move |hovered, _window, cx| {
                     let entity = hover_entity.clone();
                     let key = hover_key.clone();
@@ -823,7 +719,11 @@ fn help_popover(
                         cx.notify();
                     });
                 })
-                .child("?"),
+                .child(
+                    TextView::markdown(format!("label-{key}"), label.clone())
+                        .selectable(false)
+                        .w_full(),
+                ),
         ))
         .content(move |_state, _window, cx| {
             // 自绘提示框，不用 Tooltip 组件：它自带 `.m_3()`（12px margin，
@@ -937,24 +837,19 @@ impl SetupView {
                     .into_any_element()
             }
         };
-        // 全页统一的字段行：标签文字 + 问号圆圈作为文本行内元素流式排布。
-        // 普通 div 做不到「圆圈跟在换行标签最后一个字后面」——换行的文本盒
-        // 占满整列、圆圈只能贴盒右缘；走 TextView 的 markdown 行内元素管线
-        // 后圆圈随文字一起换行，永远停在最后一个字符后面。
-        let plugin = HelpInlinePlugin {
-            entity: cx.entity(),
-            key: key.clone(),
-            help: field.help,
-        };
-        // 标记前留一个空格：圆圈与最后一个字符之间要有间距。
-        let markdown = format!("{} <qc-help/>", qcode_i18n::tr(field.label));
+        // 全页统一的字段行：标签文字本身就是帮助气泡的 trigger，鼠标悬停
+        // 弹出原来的帮助文案。不再有行内的问号圆圈。
         // 不能是 flex 容器：TextView 作为 flex 子项按内容宽度布局、不收缩
         // 换行。普通块级容器会让 TextView 填满标签列宽（行宽的 16%）并换行。
-        let label_block = div().w(relative(0.16)).flex_shrink(0.0).child(
-            TextView::markdown(format!("label-{key}"), markdown)
-                .selectable(false)
-                .markdown_extensions(MarkdownExtensions::default().plugin(plugin)),
+        let open = self.hover_help.as_deref() == Some(key.as_str());
+        let help = help_popover(
+            cx.entity(),
+            key.clone(),
+            qcode_i18n::tr(field.label),
+            qcode_i18n::tr(field.help),
+            open,
         );
+        let label_block = div().w(relative(0.16)).flex_shrink(0.0).child(help);
         let control_block = div().flex_1().min_w_0().child(control);
         div()
             .flex()

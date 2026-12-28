@@ -6,30 +6,8 @@ use super::{
     search_missing_message, search_usable, stale_model_default, sync_default_model,
 };
 use crate::forms::{self, FieldKind};
-use gpui_kit::component::text::markdown_ast;
 use qcode_tools::web_search::SearchBackend;
 use std::path::PathBuf;
-
-/// 行内问号圆圈的标记识别：只有 `<qc-help/>` 这一个 HTML 节点被当成标记，
-/// 普通标签文字与其它 HTML 都不匹配——否则换行标签的圆圈会被误替换。
-#[test]
-fn help_marker_matches_only_the_qc_marker() {
-    let marker = markdown_ast::Node::Html(markdown_ast::Html {
-        value: "<qc-help/>".to_string(),
-        position: None,
-    });
-    let other = markdown_ast::Node::Html(markdown_ast::Html {
-        value: "<b>x</b>".to_string(),
-        position: None,
-    });
-    let text = markdown_ast::Node::Text(markdown_ast::Text {
-        value: "Network mode".to_string(),
-        position: None,
-    });
-    assert!(super::render::is_help_marker(&marker));
-    assert!(!super::render::is_help_marker(&other));
-    assert!(!super::render::is_help_marker(&text));
-}
 
 /// Every `FieldKind::Lines` table column must be edited with a multi-line
 /// textarea; `is_lines_cell` is the classification used when seeding rows. A
