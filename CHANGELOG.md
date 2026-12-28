@@ -1,5 +1,32 @@
 # Changelog
 
+## 0.30.3 — 2026-12-28
+
+**设置页帮助改用悬停字段标签触发**：去掉标签旁的行内问号圆圈，鼠标移到标签文字本身
+就弹出原来的帮助气泡，气泡在标签**下方偏右**展开。协议零变更：
+`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 patch
+
+- 交互修正（同一份帮助文案、换一个触发位置），没有新能力、没有协议变更。
+
+### 改了什么
+
+- 删掉 `<qc-help/>` 的行内 Markdown 插件（`HelpInlinePlugin` / `HelpInlineData` /
+  `is_help_marker`）与它注册的 `markdown_extensions` —— 标签文案里不再拼一个问号
+  圆圈标记，`TextView` 只渲染标签文字本身。
+- `HelpCircle` → `HelpTrigger`：标签文字所在的 `div` 就是 popover 的 trigger，
+  `on_hover` 照旧写 `hover_help`（受控开关：移开 / Esc / 点外部关闭）。
+- 气泡锚点 `Anchor::BottomLeft` → `Anchor::TopLeft`：左上角贴在 trigger 左下角，
+  气泡出现在标签下方并向右铺开（宽 420px），不遮住右侧的字段控件。
+- 删掉只测 `<qc-help/>` 标记识别的 `help_marker_matches_only_the_qc_marker`。
+
+### 验证
+
+- `cargo test -p qcode-gui` 全量通过（139 passed, 0 failed）
+- `cargo clippy -p qcode-gui --tests -- -D warnings`、`cargo fmt --all --check`
+- `cargo build --release -p qcode -p qcd`
+
 ## 0.30.2 — 2026-12-26
 
 **模型把工具参数写坏时不再整轮失败**：能救的救（字符串里的裸换行转义），救不回来
