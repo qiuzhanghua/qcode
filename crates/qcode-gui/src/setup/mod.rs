@@ -227,6 +227,10 @@ pub struct SetupView {
     /// callback re-flushes them, keeping writes strictly serial (two atomic
     /// writes racing would clobber each other's rename).
     auto_save_writing: bool,
+    /// 「语言已保存，重启后生效」提示弹窗（ADR-0105 §9）：一次保存把
+    /// `[ui] language` 改掉之后置真，用户点掉弹窗才清零。语言在进程启动那一刻
+    /// 定死，运行期不重绘界面，设置页能做的只有告知。
+    language_restart_hint: bool,
     /// One close attempt has already been refused because the last write failed.
     /// The next one goes through, so a read-only config cannot trap the user.
     close_after_save_error: bool,
@@ -261,6 +265,15 @@ pub struct SetupView {
     template_delete: Option<(qcode_kernel::template::Kind, String)>,
     /// One-line status inside the manager dialog (import/delete results).
     template_notice: Option<String>,
+}
+
+/// 把 `Switch` 放进一个**按内容取宽**的横向容器。
+///
+/// `Switch`（gpui-component）内部是 `h_flex()` 的块级盒子：直接放进块级或纵向
+/// flex 容器里会被拉满整行宽，点击事件也跟着铺满整行——开关右边那段空白点一下
+/// 也会切换。横向 flex 容器的子元素按内容取宽，点击区就只剩轨道本身。
+pub(crate) fn switch_cell(switch: impl IntoElement) -> impl IntoElement {
+    div().flex().child(switch)
 }
 
 /// Install the one close path every settings/setup window shares.
@@ -518,6 +531,7 @@ impl SetupView {
             hover_help: None,
             closing: false,
             close_after_save_error: false,
+            language_restart_hint: false,
             config_ticker_running: false,
             pending_auto_save: None,
             auto_save_generation: 0,

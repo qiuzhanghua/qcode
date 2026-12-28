@@ -1761,28 +1761,30 @@ impl SetupView {
         let key = "providers";
         let muted_color = cx.theme().muted_foreground;
         let control = match column.kind {
-            FieldKind::Bool => Switch::new(format!("table-{key}-{}-{}", row.id, column.key))
-                .checked(*row.bools.get(column.key).unwrap_or(&false))
-                .on_change({
-                    let table_key = key.to_string();
-                    let column_key = column.key;
-                    let row_id = row.id;
-                    let entity = cx.entity();
-                    move |checked, _window, cx| {
-                        entity.update(cx, |view, cx| {
-                            if let Some(table) = view.tables.get_mut(&table_key)
-                                && let Some(row) =
-                                    table.rows.iter_mut().find(|row| row.id == row_id)
-                            {
-                                row.bools.insert(column_key, *checked);
-                            }
-                            // 编辑弹框改为「点击保存才保存」：只改行 state，
-                            // 不写盘；写盘由对话框「保存」按钮统一触发。
-                            cx.notify();
-                        });
-                    }
-                })
-                .into_any_element(),
+            FieldKind::Bool => switch_cell(
+                Switch::new(format!("table-{key}-{}-{}", row.id, column.key))
+                    .checked(*row.bools.get(column.key).unwrap_or(&false))
+                    .on_change({
+                        let table_key = key.to_string();
+                        let column_key = column.key;
+                        let row_id = row.id;
+                        let entity = cx.entity();
+                        move |checked, _window, cx| {
+                            entity.update(cx, |view, cx| {
+                                if let Some(table) = view.tables.get_mut(&table_key)
+                                    && let Some(row) =
+                                        table.rows.iter_mut().find(|row| row.id == row_id)
+                                {
+                                    row.bools.insert(column_key, *checked);
+                                }
+                                // 编辑弹框改为「点击保存才保存」：只改行 state，
+                                // 不写盘；写盘由对话框「保存」按钮统一触发。
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+            .into_any_element(),
             FieldKind::Select(options) => {
                 let current = row.selects.get(column.key).cloned().unwrap_or_default();
                 let entity = cx.entity();

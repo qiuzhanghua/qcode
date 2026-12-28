@@ -880,7 +880,7 @@ fn is_keychain_unavailable(error: &str) -> bool {
 ///
 /// The bug this pins down: the timer woke up, saw `closing`, and returned without
 /// writing, so anything typed in the last ~250 ms was lost — by the X button and by a
-/// window close alike, on a screen that says 自动保存 · 修改即时写入.
+/// window close alike, on a screen that says 自动保存.
 #[test]
 fn closing_flushes_the_pending_auto_save_instead_of_dropping_it() {
     let mut flushed = Vec::new();
@@ -1427,4 +1427,20 @@ fn session_title_kept_fields_round_trip() {
     assert!(!config.session_title.enabled);
     super::apply_scalar(&mut config, &["session_title", "max_title_bytes"], "64").expect("改上限");
     assert_eq!(config.session_title.max_title_bytes, 64);
+}
+
+/// 语言切换的「重启后生效」提示（ADR-0105 §9）只在**有效语言**真的变了才弹：
+/// `None` / `auto` / 空串都是「跟随系统」，从没设置换成 `auto` 不算改动。
+#[test]
+fn language_change_compares_the_normalised_choice() {
+    assert!(!super::language_changed(None, None));
+    assert!(!super::language_changed(None, Some("auto")));
+    assert!(!super::language_changed(Some("en"), Some("en")));
+    assert!(!super::language_changed(Some("EN"), Some("en")));
+    // 繁体与简体共用一份中文译文（qcode_i18n::normalize），换写法不算换语言。
+    assert!(!super::language_changed(Some("zh-CN"), Some("zh-Hant-TW")));
+
+    assert!(super::language_changed(None, Some("en")));
+    assert!(super::language_changed(Some("zh-CN"), Some("en")));
+    assert!(super::language_changed(Some("en"), None));
 }

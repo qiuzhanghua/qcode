@@ -489,7 +489,7 @@ impl SetupView {
     /// Closing used to lose the last edit: the debounce timer woke up, saw `closing`,
     /// and returned without writing. Anything typed in the final ~250 ms — the last
     /// character of an API key — was silently dropped, by the X button and by a window
-    /// close alike, on a screen that says 自动保存 · 修改即时写入.
+    /// close alike, on a screen that says 自动保存.
     ///
     /// Unconditional rather than "ask about unsaved changes": under auto save there is
     /// no unsaved state, only a timer that has not fired yet, so asking would be asking
@@ -584,6 +584,14 @@ impl SetupView {
             // typed into it, so nothing can be lost by calling this a success.
             return Ok(());
         };
+        // 语言切换的提示与写盘**同时**出现，不等磁盘回执：语言在进程启动那一刻定死
+        // （ADR-0105 §9），改了配置也不会重绘界面，能立刻说的就立刻说。
+        if language_changed(
+            self.config.ui.language.as_deref(),
+            config.ui.language.as_deref(),
+        ) {
+            self.language_restart_hint = true;
+        }
         let path_buf = self.path.clone();
         self.spawn_config_write(config, AutoSaveKind::Scalar(path), cx, move || {
             qcode_kernel::config_edit::set_scalar(&path_buf, path, value.as_deref())

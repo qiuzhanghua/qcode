@@ -2147,8 +2147,8 @@ gui:
       en: The imported template %{0} will be removed. Built-in templates are embedded in the app and are never affected.
       zh-CN: 将删除手动导入的模板 %{0}。内置模板内嵌在应用中，不受影响。
     autosave:
-      en: Autosave · changes are written immediately
-      zh-CN: 自动保存 · 修改即时写入
+      en: Autosave
+      zh-CN: 自动保存
     # 每一页标题下的一句话。它是 `Page` 的属性，不是某段 JSX 里的常量。
     section_intro:
       models:
@@ -2222,6 +2222,18 @@ gui:
       unavailable:
         en: Sandbox backend unavailable
         zh-CN: 沙箱后端不可用
+      dismiss:
+        en: Got it
+        zh-CN: 知道了
+    # 切换 `[ui] language` 之后的「重启后生效」提示（ADR-0105 §9）：语言在进程启动
+    # 那一刻定死，运行期不重绘界面，设置页能做的只有告知。
+    language_restart:
+      title:
+        en: Language saved
+        zh-CN: 语言已保存
+      body:
+        en: "Language changes take effect after restarting QCode."
+        zh-CN: "界面语言修改在重启 QCode 后生效。"
       dismiss:
         en: Got it
         zh-CN: 知道了

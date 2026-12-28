@@ -624,6 +624,7 @@ impl Render for SetupView {
             .child(self.render_probe_picker(window, cx))
             .child(self.render_delete_dialog(cx))
             .child(self.render_sandbox_blocked_dialog(cx))
+            .child(self.render_language_restart_dialog(cx))
             // ADR-0110 §7: the skill content panel. Hangs here with the other
             // overlays so it covers the whole window.
             .child(self.render_open_skill_dialog(cx))
@@ -752,20 +753,22 @@ impl SetupView {
     ) -> AnyElement {
         let key = field.path.join(".");
         let control = match field.kind {
-            FieldKind::Bool => Switch::new(format!("switch-{key}"))
-                .checked(self.bools.get(&key).copied().unwrap_or(false))
-                .on_change({
-                    let key = key.clone();
-                    let entity = cx.entity();
-                    move |checked, _window, cx| {
-                        entity.update(cx, |view, cx| {
-                            view.bools.insert(key.clone(), *checked);
-                            view.auto_save(cx, AutoSaveKind::Scalar(field.path), false);
-                            cx.notify();
-                        });
-                    }
-                })
-                .into_any_element(),
+            FieldKind::Bool => switch_cell(
+                Switch::new(format!("switch-{key}"))
+                    .checked(self.bools.get(&key).copied().unwrap_or(false))
+                    .on_change({
+                        let key = key.clone();
+                        let entity = cx.entity();
+                        move |checked, _window, cx| {
+                            entity.update(cx, |view, cx| {
+                                view.bools.insert(key.clone(), *checked);
+                                view.auto_save(cx, AutoSaveKind::Scalar(field.path), false);
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+            .into_any_element(),
             FieldKind::Select(options) => {
                 let current = self.selects.get(&key).cloned().unwrap_or_default();
                 let entity = cx.entity();
@@ -929,6 +932,70 @@ impl SetupView {
             .into_any_element()
     }
 
+    /// 「语言已保存，重启后生效」提示（ADR-0105 §9）：语言在进程启动那一刻定死，
+    /// 运行期不重绘界面，所以切了 `[ui] language` 之后只能这样告知。
+    pub(crate) fn render_language_restart_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.language_restart_hint {
+            return div().into_any_element();
+        }
+        let theme = cx.theme();
+        let (popover, popover_fg, muted_color, border_color) = (
+            theme.popover,
+            theme.popover_foreground,
+            theme.muted_foreground,
+            theme.border,
+        );
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；关闭走弹框内按钮。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
+            .child(
+                div()
+                    .w(px(440.0))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .rounded(px(10.0))
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border_color)
+                    .p_4()
+                    .text_color(popover_fg)
+                    // 点击弹窗内部不冒泡到遮罩。
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _event, _window, cx| {
+                            cx.stop_propagation();
+                        }),
+                    )
+                    .child(qcode_i18n::tr("gui.setup.language_restart.title"))
+                    .child(
+                        div()
+                            .text_size(crate::sp(crate::SECONDARY_SIZE))
+                            .text_color(muted_color)
+                            .child(qcode_i18n::tr("gui.setup.language_restart.body")),
+                    )
+                    .child(
+                        div().flex().flex_row().justify_end().gap_2().child(
+                            Button::new("close-language-restart-hint")
+                                .label(qcode_i18n::tr("gui.setup.language_restart.dismiss"))
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.language_restart_hint = false;
+                                    cx.notify();
+                                })),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
     pub(crate) fn render_table(
         &mut self,
         table: &'static TableSpec,
@@ -946,7 +1013,7 @@ impl SetupView {
                         let mut card = div().flex().flex_col().gap_1().p_2();
                         for column in table.columns {
                             let control = match column.kind {
-                                FieldKind::Bool => {
+                                FieldKind::Bool => switch_cell(
                                     Switch::new(format!("table-{key}-{}-{}", row.id, column.key))
                                         .checked(*row.bools.get(column.key).unwrap_or(&false))
                                         .on_change({
@@ -969,9 +1036,9 @@ impl SetupView {
                                                     cx.notify();
                                                 });
                                             }
-                                        })
-                                        .into_any_element()
-                                }
+                                        }),
+                                )
+                                .into_any_element(),
                                 FieldKind::Select(options) => {
                                     let current =
                                         row.selects.get(column.key).cloned().unwrap_or_default();

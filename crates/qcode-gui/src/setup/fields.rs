@@ -174,6 +174,16 @@ pub(crate) fn scalar_bool(config: &Config, path: &[&str]) -> bool {
     }
 }
 
+/// 这次保存是否真的改了界面语言：改了就要弹「重启后生效」的提示。
+///
+/// 比较的是**归一化后的显式值**（[`qcode_i18n::explicit`]）：`None`、`auto`、空串
+/// 都表示「跟随系统」，从 `None` 换成 `"auto"` 不算改动；大小写与 `zh-Hans-CN`
+/// 这类别名也归到同一项。语言在进程启动那一刻定死（ADR-0105 §9），运行期只能
+/// 告知，不能重绘。
+pub(crate) fn language_changed(before: Option<&str>, after: Option<&str>) -> bool {
+    qcode_i18n::explicit(before) != qcode_i18n::explicit(after)
+}
+
 pub(crate) fn apply_scalar(config: &mut Config, path: &[&str], value: &str) -> Result<(), String> {
     match path {
         ["context", "window_tokens"] => {
