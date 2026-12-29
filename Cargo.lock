@@ -113,7 +113,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "serde",
- "zbus 5.19.0",
+ "zbus 5.19.2",
 ]
 
 [[package]]
@@ -131,7 +131,7 @@ dependencies = [
  "futures-lite",
  "futures-util",
  "serde",
- "zbus 5.19.0",
+ "zbus 5.19.2",
 ]
 
 [[package]]
@@ -318,7 +318,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -329,7 +329,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -439,7 +439,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "zbus 5.19.0",
+ "zbus 5.19.2",
 ]
 
 [[package]]
@@ -457,7 +457,7 @@ dependencies = [
  "wayland-backend",
  "wayland-client",
  "wayland-protocols",
- "zbus 6.8.0",
+ "zbus 6.9.0",
 ]
 
 [[package]]
@@ -647,7 +647,7 @@ dependencies = [
  "enumflags2",
  "serde",
  "static_assertions",
- "zbus 5.19.0",
+ "zbus 5.19.2",
  "zbus-lockstep",
  "zbus-lockstep-macros",
  "zbus_names",
@@ -662,7 +662,7 @@ checksum = "2230e48787ed3eb4088996eab66a32ca20c0b67bbd4fd6cdfe79f04f1f04c9fc"
 dependencies = [
  "atspi-common",
  "serde",
- "zbus 5.19.0",
+ "zbus 5.19.2",
 ]
 
 [[package]]
@@ -1657,7 +1657,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users 0.5.3",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -1870,7 +1870,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -4320,7 +4320,7 @@ dependencies = [
  "pastey 0.2.3",
  "serde",
  "tokio",
- "zbus 5.19.0",
+ "zbus 5.19.2",
 ]
 
 [[package]]
@@ -4950,7 +4950,7 @@ dependencies = [
  "mac-notification-sys",
  "serde",
  "tauri-winrt-notification",
- "zbus 5.19.0",
+ "zbus 5.19.2",
 ]
 
 [[package]]
@@ -4977,7 +4977,7 @@ version = "0.50.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -5484,7 +5484,7 @@ dependencies = [
  "serde_bytes",
  "sha2 0.11.3",
  "subtle",
- "zbus 6.8.0",
+ "zbus 6.9.0",
  "zeroize",
  "zgvariant",
 ]
@@ -6064,7 +6064,7 @@ checksum = "ea015e6c901a4b227b5ac92585b059d1720fe90df351638af4557da4823a5aca"
 
 [[package]]
 name = "qcd"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "libc",
@@ -6084,7 +6084,7 @@ dependencies = [
 
 [[package]]
 name = "qcode"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6125,7 +6125,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-acp"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "qcode-core",
@@ -6142,7 +6142,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-attachments"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "image",
  "qcode-i18n",
@@ -6155,7 +6155,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-core"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6181,7 +6181,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-driver"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "qcode-core",
  "serde_json",
@@ -6192,7 +6192,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-eval"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -6202,7 +6202,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-gui"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6241,7 +6241,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-i18n"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "rust-i18n",
  "serde-saphyr",
@@ -6251,7 +6251,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-image"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -6262,7 +6262,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-kernel"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "flate2",
@@ -6291,7 +6291,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-mcp"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6312,7 +6312,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-net"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "base64 0.22.1",
  "qcode-core",
@@ -6329,7 +6329,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-providers"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
@@ -6354,14 +6354,14 @@ dependencies = [
 
 [[package]]
 name = "qcode-shell"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "qcode-terminal"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "alacritty_terminal",
  "libc",
@@ -6370,7 +6370,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-tools"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "encoding_rs",
@@ -6400,7 +6400,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-tui"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "insta",
  "qcode-core",
@@ -6413,7 +6413,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-ui-bridge"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "async-trait",
  "qcode-core",
@@ -6424,7 +6424,7 @@ dependencies = [
 
 [[package]]
 name = "qcode-ui-state"
-version = "0.30.3"
+version = "0.30.4"
 dependencies = [
  "qcode-attachments",
  "qcode-core",
@@ -6511,7 +6511,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7248,7 +7248,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.101.0",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -7317,7 +7317,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -8135,7 +8135,7 @@ dependencies = [
  "getrandom 0.4.4",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -9538,7 +9538,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -10138,7 +10138,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d6f32a0ff4a9f6f01231eb2059cc85479330739333e0e58cadf03b6af2cca10"
 dependencies = [
  "cfg-if",
- "windows-sys 0.61.2",
+ "windows-sys 0.59.0",
 ]
 
 [[package]]
@@ -10326,9 +10326,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
+checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -10355,16 +10355,16 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "winnow 1.0.5",
- "zbus_macros 5.19.0",
+ "zbus_macros 5.19.2",
  "zbus_names",
  "zvariant",
 ]
 
 [[package]]
 name = "zbus"
-version = "6.8.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9aefdaeb64fd23280fd64bb0a13426ee68489806517c05b2702156b0c7199882"
+checksum = "e4adc72f1c326825fe21d3f56b348c70f0c300910f33154204b9b661f0803142"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -10381,7 +10381,7 @@ dependencies = [
  "uuid",
  "windows-sys 0.101.0",
  "winnow 1.0.5",
- "zbus_macros 6.8.0",
+ "zbus_macros 6.9.0",
  "zbus_utils",
  "zcheapstr",
  "zocket",
@@ -10415,9 +10415,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.0"
+version = "5.19.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2990635d09ade6df1868f72f8cac69a876a90981e8bd3c40b1be413f8dc88f40"
+checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -10430,9 +10430,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "6.8.0"
+version = "6.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1dfa059ddc1df07102fa4990cce0fa04b784ed11da0633e4ef77b0fdf088b9e8"
+checksum = "20a1d9475002d1c9c4384c132dc115c530a26780472885d271202e1c7366e375"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -10815,9 +10815,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant"
-version = "5.15.1"
+version = "5.15.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "80bf6d6cd6a4b601acb64cfb8284cdc643fcfa75ef26ae3c46ec8aa4e8a1fbb7"
+checksum = "e00fd8728c81d48b67a05acc60dae50faeefd3e22affd54593d1012f6d766346"
 dependencies = [
  "endi",
  "enumflags2",
@@ -10843,9 +10843,9 @@ dependencies = [
 
 [[package]]
 name = "zvariant_utils"
-version = "4.2.0"
+version = "4.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bad0294361a320b694a328460dc73add56c306150f5cb6bfafc44446120008a3"
+checksum = "4ffb822eb6f6c1e6270fb5b36ed350e44ac6ae864ac333f9e055d72007b507da"
 dependencies = [
  "proc-macro2",
  "quote",

@@ -1,5 +1,75 @@
 # Changelog
 
+## 0.30.4 — 2026-12-29
+
+**补上 zbus 的安全通告（RUSTSEC-2026-0724）**，并把 v0.30.3 之后堆在 main 上的 11 个
+提交（设置页两张表表格化、成本上限校验、刻度条、换行保留、技能分页…）一起发出去。
+协议零变更：`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 patch
+
+- 依赖修版（zbus 两条都落在受影响范围）+ 一揽子 GUI/核心修正；没有协议变更，没有
+  新配置键。
+
+### 依赖：RUSTSEC-2026-0724（zbus，D-Bus 头字段导致 DoS）
+
+通告 2026-12-27 发布，`cargo deny check advisories` 因此把 v0.30.3 的 CI 判红
+（bans / licenses / sources 三项仍 ok）。受影响的是 `zbus` 5.19.0 与 6.8.0 ——
+锁文件里两条都在，都来自 Linux GUI 那条链（`gpui_platform_linux` → `oo7` → `zbus`）：
+
+| 包 | 之前 | 现在 | 通告要求 |
+|---|---|---|---|
+| zbus | 5.19.0 | **5.19.2** | `^5.19.1` |
+| zbus | 6.8.0 | **6.9.0** | `>=6.9.0` |
+
+连带 `zbus_macros` 5.19.2 / 6.9.0、`zvariant` 5.15.2、`zvariant_utils` 4.2.1。
+只在 Linux 上编译得到，macOS / Windows 的产物不受影响。
+
+### v0.30.3 之后并入的 11 个提交
+
+- **审批与计价两张表改成表格样式**（`TableSpec.grid`）：表头灰底、每条记录一行、
+  行尾删除按钮、表下「添加」；「添加」不再叠空行。计价表的「模型」列改成选择器
+  （Popover + 搜索 + 按 provider 分组）——价格表的 key 就是模型 id，手填必然对不上。
+  审批规则去掉 ID 列，ID 取「现有最大数字 +1」，手写的非数字 ID 原样保留；没有任何
+  谓词的规则行按空行跳过（否则它会变成对任何工具都成立的规则）。计价表缓存读/写留空
+  按 0；表下补一行单位说明（`gui.setup.spec.pricing.help`）。
+- **成本上限缺该模型的计价条目时，保存与开局就拦住**：设置页落盘前查、开局前查、
+  切到没费率的模型时给 notice；`EngineError::MissingPricing` 现在点名是哪个模型，
+  并写清两条出路（补 `[pricing."<model>"]` 或清空 `agent.max_cost_usd`）。
+- **刻度条改为固定间距 + 溢出滚动**：每轮一根刻度、间距固定 10px，可见高度封顶
+  `min(可视带−64px, 420px)`，放不下的靠刻度条自身滚动（滚轮、无可见滚动条、两端
+  渐变提示）；当前轮离开 24px 安全带才自动滚到居中（ADR-0119）。
+- **对话区保留用户输入的换行**：新增 `markdown_text::hard_line_breaks`（段内单换行补成
+  Markdown 硬换行，空行/已有硬换行/围栏代码块不动）；`ask_user` 的工具结果不再原样
+  显示 JSON，改成「问题 → 答案」并还原换行，解析不出来时回退原文。
+- **设置页**： 「管理模板」弹框样式（「手动导入」→「用户导入」、标题放大加粗、小标题
+  去粗、条目加浅灰底与描边）；开关点击区按内容取宽（点轨道右边不再误切换）；改
+  `[ui] language` 后提示「重启后生效」；「自动保存 · 修改即时写入」改成「自动保存」；
+  已发现技能改成分页列表（一页 5 个，页码条最多列 10 个、超出滑动，规则抽成
+  `skill_page_window`）。
+- **配置改动防抖重建**：只有 `rebuild_relevant_change` 认为内核会读的键才重建
+  （`[ui].*`、`agent.max_messages`、`log.level`、版本号不再触发全量 assemble）；
+  改动后等 300ms 静默窗口；设置窗开着时不重建；退出前先把设置窗未落盘的那笔写掉。
+- 侧栏徽标产品名 `AI 工具` / `AI tools` → 「编码智能体」 / 「Coding Agent」，徽标上下
+  内边距 2px → 1px；提问卡答案输入框改成 `sp(14.0)`（与选项同号、随全局字号缩放）。
+
+### 这批提交的修复（QC）
+
+- **门禁 8（`tests/spec_i18n.rs`）红**：`gui.setup.spec.pricing.help` 被 `render.rs`
+  硬写 `tr("…")` 调用，而门禁 8 是**从数据表反查译文**的，看不见渲染处的硬写 ——
+  于是那条译文被判成孤儿。把说明收进数据表：`TableSpec` 新增
+  `help: Option<&'static str>`（四张表里只有 pricing 有），渲染处改成
+  `if let Some(help) = table.help`，门禁的 `keys_in_tables()` 一并收 `table.help`。
+  这也顺带把「表下说明」从 `if table.path == ["pricing"]` 的硬编码里解出来。
+
+### 验证
+
+- workspace 全量：1867 项通过（0.30.2 时 1847）
+- `cargo clippy --workspace --all-targets -D warnings`（rustc 1.101.0）、`cargo fmt --all --check`
+- `cargo deny check`：licenses / bans / sources ok；advisories 在本地拉不到通告库
+  （GitHub 连接超时），按通告给出的修复版本核过（5.19.2 / 6.9.0）
+- 双语 golden 92 项
+
 ## 0.30.3 — 2026-12-28
 
 **设置页帮助改用悬停字段标签触发**：去掉标签旁的行内问号圆圈，鼠标移到标签文字本身
