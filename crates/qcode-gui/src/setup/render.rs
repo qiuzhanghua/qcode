@@ -295,7 +295,7 @@ impl Render for SetupView {
                     }
                 }
                 for table in forms::tables_for(page) {
-                    body = body.child(self.render_table(table, cx));
+                    body = body.child(self.render_table(table, window, cx));
                 }
             }
             for field in forms::GUI_FIELDS.iter().filter(|field| field.page == page) {
@@ -999,8 +999,12 @@ impl SetupView {
     pub(crate) fn render_table(
         &mut self,
         table: &'static TableSpec,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        if table.grid {
+            return self.render_grid_table(table, window, cx);
+        }
         let key = table.path.join(".");
         let rows = self
             .tables
@@ -1309,6 +1313,413 @@ impl SetupView {
     }
 }
 
+/// 表格样式的一行所需的数据快照。输入控件是 `Entity` 句柄（`clone` 只加引用
+/// 计数），选择值先拷出来——渲染时不必一路借着 `self.tables`。
+struct GridRow {
+    id: u64,
+    cells: BTreeMap<&'static str, Entity<InputState>>,
+    textareas: BTreeMap<&'static str, Entity<TextareaState>>,
+    bools: BTreeMap<&'static str, bool>,
+    selects: BTreeMap<&'static str, String>,
+}
+
+/// 表格样式里行尾「删除」按钮那一列占的宽度。
+const GRID_ACTION_WIDTH: f32 = 76.0;
+
+impl SetupView {
+    /// 表格样式（`TableSpec::grid`）：表头是列名，一条记录一行，行尾删除按钮，
+    /// 表下「添加」按钮加一空白行（`add_row` 保证不叠出第二张空行）。
+    ///
+    /// 与卡片样式（`render_table` 的另一条路）的差别只在排布：卡片是「字段名
+    /// 在上、控件在下」逐行堆叠，字段多（providers / mcp）时才好读；审批与计价
+    /// 这两张表字段少又固定，表头一次说清，行与行之间可以横向对照。
+    pub(crate) fn render_grid_table(
+        &mut self,
+        table: &'static TableSpec,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = table.path.join(".");
+        let muted = cx.theme().muted_foreground;
+
+        // 表头吃掉主题的 table_head 底色（浅灰）与 table_head_foreground 字色：
+        // 一行灰底标题就把「这是一张表」说清楚了，也和真表组件同一套配色。
+        let mut header = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_1()
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().table_head)
+            .text_color(cx.theme().table_head_foreground);
+        for column in table.columns {
+            header = header.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(crate::sp(crate::CAPTION_SIZE))
+                    .child(qcode_i18n::tr(column.label)),
+            );
+        }
+        header = header.child(div().w(px(GRID_ACTION_WIDTH)));
+
+        let rows: Vec<GridRow> = self
+            .tables
+            .get(&key)
+            .map(|state| {
+                state
+                    .rows
+                    .iter()
+                    .map(|row| GridRow {
+                        id: row.id,
+                        cells: row.cells.clone(),
+                        textareas: row.textareas.clone(),
+                        bools: row.bools.clone(),
+                        selects: row.selects.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        let mut lines: Vec<AnyElement> = Vec::with_capacity(rows.len());
+        for row in rows {
+            // 行间一条 table_row_border 发丝线，横向对照时不容易串行。
+            let mut line = div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap_2()
+                .px_2()
+                .py_1()
+                .border_b_1()
+                .border_color(cx.theme().table_row_border);
+            for column in table.columns {
+                let label = qcode_i18n::tr(column.label);
+                let control: AnyElement = if forms::is_model_picker_column(&key, column.key) {
+                    let current = row.selects.get(column.key).cloned().unwrap_or_default();
+                    self.model_picker_cell(&key, row.id, current, window, cx)
+                } else {
+                    match column.kind {
+                        FieldKind::Bool => switch_cell(
+                            Switch::new(format!("table-{key}-{}-{}", row.id, column.key))
+                                .checked(*row.bools.get(column.key).unwrap_or(&false))
+                                .on_change({
+                                    let table_key = key.clone();
+                                    let column_key = column.key;
+                                    let row_id = row.id;
+                                    let entity = cx.entity();
+                                    move |checked, _window, cx| {
+                                        entity.update(cx, |view, cx| {
+                                            if let Some(table) = view.tables.get_mut(&table_key)
+                                                && let Some(row) = table
+                                                    .rows
+                                                    .iter_mut()
+                                                    .find(|row| row.id == row_id)
+                                            {
+                                                row.bools.insert(column_key, *checked);
+                                            }
+                                            view.auto_save(cx, AutoSaveKind::Tables, false);
+                                            cx.notify();
+                                        });
+                                    }
+                                }),
+                        )
+                        .into_any_element(),
+                        FieldKind::Select(options) => {
+                            let current = row.selects.get(column.key).cloned().unwrap_or_default();
+                            self.grid_select_cell(&key, row.id, column.key, options, current, cx)
+                        }
+                        FieldKind::Lines => match row.textareas.get(column.key) {
+                            Some(textarea) => Textarea::new(textarea)
+                                .h(px(64.0))
+                                .aria_label(label)
+                                .into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                        _ => match row.cells.get(column.key) {
+                            Some(input) => Input::new(input).aria_label(label).into_any_element(),
+                            None => div().into_any_element(),
+                        },
+                    }
+                };
+                line = line.child(div().flex_1().min_w_0().child(control));
+            }
+            let table_key = key.clone();
+            let row_id = row.id;
+            line = line.child(
+                div().w(px(GRID_ACTION_WIDTH)).child(
+                    Button::new(format!("remove-{key}-{row_id}"))
+                        .label(qcode_i18n::tr("gui.setup.action.remove"))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.remove_row(&table_key, row_id, cx);
+                        })),
+                ),
+            );
+            lines.push(line.into_any_element());
+        }
+
+        let table_key = key.clone();
+        let mut table_view = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().child(qcode_i18n::tr(table.title)))
+            .child(header)
+            .children(lines);
+        table_view = table_view.child(
+            Button::new(format!("add-{key}"))
+                .label(qcode_i18n::tr("gui.setup.table.add_row"))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let spec = forms::TABLES
+                        .iter()
+                        .find(|spec| spec.path.join(".") == table_key)
+                        .expect("table spec");
+                    this.add_row(spec, window, cx);
+                })),
+        );
+        if table.path == ["pricing"] {
+            table_view = table_view.child(
+                div()
+                    .w_full()
+                    .text_size(crate::sp(crate::CAPTION_SIZE))
+                    .text_color(muted)
+                    .child(qcode_i18n::tr("gui.setup.spec.pricing.help")),
+            );
+        }
+        table_view.into_any_element()
+    }
+
+    /// 表格样式里的「选择一列」（`FieldKind::Select`）：下拉弹层，触发按钮显示
+    /// 当前值。单元格太窄，摆不下一排 `● allow ○ ask ○ deny` 的按钮。
+    fn grid_select_cell(
+        &mut self,
+        table_key: &str,
+        row_id: u64,
+        column_key: &'static str,
+        options: &'static [&'static str],
+        current: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let entity = cx.entity();
+        let table_key = table_key.to_string();
+        Popover::new(format!("grid-select-{table_key}-{row_id}-{column_key}"))
+            .anchor(Anchor::TopLeft)
+            .appearance(true)
+            .overlay_closable(true)
+            .trigger(
+                Button::new(format!(
+                    "grid-select-trigger-{table_key}-{row_id}-{column_key}"
+                ))
+                .label(current.clone())
+                .dropdown_caret(true),
+            )
+            .content(move |_state, _window, cx| {
+                let mut list = div().flex().flex_col().gap_1();
+                for option in options {
+                    let marker = if current == *option { "●" } else { "○" };
+                    let entity = entity.clone();
+                    let table_key = table_key.clone();
+                    let value = option.to_string();
+                    let dismiss = cx.entity().downgrade();
+                    list = list.child(
+                        div()
+                            .id(format!(
+                                "grid-select-{table_key}-{row_id}-{column_key}-{option}"
+                            ))
+                            .h(px(26.0))
+                            .px_2()
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .cursor_pointer()
+                            .rounded(cx.theme().radius)
+                            .hover(|style| style.bg(cx.theme().muted))
+                            .child(format!("{marker} {option}"))
+                            .on_click(move |_, window, cx| {
+                                entity.update(cx, |view, cx| {
+                                    if let Some(table) = view.tables.get_mut(&table_key)
+                                        && let Some(row) =
+                                            table.rows.iter_mut().find(|row| row.id == row_id)
+                                    {
+                                        row.selects.insert(column_key, value.clone());
+                                    }
+                                    view.auto_save(cx, AutoSaveKind::Tables, false);
+                                    cx.notify();
+                                });
+                                if let Some(state) = dismiss.upgrade() {
+                                    state.update(cx, |state, cx| state.dismiss(window, cx));
+                                }
+                            }),
+                    );
+                }
+                list.into_any_element()
+            })
+            .into_any_element()
+    }
+
+    /// 计价表的模型单元格：分组 + 搜索的模型选择器，与主界面模型菜单同一套分组
+    /// 来源（`provider_model_groups`，但不过滤缺凭证的 provider——设置页里正在
+    /// 配、还没填密钥的套餐也要能选到）。选中值是 provider 里的模型 id 原样，
+    /// 用户不必知道后台存的是哪个字符串。
+    fn model_picker_cell(
+        &mut self,
+        table_key: &str,
+        row_id: u64,
+        current: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        if self.price_picker_search.is_none() {
+            let search = input(
+                window,
+                cx,
+                String::new(),
+                &qcode_i18n::tr("ui.field.search_model"),
+            );
+            self._input_subscriptions.push(cx.subscribe(
+                &search,
+                |view, input, event: &InputEvent, cx| {
+                    if matches!(event, InputEvent::Change) {
+                        view.price_picker_query = input.read(cx).value().to_string();
+                        cx.notify();
+                    }
+                },
+            ));
+            self.price_picker_search = Some(search);
+        }
+        let search = self.price_picker_search.clone().expect("created above");
+        // 分组来自**当前草稿**（`self.config` 随保存刷新），只读配置不探测端点。
+        let groups = crate::provider_model_groups(&self.config, false);
+        let query = self.price_picker_query.trim().to_lowercase();
+        let muted = cx.theme().muted_foreground;
+        let label = if current.is_empty() {
+            qcode_i18n::tr("gui.setup.pricing.model_placeholder").into_owned()
+        } else {
+            current.clone()
+        };
+        let entity = cx.entity();
+        let table_key = table_key.to_string();
+        let open_entity = entity.clone();
+        let open_search = search.clone();
+        Popover::new(format!("model-picker-{table_key}-{row_id}"))
+            .anchor(Anchor::TopLeft)
+            .appearance(true)
+            .overlay_closable(true)
+            .trigger(
+                Button::new(format!("model-picker-trigger-{table_key}-{row_id}"))
+                    .label(label)
+                    .dropdown_caret(true),
+            )
+            .on_open_change(move |open, window, cx| {
+                if *open {
+                    open_search.update(cx, |state, cx| state.set_value("", window, cx));
+                    open_entity.update(cx, |view, cx| {
+                        view.price_picker_query.clear();
+                        cx.notify();
+                    });
+                }
+            })
+            .content(move |_state, _window, cx| {
+                let mut list = div()
+                    .id(format!("model-picker-list-{table_key}-{row_id}"))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .w(px(280.0))
+                    .max_h(px(260.0))
+                    .overflow_y_scroll()
+                    .child(Input::new(&search).aria_label(qcode_i18n::tr("ui.field.search_model")));
+                let mut shown = 0usize;
+                for (_route, group_label, models) in &groups {
+                    let matched = models
+                        .iter()
+                        .filter(|model| query.is_empty() || model.to_lowercase().contains(&query))
+                        .collect::<Vec<_>>();
+                    if matched.is_empty() {
+                        continue;
+                    }
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .pt_1()
+                            .text_size(crate::sp(crate::CAPTION_SIZE))
+                            .text_color(muted)
+                            .child(group_label.clone()),
+                    );
+                    for model in matched {
+                        shown += 1;
+                        let entity = entity.clone();
+                        let table_key = table_key.clone();
+                        let value = model.clone();
+                        let selected = *model == current;
+                        let dismiss = cx.entity().downgrade();
+                        list = list.child(
+                            div()
+                                .id(format!("model-picker-option-{table_key}-{row_id}-{value}"))
+                                .h(px(26.0))
+                                .px_2()
+                                .flex()
+                                .flex_row()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .rounded(cx.theme().radius)
+                                .when(selected, |this| {
+                                    this.bg(cx.theme().tokens.accent)
+                                        .text_color(cx.theme().accent_foreground)
+                                })
+                                .when(!selected, |this| {
+                                    this.hover(|style| style.bg(cx.theme().muted))
+                                })
+                                .child(div().flex_1().child(model.clone()))
+                                .when(selected, |this| {
+                                    this.child(
+                                        gpui_kit::component::Icon::new(
+                                            gpui_kit::assets::IconName::Check,
+                                        )
+                                        .xsmall()
+                                        .text_color(cx.theme().accent_foreground),
+                                    )
+                                })
+                                .on_click(move |_, window, cx| {
+                                    entity.update(cx, |view, cx| {
+                                        if let Some(table) = view.tables.get_mut(&table_key)
+                                            && let Some(row) =
+                                                table.rows.iter_mut().find(|row| row.id == row_id)
+                                        {
+                                            row.selects.insert("model", value.clone());
+                                        }
+                                        view.auto_save(cx, AutoSaveKind::Tables, false);
+                                        cx.notify();
+                                    });
+                                    if let Some(state) = dismiss.upgrade() {
+                                        state.update(cx, |state, cx| state.dismiss(window, cx));
+                                    }
+                                }),
+                        );
+                    }
+                }
+                if shown == 0 {
+                    list = list.child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_size(crate::sp(crate::CAPTION_SIZE))
+                            .text_color(muted)
+                            .child(qcode_i18n::tr(if groups.is_empty() {
+                                "gui.setup.pricing.no_models"
+                            } else {
+                                "gui.setup.pricing.no_match"
+                            })),
+                    );
+                }
+                list.into_any_element()
+            })
+            .into_any_element()
+    }
+}
 impl SetupView {
     /// The Appearance page's `采样一次` button (ADR-0064).
     ///

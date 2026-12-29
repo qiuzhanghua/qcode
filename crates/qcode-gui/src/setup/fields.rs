@@ -512,6 +512,21 @@ pub(crate) fn parse_f64(
     parse(&cell(row, key, cx), key)
 }
 
+/// 与 [`parse_f64`] 相同，但空格子按 0 算：计价表的缓存读/写两列本来就是
+/// 「填了才算、留空就是 0」（`Pricing` 的 `#[serde(default)]`），不该因为
+/// 没填就把整份保存拦下来。
+pub(crate) fn parse_f64_or_zero(
+    row: &RowState,
+    key: &'static str,
+    cx: &Context<SetupView>,
+) -> Result<f64, String> {
+    let value = cell(row, key, cx);
+    if value.trim().is_empty() {
+        return Ok(0.0);
+    }
+    parse(&value, key)
+}
+
 pub(crate) fn parse_sandbox_network(value: &str) -> Result<SandboxNetworkMode, String> {
     match value {
         "off" => Ok(SandboxNetworkMode::Off),

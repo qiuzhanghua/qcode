@@ -166,9 +166,11 @@ impl SetupView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> RowState {
+        // 模型列走选择器（`forms::is_model_picker_column`），值存在行的
+        // `selects` 里：价格表的 key 就是 provider 里的模型 id，手填必然写出
+        // 一行匹配不上的价格。
         self.row(
             [
-                ("model", model.to_string()),
                 ("input_usd_per_mtok", price.input_usd_per_mtok.to_string()),
                 ("output_usd_per_mtok", price.output_usd_per_mtok.to_string()),
                 (
@@ -181,7 +183,7 @@ impl SetupView {
                 ),
             ],
             [],
-            [],
+            [("model", model.to_string())],
             window,
             cx,
         )
@@ -1114,6 +1116,16 @@ impl SetupView {
         let Some(state) = self.tables.get_mut(&key) else {
             return;
         };
+        // 表格样式的表：最后一行还什么都没填时不再叠一行，否则连点「添加」
+        // 会堆出一串空行。
+        if table.grid
+            && state
+                .rows
+                .last()
+                .is_some_and(|row| row_is_blank(table, row, cx))
+        {
+            return;
+        }
         self.next_row_id += 1;
         let mut cell_map = BTreeMap::new();
         let mut textarea_map = BTreeMap::new();
@@ -1121,6 +1133,7 @@ impl SetupView {
             .columns
             .iter()
             .filter(|column| !matches!(column.kind, FieldKind::Bool | FieldKind::Select(_)))
+            .filter(|column| !forms::is_model_picker_column(&key, column.key))
         {
             if is_lines_cell(column.key) {
                 textarea_map.insert(
@@ -1162,6 +1175,15 @@ impl SetupView {
         if table.path == ["providers"] {
             row.cells
                 .insert("__key", input(window, cx, String::new(), "API key"));
+        }
+        // 计价表的模型列是选择器：初值空着，等用户从列表里选。
+        if table.path == ["pricing"] {
+            row.selects.insert("model", String::new());
+        }
+        // 审批规则的 ID 不给用户填：新行拿「现有数字 ID 的最大值 +1」（最小 1）。
+        if table.path == ["approval", "rules"] {
+            let id = next_rule_id(&state.rows, cx).to_string();
+            row.cells.insert("id", input(window, cx, id, "ID"));
         }
         state.rows.push(row);
         if !self.wizard {
@@ -1289,4 +1311,34 @@ fn subscribe_cell_inputs(
             }),
         );
     }
+}
+
+/// 一个单元格当前的值：选择器（`selects`）优先，其次文本 / 多行输入。
+fn cell_value(row: &RowState, key: &'static str, cx: &Context<SetupView>) -> String {
+    row.selects
+        .get(key)
+        .cloned()
+        .unwrap_or_else(|| cell(row, key, cx))
+}
+
+/// 这一行还没有任何用户填过的东西：表格的「添加」不该在它下面再叠一行。
+/// `Bool` 与 `Select` 列总有默认值（`true` / 第一项），不能当作「这行填了东西」
+/// 的证据。
+fn row_is_blank(table: &TableSpec, row: &RowState, cx: &Context<SetupView>) -> bool {
+    table.columns.iter().all(|column| {
+        matches!(column.kind, FieldKind::Bool | FieldKind::Select(_))
+            || cell_value(row, column.key, cx).trim().is_empty()
+    })
+}
+
+/// 新审批规则的 ID：现有数字 ID 的最大值 +1（最小 1）。手写过的非数字 ID
+/// （`no-force-push` 这类）原样保留——它们出现在裁决理由与会话日志里。
+fn next_rule_id(rows: &[RowState], cx: &Context<SetupView>) -> u64 {
+    rows.iter()
+        .filter_map(|row| row.cells.get("id"))
+        .filter_map(|input| input.read(cx).value().trim().parse::<u64>().ok())
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+        .max(1)
 }

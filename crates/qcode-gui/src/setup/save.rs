@@ -387,14 +387,18 @@ impl SetupView {
                         );
                     }
                     ["pricing"] => {
-                        let model = cell(row, "model", cx);
+                        // 模型列是选择器：值存在行的 `selects` 里
+                        // （`forms::is_model_picker_column`）。
+                        let model = row.selects.get("model").cloned().unwrap_or_default();
                         if model.trim().is_empty() {
                             continue;
                         }
+                        // 输入 / 输出必填（一行没有费率的「价格」等于 0 元，
+                        // 会让成本上限静默失效）；缓存两列留空按 0 计。
                         let input = parse_f64(row, "input_usd_per_mtok", cx)?;
                         let output = parse_f64(row, "output_usd_per_mtok", cx)?;
-                        let cache_read = parse_f64(row, "cache_read_usd_per_mtok", cx)?;
-                        let cache_write = parse_f64(row, "cache_write_usd_per_mtok", cx)?;
+                        let cache_read = parse_f64_or_zero(row, "cache_read_usd_per_mtok", cx)?;
+                        let cache_write = parse_f64_or_zero(row, "cache_write_usd_per_mtok", cx)?;
                         config.pricing.insert(
                             model.trim().to_string(),
                             qcode_core::cost::Pricing {
@@ -410,11 +414,22 @@ impl SetupView {
                         if id.trim().is_empty() {
                             continue;
                         }
+                        let (tool, command_prefix, path_glob) = (
+                            optional(row, "tool", cx),
+                            optional(row, "command_prefix", cx),
+                            optional(row, "path_glob", cx),
+                        );
+                        // 一条谓词都没填的行等于「对任何工具都成立」的规则，而
+                        // 表格里它长得就像一张空行：按空行跳过，别让它悄悄
+                        // 变成一条全局 allow/deny。
+                        if tool.is_none() && command_prefix.is_none() && path_glob.is_none() {
+                            continue;
+                        }
                         config.approval.rules.push(Rule {
                             id: id.trim().to_string(),
-                            tool: optional(row, "tool", cx),
-                            command_prefix: optional(row, "command_prefix", cx),
-                            path_glob: optional(row, "path_glob", cx),
+                            tool,
+                            command_prefix,
+                            path_glob,
                             action: parse_action(row.selects.get("action").map(String::as_str)),
                             scope: Some(parse_scope(row.selects.get("scope").map(String::as_str))),
                         });

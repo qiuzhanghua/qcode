@@ -186,6 +186,10 @@ pub struct SetupView {
     probe_query: String,
     /// The picker's search input (created while the picker is open).
     probe_search: Option<Entity<InputState>>,
+    /// 计价表模型选择器的搜索框与当前搜索词（一次只开一个弹层，共用一份状态；
+    /// 打开时清空，输入变化经订阅回到 `price_picker_query`）。
+    price_picker_query: String,
+    price_picker_search: Option<Entity<InputState>>,
     /// Which surface the in-flight probe serves (see [`ProbeSurface`]); the
     /// poll loop and the picker adoption read it to find the adoption target.
     probe_target: Option<ProbeSurface>,
@@ -520,6 +524,8 @@ impl SetupView {
             probe_candidates: None,
             probe_picked: HashSet::new(),
             probe_query: String::new(),
+            price_picker_query: String::new(),
+            price_picker_search: None,
             probe_target: None,
             probe_search: None,
             custom_route: None,

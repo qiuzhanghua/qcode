@@ -1956,14 +1956,14 @@ gui:
           cache_write_usd_per_mtok:
             en: "Cache write"
             zh-CN: "缓存写"
+        help:
+          en: "USD per million tokens. Input covers the whole prompt (system prompt, history, tool output); cached tokens are billed at the cache-read rate, and empty cache columns count as zero."
+          zh-CN: "单位是美元 / 百万 token。输入包含整段上下文（系统提示、历史、工具输出）；缓存命中的 token 按缓存读价计，缓存两列留空按 0 计。"
       approval.rules:
         title:
           en: "Approval rules"
           zh-CN: "审批规则"
         col:
-          id:
-            en: "ID"
-            zh-CN: "ID"
           tool:
             en: "Tool"
             zh-CN: "工具"
@@ -2113,6 +2113,23 @@ gui:
     add_custom_row:
       en: Add custom row
       zh-CN: 添加自定义行
+    # 表格样式（`TableSpec::grid`）：表下「添加」按钮加一空白行，已有空行时不叠
+    # （见 `setup/tables.rs` 的 `row_is_blank`）。
+    table:
+      add_row:
+        en: Add row
+        zh-CN: 添加
+    # 计价表的模型选择器（分组 + 搜索，与主界面模型菜单同一套来源）。
+    pricing:
+      model_placeholder:
+        en: Choose a model
+        zh-CN: 选择模型
+      no_models:
+        en: No models configured yet — add a provider model on the Models page first.
+        zh-CN: 还没有配置模型：先到「模型」页给 provider 添上模型。
+      no_match:
+        en: No model matches
+        zh-CN: 没有匹配的模型
     import_template:
       en: Import template
       zh-CN: 导入模板

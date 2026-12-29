@@ -421,25 +421,43 @@ fn provider_models(config_path: &Path) -> Vec<(String, String, Vec<String>)> {
     let Ok(config) = qcode_kernel::config::load(config_path) else {
         return Vec::new();
     };
+    provider_model_groups(&config, true)
+}
+
+/// 模型选择器的分组：每组 `(route, 组显示名, 模型 id 列表)`。
+///
+/// `usable_only` 时跳过凭证缺失的 provider（主界面模型菜单用：那种 provider
+/// 既跑不了也不能设为默认，与设置页「设为默认」的可用集合一致）；设置页的
+/// 计价表传 `false`——正在配置、还没填密钥的套餐也要能选到它的模型。
+pub fn provider_model_groups(
+    config: &qcode_kernel::config::Config,
+    usable_only: bool,
+) -> Vec<(String, String, Vec<String>)> {
     // 只列「可访问」的 provider：凭证已配置（或无需密钥）的才算，缺失
     // 密钥的 provider 无法访问、也不能被设为默认，与设置页「设为默认」
     // 按钮的可用集合保持一致。
-    let state = qcode_kernel::provider_registry::ProviderRegistry::new(None)
-        .list_configurable_providers(&config)
-        .into_iter()
-        .map(|row| (row.route, row.credential_state))
-        .collect::<std::collections::BTreeMap<_, _>>();
+    let state = if usable_only {
+        qcode_kernel::provider_registry::ProviderRegistry::new(None)
+            .list_configurable_providers(config)
+            .into_iter()
+            .map(|row| (row.route, row.credential_state))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    } else {
+        std::collections::BTreeMap::new()
+    };
     let mut out = Vec::new();
     for (name, provider) in &config.providers {
-        if !qcode_kernel::provider_registry::configured_models(name, &config) {
+        if !qcode_kernel::provider_registry::configured_models(name, config) {
             continue;
         }
         // 太极内网是 keyless provider（OAuth 运行时登录）：未登录不挡列表，
         // 与设置页「设为默认」的可用口径一致（选中并运行时才触发登录）。
-        if matches!(
-            state.get(name.as_str()),
-            Some(qcode_kernel::provider_registry::CredentialState::Missing)
-        ) && !qcode_kernel::providers::tj::is_tj_route(name)
+        if usable_only
+            && matches!(
+                state.get(name.as_str()),
+                Some(qcode_kernel::provider_registry::CredentialState::Missing)
+            )
+            && !qcode_kernel::providers::tj::is_tj_route(name)
         {
             continue;
         }

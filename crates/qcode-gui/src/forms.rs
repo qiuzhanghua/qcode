@@ -96,6 +96,14 @@ pub struct ColumnSpec {
     pub kind: FieldKind,
 }
 
+/// 计价表的「模型」列是选择器，不是输入框：价格表的 key 就是 provider 里的
+/// 模型 id（`deepseek-v4.1-flash` 与 `deepseek-v4-1-flash` 是两条），用户看不到
+/// 后台存的字符串，手填必然写出一行匹配不上的价格。选中值存在行的 `selects`
+/// 里，读法与 `FieldKind::Select` 一致。
+pub(crate) fn is_model_picker_column(table_key: &str, column_key: &str) -> bool {
+    table_key == "pricing" && column_key == "model"
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct TableSpec {
     pub path: &'static [&'static str],
@@ -103,6 +111,10 @@ pub struct TableSpec {
     pub title: &'static str,
     pub page: Page,
     pub columns: &'static [ColumnSpec],
+    /// 表格样式（表头 + 每行一条 + 行尾删除按钮），而不是每行一张竖排卡片。
+    /// 审批与计价那两张表用表格：字段少、每行都是同一组列；`providers` /
+    /// `mcp.servers` 列多且带编辑弹框，仍是一行一张卡片。
+    pub grid: bool,
 }
 
 // Sandbox mode 按平台展示：每种系统只列出可用的沙箱方案，跨平台迁移配置时
@@ -513,6 +525,7 @@ pub const TABLES: &[TableSpec] = &[
         path: &["providers"],
         title: "gui.setup.spec.providers.title",
         page: Page::Models,
+        grid: false,
         columns: &[
             ColumnSpec {
                 key: "name",
@@ -565,6 +578,7 @@ pub const TABLES: &[TableSpec] = &[
         path: &["pricing"],
         title: "gui.setup.spec.pricing.title",
         page: Page::ApprovalPricing,
+        grid: true,
         columns: &[
             ColumnSpec {
                 key: "model",
@@ -597,12 +611,10 @@ pub const TABLES: &[TableSpec] = &[
         path: &["approval", "rules"],
         title: "gui.setup.spec.approval.rules.title",
         page: Page::ApprovalPricing,
+        grid: true,
+        // 没有 ID 列：规则 ID 由表内自动生成（见 `setup/tables.rs` 的
+        // `next_rule_id`），用户不该给它起名——它只出现在裁决理由与日志里。
         columns: &[
-            ColumnSpec {
-                key: "id",
-                label: "gui.setup.spec.approval.rules.col.id",
-                kind: FieldKind::Text,
-            },
             ColumnSpec {
                 key: "tool",
                 label: "gui.setup.spec.approval.rules.col.tool",
@@ -634,6 +646,7 @@ pub const TABLES: &[TableSpec] = &[
         path: &["mcp", "servers"],
         title: "gui.setup.spec.mcp.servers.title",
         page: Page::Mcp,
+        grid: false,
         columns: &[
             ColumnSpec {
                 key: "name",
