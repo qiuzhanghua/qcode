@@ -754,14 +754,14 @@ impl Shell {
                                     .child("QCode"),
                             )
                             .child(
-                                // 黑底白字的「AI 工具」徽标：给文字留足内边距
-                                //（左右 4px、上下 2px），避免文字压到框边。
+                                // 黑底白字的「编码智能体」徽标：给文字留足内边距
+                                //（左右 4px、上下 1px），避免文字压到框边。
                                 div()
                                     .bg(rgb(0x000000))
                                     .text_color(rgb(0xffffff))
                                     .text_size(sp(10.0))
                                     .px(px(4.0))
-                                    .py(px(2.0))
+                                    .py(px(1.0))
                                     .rounded(px(4.0))
                                     .whitespace_nowrap()
                                     .child(qcode_i18n::tr("gui.sidebar.product_name")),
