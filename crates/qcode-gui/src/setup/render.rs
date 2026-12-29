@@ -1479,13 +1479,13 @@ impl SetupView {
                     this.add_row(spec, window, cx);
                 })),
         );
-        if table.path == ["pricing"] {
+        if let Some(help) = table.help {
             table_view = table_view.child(
                 div()
                     .w_full()
                     .text_size(crate::sp(crate::CAPTION_SIZE))
                     .text_color(muted)
-                    .child(qcode_i18n::tr("gui.setup.spec.pricing.help")),
+                    .child(qcode_i18n::tr(help)),
             );
         }
         table_view.into_any_element()

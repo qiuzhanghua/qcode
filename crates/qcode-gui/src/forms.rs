@@ -111,6 +111,12 @@ pub struct TableSpec {
     pub title: &'static str,
     pub page: Page,
     pub columns: &'static [ColumnSpec],
+    /// 表下那行说明的译文 key（`gui.setup.spec.<table>.help`），没有就是 `None`。
+    ///
+    /// 放在数据表里而不是让渲染处硬写 `tr("…pricing.help")`：门禁 8 是**从这张
+    /// 表反查译文**的（`tests/spec_i18n.rs`），渲染处硬写的 key 它看不见，于是
+    /// 译文被当成没人引用的孤儿。
+    pub help: Option<&'static str>,
     /// 表格样式（表头 + 每行一条 + 行尾删除按钮），而不是每行一张竖排卡片。
     /// 审批与计价那两张表用表格：字段少、每行都是同一组列；`providers` /
     /// `mcp.servers` 列多且带编辑弹框，仍是一行一张卡片。
@@ -525,6 +531,7 @@ pub const TABLES: &[TableSpec] = &[
         path: &["providers"],
         title: "gui.setup.spec.providers.title",
         page: Page::Models,
+        help: None,
         grid: false,
         columns: &[
             ColumnSpec {
@@ -578,6 +585,7 @@ pub const TABLES: &[TableSpec] = &[
         path: &["pricing"],
         title: "gui.setup.spec.pricing.title",
         page: Page::ApprovalPricing,
+        help: Some("gui.setup.spec.pricing.help"),
         grid: true,
         columns: &[
             ColumnSpec {
@@ -611,6 +619,7 @@ pub const TABLES: &[TableSpec] = &[
         path: &["approval", "rules"],
         title: "gui.setup.spec.approval.rules.title",
         page: Page::ApprovalPricing,
+        help: None,
         grid: true,
         // 没有 ID 列：规则 ID 由表内自动生成（见 `setup/tables.rs` 的
         // `next_rule_id`），用户不该给它起名——它只出现在裁决理由与日志里。
@@ -646,6 +655,7 @@ pub const TABLES: &[TableSpec] = &[
         path: &["mcp", "servers"],
         title: "gui.setup.spec.mcp.servers.title",
         page: Page::Mcp,
+        help: None,
         grid: false,
         columns: &[
             ColumnSpec {
