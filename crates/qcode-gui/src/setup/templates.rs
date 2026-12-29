@@ -125,7 +125,6 @@ impl SetupView {
             div()
                 .pt_1()
                 .text_size(sp(SECONDARY_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
                 .child(qcode_i18n::tr("gui.setup.template_imported")),
         );
         if imported.is_empty() {
@@ -143,7 +142,6 @@ impl SetupView {
             div()
                 .pt_1()
                 .text_size(sp(SECONDARY_SIZE))
-                .font_weight(FontWeight::SEMIBOLD)
                 .child(qcode_i18n::tr("gui.setup.template_builtin")),
         );
         if builtin.is_empty() {
@@ -208,6 +206,8 @@ impl SetupView {
                             .child(
                                 div()
                                     .flex_grow(1.0)
+                                    .text_size(sp(18.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .child(qcode_i18n::tr("gui.setup.manage_template")),
                             )
                             .child(
@@ -244,12 +244,23 @@ impl SetupView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let muted = cx.theme().muted_foreground;
+        // 每个条目是一个浅灰底、稍深灰描边的小卡片：它和上面的小节标题、
+        // 旁边的「删除」按钮分开，长列表里一眼能数清有几条。
+        let row_bg = cx.theme().muted;
+        let row_border = cx.theme().border;
         let id = item.id.clone();
         div()
             .flex()
             .flex_row()
             .items_center()
             .gap_2()
+            .w_full()
+            .px(px(10.0))
+            .py(px(8.0))
+            .rounded(px(6.0))
+            .bg(row_bg)
+            .border_1()
+            .border_color(row_border)
             .child(
                 div()
                     .flex_grow(1.0)
