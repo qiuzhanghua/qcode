@@ -323,8 +323,14 @@ pub enum EngineError {
          stopping instead of burning the turn budget"
     )]
     NoProgress { tool: String, rounds: u32 },
-    #[error("--max-cost requires pricing for the model")]
-    MissingPricing,
+    /// 有成本上限却没有这个模型的费率：算不出钱就刹不住车，所以直接拒绝这一轮。
+    /// 消息点名模型并说清怎么修——用户看到的是这句话，不是「某个模型」。
+    #[error(
+        "--max-cost requires pricing for model '{model}'; add a [pricing.\"{model}\"] \
+         section with input_usd_per_mtok and output_usd_per_mtok, or clear \
+         agent.max_cost_usd"
+    )]
+    MissingPricing { model: String },
     #[error("{mime} attachments are not supported")]
     UnsupportedAttachment { mime: String },
     #[error("attachment payload is not valid base64")]

@@ -263,7 +263,9 @@ where
     F: FnMut(&Event),
 {
     if options.max_cost_usd.is_some() && options.pricing.is_none() {
-        return Err(EngineError::MissingPricing);
+        return Err(EngineError::MissingPricing {
+            model: options.model.to_string(),
+        });
     }
 
     // The window number and the paused turn it continues are the engine's to

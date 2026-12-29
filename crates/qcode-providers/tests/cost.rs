@@ -388,7 +388,15 @@ async fn missing_pricing_is_rejected_by_the_engine() {
     .await
     .unwrap_err();
 
-    assert!(matches!(error, EngineError::MissingPricing));
+    // 消息点名缺价格的那个模型，并说清补在哪：用户看到的就是这句话。
+    assert!(
+        matches!(&error, EngineError::MissingPricing { model } if model == "cost-model"),
+        "{error}"
+    );
+    assert!(
+        error.to_string().contains("[pricing.\"cost-model\"]"),
+        "{error}"
+    );
 }
 
 #[tokio::test]
