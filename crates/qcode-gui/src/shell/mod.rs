@@ -295,6 +295,11 @@ pub(crate) struct Shell {
     /// Scheduled instant to close the rail popup once both the dot and the
     /// popup content have lost hover. `None` = no close pending.
     pub(crate) rail_popup_close_at: Option<std::time::Instant>,
+    /// 刻度条自己的滚动位置（距内容顶部的像素）。刻度固定 10px 间距、不压缩，
+    /// 放不下时滚这里；见 `render/rail.rs` 的 `rail_geometry` / `rail_window`。
+    pub(crate) rail_scroll: f32,
+    /// 指针是否在刻度条上：在的时候暂停自动跟随，别让刻度在指针底下跑。
+    pub(crate) rail_hovered: bool,
     /// Height of the transcript viewport, measured during prepaint. The rail
     /// popover budgets itself against half of it, so the card never reaches
     /// into the composer.
@@ -667,6 +672,8 @@ impl Shell {
             copied_flash: None,
             rail_popup: None,
             rail_popup_close_at: None,
+            rail_scroll: 0.0,
+            rail_hovered: false,
             transcript_height: std::rc::Rc::new(std::cell::Cell::new(600.0)),
             transcript_width: std::rc::Rc::new(std::cell::Cell::new(0.0)),
             backend,
