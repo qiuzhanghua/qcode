@@ -2076,6 +2076,45 @@ fn subagent_container_row(
     row.into_any_element()
 }
 
+/// 一次 `ask_user` 调用的问答：每题标题（可带眉题）加一行答案。用户自己输入的
+/// 文字原样渲染 —— 里面的换行就是多行，不像原始 JSON 那样显示成 `\n`。
+fn ask_result_card(pairs: &[qcode_ui_state::question_reply::AskResultPair]) -> AnyElement {
+    let skipped = qcode_i18n::tr("gui.transcript.question_reply.skipped").into_owned();
+    let mut list = div().flex().flex_col().gap_2().w_full();
+    for pair in pairs {
+        let mut item = div().flex().flex_col().gap_0p5();
+        if let Some(header) = &pair.header {
+            item = item.child(
+                div()
+                    .text_size(sp(CAPTION_SIZE))
+                    .text_color(rgb(0x999999))
+                    .child(header.clone()),
+            );
+        }
+        item = item.child(
+            div()
+                .text_size(sp(SECONDARY_SIZE))
+                .line_height(sp(SECONDARY_LINE))
+                .text_color(rgb(0x888888))
+                .child(pair.question.clone()),
+        );
+        let answer = if pair.values.is_empty() {
+            div()
+                .text_size(sp(ANSWER_SIZE))
+                .line_height(sp(ANSWER_LINE))
+                .text_color(rgb(0x999999))
+                .child(skipped.clone())
+        } else {
+            div()
+                .text_size(sp(ANSWER_SIZE))
+                .line_height(sp(ANSWER_LINE))
+                .child(pair.values.join(", "))
+        };
+        list = list.child(item.child(answer));
+    }
+    list.into_any_element()
+}
+
 /// 迟到回答（超时后用户提交的 `ask_user` 答案）的问答配对卡片：右对齐用户
 /// 气泡，每题一行「问题 → 答案」，跳过的题显示专门文案；payload 不可解析
 /// 时回退展示原始文本（现状兜底）。
@@ -2143,11 +2182,15 @@ fn question_reply_bubble(
             }
             questions.into_any_element()
         }
-        None => cached_text_view(shell, format!("user-{index}"), text)
-            .code_block_actions(|_, _, _| div().into_any_element())
-            .text_size(sp(ANSWER_SIZE))
-            .line_height(sp(ANSWER_LINE))
-            .into_any_element(),
+        None => cached_text_view(
+            shell,
+            format!("user-{index}"),
+            &qcode_ui_state::markdown_text::hard_line_breaks(text),
+        )
+        .code_block_actions(|_, _, _| div().into_any_element())
+        .text_size(sp(ANSWER_SIZE))
+        .line_height(sp(ANSWER_LINE))
+        .into_any_element(),
     };
     column = column.child(
         div()
@@ -2315,7 +2358,9 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                                                 cached_text_view(
                                                     shell,
                                                     format!("scheduled-{index}"),
-                                                    &prompt,
+                                                    &qcode_ui_state::markdown_text::hard_line_breaks(
+                                                        &prompt,
+                                                    ),
                                                 )
                                                 .code_block_actions(|_, _, _| {
                                                     div().into_any_element()
@@ -2350,9 +2395,16 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     .text_size(sp(ANSWER_SIZE))
                     .line_height(sp(ANSWER_LINE))
                     .child(
-                        cached_text_view(shell, format!("user-{index}"), text)
-                            .text_size(sp(ANSWER_SIZE))
-                            .line_height(sp(ANSWER_LINE)),
+                        // 用户自己敲的换行是内容，不是 Markdown 的软换行（见
+                        // `hard_line_breaks`）：不补成硬换行的话，段内单换行会被
+                        // 渲染成一个空格，看起来像被去掉了。
+                        cached_text_view(
+                            shell,
+                            format!("user-{index}"),
+                            &qcode_ui_state::markdown_text::hard_line_breaks(text),
+                        )
+                        .text_size(sp(ANSWER_SIZE))
+                        .line_height(sp(ANSWER_LINE)),
                     ),
             );
             // Pictures sit under the question, inside the same bubble column, so
@@ -2493,7 +2545,34 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                     .get("command")
                     .and_then(|value| value.as_str())
                     .map(str::to_string);
-                let output_line_count = tool.output.lines().count();
+                // `ask_user` 的结果是 `{"answers":[…]}`：用户输入里的换行在 JSON 里
+                // 是转义的 `\n`，原样显示会把多行回答压成一行。这里按「问题 → 答案」
+                // 渲染，换行还原成真换行（见 ask_result_card）。
+                let ask_pairs = (tool.name == "ask_user")
+                    .then(|| {
+                        qcode_ui_state::question_reply::parse_ask_result(&tool.output).map(
+                            |answers| {
+                                qcode_ui_state::question_reply::ask_result_pairs(
+                                    &tool.arguments,
+                                    &answers,
+                                )
+                            },
+                        )
+                    })
+                    .flatten();
+                let output_line_count = match &ask_pairs {
+                    Some(pairs) => pairs
+                        .iter()
+                        .map(|pair| {
+                            1 + pair
+                                .values
+                                .iter()
+                                .map(|value| value.lines().count())
+                                .sum::<usize>()
+                        })
+                        .sum(),
+                    None => tool.output.lines().count(),
+                };
                 // 长输出（超过 15 行，或单行/整体超长）在框内纵向滚动，不显示
                 // 滚动条，框底挂「收起」按钮收起整块；短输出直接完整展示。
                 let long_output = output_line_count > PROCESS_BOX_MAX_LINES
@@ -2531,15 +2610,17 @@ pub(crate) fn block_row(index: usize, shell: &Shell, entity: &Entity<Shell>) -> 
                                 // Markdown：shell / git diff 的输出里常含 `#`、`-`、`+`、
                                 // `**` 等字符，交给 Markdown 会出现标题变大、列表圆点、
                                 // 加粗、灰色框等错乱。这里是简单的展示，忠实于终端即可。
-                                .child(
-                                    div()
+                                .child(match &ask_pairs {
+                                    Some(pairs) => ask_result_card(pairs),
+                                    None => div()
                                         .w_full()
                                         .font_family(shell.mono_font.clone())
                                         .text_size(sp(RESULT_SIZE))
                                         .line_height(sp(RESULT_LINE))
                                         .text_color(rgb(0x888888))
-                                        .child(tool.output.clone()),
-                                )
+                                        .child(tool.output.clone())
+                                        .into_any_element(),
+                                })
                                 .into_any_element()
                         });
                     if long_output {

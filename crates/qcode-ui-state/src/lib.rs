@@ -5,6 +5,7 @@
 //! and lets the renderer be exercised with `TestBackend`.
 
 pub mod composer;
+pub mod markdown_text;
 pub mod pause;
 pub mod question_reply;
 mod tool_diff;
