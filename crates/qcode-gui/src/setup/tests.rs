@@ -1444,3 +1444,55 @@ fn language_change_compares_the_normalised_choice() {
     assert!(super::language_changed(Some("zh-CN"), Some("en")));
     assert!(super::language_changed(Some("en"), None));
 }
+
+/// 成本上限没有该模型的计价条目时拦住写盘（否则配置会停在「有上限、无价格」：
+/// CLI 下次启动直接退出、GUI 第一条消息就失败）。消息要点名该补哪个模型。
+#[test]
+fn a_cost_cap_without_pricing_is_refused_by_name() {
+    use super::save::cost_cap_needs_pricing;
+    use qcode_core::cost::Pricing;
+    use qcode_kernel::config::{Config, DefaultModelConfig, ProviderConfig};
+
+    let mut config = Config {
+        default_model: DefaultModelConfig {
+            provider: Some("deepseek".into()),
+            model: Some("deepseek-flash".into()),
+        },
+        ..Config::default()
+    };
+    config.providers.insert(
+        "deepseek".into(),
+        ProviderConfig {
+            base_url: Some("https://api.deepseek.com/v1".into()),
+            // 无密钥提供方：这条用例不该依赖跑测试的那台机器导出过什么 env。
+            api_key_env: Some(String::new()),
+            default_model: Some("deepseek-flash".into()),
+            ..ProviderConfig::default()
+        },
+    );
+    // 没设上限时，价格表在不在都不关这里的事。
+    assert_eq!(cost_cap_needs_pricing(&config), None);
+
+    config.agent.max_cost_usd = Some(2.0);
+    let message = cost_cap_needs_pricing(&config).expect("no pricing entry");
+    assert!(message.contains("deepseek-flash"), "{message}");
+
+    // 补上这一条就放行。
+    config.pricing.insert(
+        "deepseek-flash".into(),
+        Pricing {
+            input_usd_per_mtok: 0.28,
+            output_usd_per_mtok: 0.42,
+            ..Pricing::default()
+        },
+    );
+    assert_eq!(cost_cap_needs_pricing(&config), None);
+
+    // 条目在但不合法（负数）同样拦住。
+    config
+        .pricing
+        .get_mut("deepseek-flash")
+        .expect("row")
+        .input_usd_per_mtok = -1.0;
+    assert!(cost_cap_needs_pricing(&config).is_some());
+}

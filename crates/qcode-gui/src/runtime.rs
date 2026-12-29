@@ -664,6 +664,21 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                     let task_scheduled = $scheduled;
                     let task_goal_round = $goal_round;
                     let target: SessionTarget = $target;
+                    // 成本上限是按 token 计价刹的车：计价表里没有当前模型就没法算钱。
+                    // 在这里就把话说清楚（点名模型、说清去哪儿补），别让这一轮跑到
+                    // 引擎里才撞上一句读不懂的报错——那时输入框已经清空、消息已经落盘，
+                    // 用户只会看到一条失败。
+                    if $max_cost.is_some() && pricing.is_none() {
+                        tracing::warn!(
+                            model = %model,
+                            "cost cap without pricing; refusing to start the turn"
+                        );
+                        port.tagged(target).send_turn_failed(qcode_i18n::trp(
+                            "gui.err.cost_cap_needs_pricing",
+                            &[model.as_str()],
+                        ));
+                        continue;
+                    }
                     let target = match target.id() {
                         Some(_) => target,
                         None => {
@@ -1210,6 +1225,17 @@ pub(crate) fn spawn(engine: Engine, port: KernelPort, mut commands: UnboundedRec
                                 }
                                 model = next;
                                 pricing = engine.pricing_table.get(&model).copied();
+                                // 切到计价表里没有的模型：成本上限对它算不出钱来。现在就
+                                // 提醒一句，而不是等用户发出去才看到一条失败——「上限在、
+                                // 价格无」在这个组合产生的那一刻就该可见。
+                                if pricing.is_none() && engine.max_cost_usd.is_some() {
+                                    port.tagged(current.clone()).send_notice(
+                                        qcode_i18n::trp(
+                                            "gui.err.cost_cap_needs_pricing",
+                                            &[model.as_str()],
+                                        ),
+                                    );
+                                }
                                 // “切即默认”：切换模型同时写进 [default-model]，
                                 // 新会话默认用它；写失败只记日志，不阻断切换。
                                 if let Err(error) = qcode_kernel::config_edit::set_default_model(

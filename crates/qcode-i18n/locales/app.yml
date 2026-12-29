@@ -254,6 +254,12 @@ gui:
     apply_settings_stale:
       en: "cannot apply settings: %{0} (still using the previous kernel)"
       zh-CN: "应用设置失败：%{0}（仍在用上一个内核）"
+    # 成本上限（`[agent] max_cost_usd`）配了、但这个模型在计价表里没有条目：
+    # 算不出钱就刹不住车，所以这一轮直接不开。两处用同一句——切到没价格的
+    # 模型时的一句提示，和发消息时拒开这一轮的说明。
+    cost_cap_needs_pricing:
+      en: "A cost cap is set, but there is no price entry for model %{0}. Add one under Approval & Pricing → Pricing, or clear the cap."
+      zh-CN: "设了成本上限，但计价表里没有模型 %{0} 的条目。请到「审批与计价 → 计价」补一条，或清空成本上限。"
 
   # 主界面的凭证卡片与「配置API KEY」弹窗（`auth.rs` / `render/main.rs`）：
   # 打开 qcode、切 provider、切对话时检查当前选中的 provider —— 缺 API 密钥
@@ -2317,6 +2323,11 @@ gui:
       form_invalid:
         en: "The form still has problems; nothing was written: %{0}"
         zh-CN: 表单有问题，改动没有写入：%{0}
+      # 成本上限没有该模型的计价条目：拦住写盘（否则配置会停在「有上限、
+      # 无价格」，CLI 起不来、GUI 第一条消息就失败）。
+      cost_cap_needs_pricing:
+        en: "The cost cap needs a price entry for model %{0}; add one under Approval & Pricing → Pricing first, or clear the cap."
+        zh-CN: 成本上限需要模型 %{0} 的计价条目：请先到「审批与计价 → 计价」补一条，或清空成本上限。
 
   # 技能列表（ADR-0110）：直接在设置页看清有哪些技能、谁给的、逐个启停。
   skills:

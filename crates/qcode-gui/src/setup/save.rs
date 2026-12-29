@@ -7,6 +7,30 @@ use super::*;
 /// 为什么需要：设置页每写一次表格都会重写整份配置，而 `[default-model]`
 /// 也在这份配置里——但它的另一个写者（主窗口模型菜单的「切即默认」）在
 /// 设置窗口之外。不刷新就会用草稿里的旧值把人家刚切的模型改回去。
+/// 成本上限要按 token 计价才能刹车：计价表里没有「这一次会跑的模型」的条目时，
+/// 光有上限算不出钱来。落盘之前拦住——否则配置会停在「有上限、无价格」这个
+/// 组合上：CLI 下次启动直接退出，GUI 第一条消息就失败（ADR-0065 决定 7：价格
+/// 不猜，所以缺的那条只能由用户补）。
+///
+/// 校验的是解析出来的模型（`[default-model]` → 提供方的 `default_model`），
+/// 也就是下一次会话真正会用的那一个。解析不了时返回 `None`：那种配置由
+/// 别的校验报错，这里不抢话。
+pub(crate) fn cost_cap_needs_pricing(config: &Config) -> Option<String> {
+    let max_cost = config.agent.max_cost_usd?;
+    let resolved = config::resolve(config, &config::Overrides::default(), &|key| {
+        std::env::var(key).ok()
+    })
+    .ok()?;
+    match config::pricing_for(config, &resolved.model, Some(max_cost)) {
+        Ok(_) => None,
+        Err(config::ConfigError::PricingRequired { model }) => Some(qcode_i18n::trp(
+            "gui.setup.save_error.cost_cap_needs_pricing",
+            &[model.as_str()],
+        )),
+        // 价格条目在但不合法（负数 / NaN）也是一样落不了盘。
+        Err(error) => Some(error.to_string()),
+    }
+}
 pub(crate) fn adopt_disk_default_model(
     draft: &mut Config,
     snapshot: &config::DefaultModelConfig,
@@ -117,6 +141,11 @@ impl SetupView {
                 std::env::var(key).ok()
             })
             .map_err(|error| error.to_string())?;
+            // 成本上限没有价格条目就算不出钱、刹不住车：拦住这一份配置，并说清
+            // 该给哪个模型补 `[pricing."<model>"]`。
+            if let Some(error) = cost_cap_needs_pricing(&config) {
+                return Err(error);
+            }
             // 向导的最后一关（Review 页的「保存并开始」）：用户可能跳过搜索页
             // 直接到这里，所以这里再拦一次。settings 模式不校验（自动保存，用户
             // 可能先开开关再补 key），由 Search 页的行内警示盯着。
@@ -571,6 +600,26 @@ impl SetupView {
         }
     }
 
+    /// 落盘前的最后一道：这份配置「有成本上限、没该模型的费率」时拒绝写入，
+    /// 并把原因挂到设置页顶部（编辑弹框开着时挂到弹框内）。
+    ///
+    /// `path` 给标量自动保存用：只有改到 `agent.max_cost_usd` 本身才查——别的
+    /// 字段的写入只动它自己那一行，不该被一个还没补价格的草稿上限连坐。
+    fn cost_cap_gate(&mut self, config: &Config, path: Option<&[&str]>) -> Result<(), String> {
+        if let Some(path) = path
+            && path != ["agent", "max_cost_usd"]
+        {
+            return Ok(());
+        }
+        let Some(error) = cost_cap_needs_pricing(config) else {
+            return Ok(());
+        };
+        self.show_save_error(error.clone());
+        Err(qcode_i18n::trp(
+            "gui.setup.save_error.form_invalid",
+            &[&error],
+        ))
+    }
     /// Persist one scalar config key. `apply_scalar` is authoritative for what
     /// a field writes, so the value is validated through it before the file is
     /// touched; a half-typed numeric field never writes junk.
@@ -584,6 +633,7 @@ impl SetupView {
             // typed into it, so nothing can be lost by calling this a success.
             return Ok(());
         };
+        self.cost_cap_gate(&config, Some(path))?;
         // 语言切换的提示与写盘**同时**出现，不等磁盘回执：语言在进程启动那一刻定死
         // （ADR-0105 §9），改了配置也不会重绘界面，能立刻说的就立刻说。
         if language_changed(
@@ -608,6 +658,7 @@ impl SetupView {
         let Some((config, value)) = self.build_scalar(path, cx)? else {
             return Ok(());
         };
+        self.cost_cap_gate(&config, Some(path))?;
         qcode_kernel::config_edit::set_scalar(&self.path, path, value.as_deref()).map_err(
             |error| {
                 qcode_i18n::trp(
@@ -653,6 +704,7 @@ impl SetupView {
         match self.build_config(cx, false) {
             Ok(mut config) => {
                 self.keep_foreign_default_model(&mut config);
+                self.cost_cap_gate(&config, None)?;
                 let path = self.path.clone();
                 let config_for_write = config.clone();
                 self.spawn_config_write(config, AutoSaveKind::Tables, cx, move || {
@@ -694,6 +746,7 @@ impl SetupView {
         match self.build_config(cx, false) {
             Ok(mut config) => {
                 self.keep_foreign_default_model(&mut config);
+                self.cost_cap_gate(&config, None)?;
                 match write_config(&self.path, &config) {
                     Ok(()) => {
                         self.config = config;
