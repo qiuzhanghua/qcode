@@ -42,6 +42,40 @@ mod tests;
 
 pub(crate) use fields::*;
 pub(crate) use skills::OpenSkill;
+pub(crate) use tables::{is_commit_table, snapshot_of_row};
+
+/// 表格行的两种状态（设置模式的三张表：MCP / 审批规则 / 计价）。
+///
+/// 查看态只显示已提交的文本（空值是 `—`）加一个「编辑」；编辑态是输入控件
+/// 加「保存」/「取消」。同一时刻只有一行在编辑态（`SetupView::editing_row`）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RowMode {
+    View,
+    Edit,
+}
+
+/// 一行「已提交」的值：查看态显示它，「取消」回到它。
+///
+/// 存的是字符串而不是控件句柄——查看态不该再去读 `Entity`，回滚也只是把
+/// 字符串写回输入框。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct RowSnapshot {
+    pub(crate) cells: BTreeMap<&'static str, String>,
+    pub(crate) textareas: BTreeMap<&'static str, String>,
+    pub(crate) bools: BTreeMap<&'static str, bool>,
+    pub(crate) selects: BTreeMap<&'static str, String>,
+    /// Provider 行的模型目录：弹框里能加/删/改，「取消」要一起回滚。
+    pub(crate) models: Vec<ModelSnapshot>,
+}
+
+/// 模型目录里的一行，存成文本（回滚时再造回输入控件）。
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct ModelSnapshot {
+    pub(crate) id: String,
+    pub(crate) name: String,
+    pub(crate) context_window: String,
+    pub(crate) max_tokens: String,
+}
 
 /// One editable cell in a table row.
 pub(crate) struct RowState {
@@ -60,6 +94,15 @@ pub(crate) struct RowState {
     /// The provider route's model catalog (U2), as editable draft rows. An
     /// empty list means "serve the catalog's built-in models".
     models: Vec<ModelRowState>,
+    /// 查看态 / 编辑态。`providers` 行恒为查看态（设置模式的字段编辑在弹框里，
+    /// 向导模式不区分）。
+    mode: RowMode,
+    /// 最后一次提交的值；`None` = 还没提交过（新加的行）。查看态显示它，
+    /// 「取消」回到它，`None` 时「取消」等于把这一行丢掉。
+    committed: Option<RowSnapshot>,
+    /// 点「保存」没通过校验的原因，显示在该行按钮旁边（不占页面顶部的全局
+    /// 错误位：那一条是给自动保存字段用的）。
+    error: Option<String>,
 }
 
 /// One model row of a provider's catalog: id/name plus the two capacities,
@@ -131,6 +174,9 @@ pub struct SetupView {
     /// Models-section state (settings mode, provider card list).
     /// The route whose edit dialog is open; one provider at a time.
     editing_provider: Option<String>,
+    /// Provider 编辑弹框打开那一刻的行值：弹框的「取消」按它回滚。没有它，
+    /// 取消掉的草稿会留在行里，被下一次表格写盘一起带进 config.toml。
+    provider_editor_snapshot: Option<RowSnapshot>,
     /// 编辑已有 Provider 时锁定套餐：从卡片「编辑」进入的编辑页不允许切换
     /// 套餐（一个 Provider 的套餐在添加时确定）；picker 添加流程不受限。
     editing_package_locked: bool,
@@ -502,6 +548,7 @@ impl SetupView {
             shell_probe_note: None,
             shell_probe_rx: None,
             editing_provider: None,
+            provider_editor_snapshot: None,
             editing_package_locked: false,
             editor_expanded: false,
             provider_error: None,

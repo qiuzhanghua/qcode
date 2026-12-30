@@ -1,6 +1,7 @@
 use super::*;
 use crate::CloseSettingsShortcut;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::Disableable as _;
 use gpui_kit::component::Sizable as _;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::Textarea;
@@ -618,6 +619,7 @@ impl Render for SetupView {
             // the 「添加模型」provider picker, the custom-provider declaration
             // dialog, the probe candidate picker and the delete confirmation.
             .child(self.render_provider_dialog(cx))
+            .child(self.render_mcp_dialog(cx))
             .child(self.render_add_model_dialog(cx))
             .child(self.render_provider_picker(cx))
             .child(self.render_custom_card(cx))
@@ -1006,6 +1008,11 @@ impl SetupView {
             return self.render_grid_table(table, window, cx);
         }
         let key = table.path.join(".");
+        // 设置模式下 MCP 是一行一台服务器的列表（`mcp_list_row`），字段在浮窗里
+        // 改（`render_mcp_dialog`）；审批与计价是表格样式，在 `render_grid_table`
+        // 里各自分查看态 / 编辑态。同一时刻只有一行能进编辑态（`editing_row`）。
+        let commit_mode = !self.wizard && is_commit_table(&key);
+        let editing = self.editing_row();
         let rows = self
             .tables
             .get(&key)
@@ -1014,6 +1021,13 @@ impl SetupView {
                     .rows
                     .iter()
                     .map(|row| {
+                        // 设置模式下 MCP 是列表：一行一台服务器，字段在浮窗里改
+                        // （`render_mcp_dialog`）。卡片式放不下十来条字段，两台
+                        // 服务器就把页面顶出屏幕。
+                        if commit_mode {
+                            return mcp_list_row(&key, row, editing.as_ref(), cx)
+                                .into_any_element();
+                        }
                         let mut card = div().flex().flex_col().gap_1().p_2();
                         for column in table.columns {
                             let control = match column.kind {
@@ -1036,7 +1050,6 @@ impl SetupView {
                                                     {
                                                         row.bools.insert(column_key, *checked);
                                                     }
-                                                    view.auto_save(cx, AutoSaveKind::Tables, false);
                                                     cx.notify();
                                                 });
                                             }
@@ -1096,7 +1109,6 @@ impl SetupView {
                                                             row_id, &previous, &next, window, cx,
                                                         );
                                                     }
-                                                    view.auto_save(cx, AutoSaveKind::Tables, false);
                                                     cx.notify();
                                                 });
                                             }),
@@ -1173,12 +1185,94 @@ impl SetupView {
             .unwrap_or_default();
 
         let table_key = key.clone();
-        let mut table_view = div()
+        // 「MCP 服务器」标题行：左边标题，右边是这一页的两个动作「＋ 添加」
+        // 与「管理模板」（TEMPLATES.md §8 的对话框入口），`justify_between`
+        // 把动作推到行尾；标题下面再用一条灰线把标题与服务器列表分开。
+        //
+        // 两个按钮原先都在表底、挤在说明文字下面，而每张服务器卡片有十来个
+        // 字段、很长，「添加」被顶到页面最下方很难看见；模型页把「＋ 添加
+        // 模型/供应商」放在列表上方，这里跟它对齐（「入口在列表上方」）。
+        let mcp_table = table.path == ["mcp", "servers"];
+        let manage_in_title = mcp_table && !self.wizard;
+        let mut title_row = div()
             .flex()
-            .flex_col()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
             .gap_2()
-            .child(div().child(qcode_i18n::tr(table.title)))
-            .children(rows);
+            .child(div().child(qcode_i18n::tr(table.title)));
+        if mcp_table {
+            let add_key = key.clone();
+            let mut actions = div().flex().flex_row().items_center().gap_2().child(
+                Button::new(format!("add-{key}"))
+                    .label(qcode_i18n::tr("gui.setup.table.add_row"))
+                    .when(editing.is_some(), |button| button.disabled(true))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let spec = forms::TABLES
+                            .iter()
+                            .find(|spec| spec.path.join(".") == add_key)
+                            .expect("table spec");
+                        this.add_row(spec, window, cx);
+                    })),
+            );
+            if manage_in_title {
+                actions = actions.child(
+                    Button::new(format!("manage-template-{key}"))
+                        .label(qcode_i18n::tr("gui.setup.manage_template"))
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.open_template_manager(qcode_kernel::template::Kind::Mcp, cx);
+                        })),
+                );
+            }
+            title_row = title_row.child(actions);
+        }
+        let mut table_view = div().flex().flex_col().gap_2().child(title_row);
+        if mcp_table {
+            table_view = table_view.child(div().h(px(1.0)).w_full().bg(cx.theme().border));
+        }
+        if mcp_table && commit_mode {
+            // 表头与列表行同一套列宽（`MCP_NAME_WIDTH` / `flex_1` /
+            // `MCP_ENABLED_WIDTH` / `MCP_ACTION_WIDTH`），底色沿用表格样式的
+            // `table_head`：几台服务器并排时对得上号。
+            table_view = table_view.child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_3()
+                    .px_2()
+                    .py_1()
+                    .rounded(cx.theme().radius)
+                    .bg(cx.theme().table_head)
+                    .text_color(cx.theme().table_head_foreground)
+                    .text_size(crate::sp(crate::CAPTION_SIZE))
+                    .child(
+                        div()
+                            .w(px(MCP_NAME_WIDTH))
+                            .min_w_0()
+                            .child(qcode_i18n::tr("gui.setup.spec.mcp.servers.col.name")),
+                    )
+                    .child(
+                        div()
+                            .w(px(MCP_TRANSPORT_WIDTH))
+                            .child(qcode_i18n::tr("gui.setup.spec.mcp.servers.col.transport")),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(qcode_i18n::tr("gui.setup.spec.mcp.servers.col.target")),
+                    )
+                    .child(
+                        div()
+                            .w(px(MCP_ENABLED_WIDTH))
+                            .child(qcode_i18n::tr("gui.setup.spec.mcp.servers.col.enabled")),
+                    )
+                    .child(div().w(px(MCP_ACTION_WIDTH))),
+            );
+        }
+        table_view = table_view.children(rows);
         if table.path == ["mcp", "servers"] {
             // 说明文字限制在表格宽度内并允许换行，避免单行长文本撑大设置框。
             table_view = table_view.child(
@@ -1205,18 +1299,21 @@ impl SetupView {
             }
             table_view = table_view.child(presets);
         }
-        table_view = table_view.child(
-            Button::new(format!("add-{key}"))
-                .label(qcode_i18n::tr("gui.setup.add_custom_row"))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let spec = forms::TABLES
-                        .iter()
-                        .find(|spec| spec.path.join(".") == table_key)
-                        .expect("table spec");
-                    this.add_row(spec, window, cx);
-                })),
-        );
-        if table.path == ["mcp", "servers"] || table.path == ["providers"] {
+        if !mcp_table {
+            // MCP 表的「＋ 添加」在标题行（见上），其余卡片表仍在表底放一个。
+            table_view = table_view.child(
+                Button::new(format!("add-{key}"))
+                    .label(qcode_i18n::tr("gui.setup.add_custom_row"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let spec = forms::TABLES
+                            .iter()
+                            .find(|spec| spec.path.join(".") == table_key)
+                            .expect("table spec");
+                        this.add_row(spec, window, cx);
+                    })),
+            );
+        }
+        if !manage_in_title && (table.path == ["mcp", "servers"] || table.path == ["providers"]) {
             // TEMPLATES.md §8: settings mode manages templates through one
             // dialog — imported on top with delete buttons, the built-in ones
             // below. The wizard has no manager dialog, so it keeps the one-shot
@@ -1321,10 +1418,23 @@ struct GridRow {
     textareas: BTreeMap<&'static str, Entity<TextareaState>>,
     bools: BTreeMap<&'static str, bool>,
     selects: BTreeMap<&'static str, String>,
+    /// 查看态 / 编辑态，以及查看态要显示的已提交值与行内错误。
+    mode: RowMode,
+    snapshot: Option<RowSnapshot>,
+    error: Option<String>,
 }
 
-/// 表格样式里行尾「删除」按钮那一列占的宽度。
-const GRID_ACTION_WIDTH: f32 = 76.0;
+/// 表格样式里行尾按钮那一列占的宽度：查看态「编辑」+「移除」，编辑态
+/// 「保存」+「取消」，比原来只有一个「移除」宽一倍。
+const GRID_ACTION_WIDTH: f32 = 150.0;
+
+/// MCP 列表的列宽：名称、传输、启用状态、动作（「命令 / 地址」那一列吃剩下的
+/// `flex_1`）。表头（`render_table` 里那行灰底）与每一行（`mcp_list_row`）用
+/// 同一套，否则两行对不齐。
+const MCP_NAME_WIDTH: f32 = 180.0;
+const MCP_TRANSPORT_WIDTH: f32 = 72.0;
+const MCP_ENABLED_WIDTH: f32 = 64.0;
+const MCP_ACTION_WIDTH: f32 = 160.0;
 
 impl SetupView {
     /// 表格样式（`TableSpec::grid`）：表头是列名，一条记录一行，行尾删除按钮，
@@ -1340,6 +1450,8 @@ impl SetupView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let key = table.path.join(".");
+        let commit_mode = !self.wizard && is_commit_table(&key);
+        let editing = self.editing_row();
         let muted = cx.theme().muted_foreground;
 
         // 表头吃掉主题的 table_head 底色（浅灰）与 table_head_foreground 字色：
@@ -1378,6 +1490,9 @@ impl SetupView {
                         textareas: row.textareas.clone(),
                         bools: row.bools.clone(),
                         selects: row.selects.clone(),
+                        mode: row.mode,
+                        snapshot: row.committed.clone(),
+                        error: row.error.clone(),
                     })
                     .collect()
             })
@@ -1395,9 +1510,14 @@ impl SetupView {
                 .py_1()
                 .border_b_1()
                 .border_color(cx.theme().table_row_border);
+            let viewing = commit_mode && row.mode == RowMode::View;
             for column in table.columns {
                 let label = qcode_i18n::tr(column.label);
-                let control: AnyElement = if forms::is_model_picker_column(&key, column.key) {
+                let control: AnyElement = if viewing {
+                    div()
+                        .child(view_cell_text(&key, column, row.snapshot.as_ref()))
+                        .into_any_element()
+                } else if forms::is_model_picker_column(&key, column.key) {
                     let current = row.selects.get(column.key).cloned().unwrap_or_default();
                     self.model_picker_cell(&key, row.id, current, window, cx)
                 } else {
@@ -1420,7 +1540,6 @@ impl SetupView {
                                             {
                                                 row.bools.insert(column_key, *checked);
                                             }
-                                            view.auto_save(cx, AutoSaveKind::Tables, false);
                                             cx.notify();
                                         });
                                     }
@@ -1446,17 +1565,25 @@ impl SetupView {
                 };
                 line = line.child(div().flex_1().min_w_0().child(control));
             }
-            let table_key = key.clone();
-            let row_id = row.id;
-            line = line.child(
-                div().w(px(GRID_ACTION_WIDTH)).child(
-                    Button::new(format!("remove-{key}-{row_id}"))
-                        .label(qcode_i18n::tr("gui.setup.action.remove"))
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.remove_row(&table_key, row_id, cx);
-                        })),
-                ),
-            );
+            line = line.child(div().w(px(GRID_ACTION_WIDTH)).child(if commit_mode {
+                row_actions(
+                    &key,
+                    row.id,
+                    row.mode,
+                    row.error.as_deref(),
+                    editing.as_ref(),
+                    cx,
+                )
+            } else {
+                let table_key = key.clone();
+                let row_id = row.id;
+                Button::new(format!("remove-{key}-{row_id}"))
+                    .label(qcode_i18n::tr("gui.setup.action.remove"))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.remove_row(&table_key, row_id, cx);
+                    }))
+                    .into_any_element()
+            }));
             lines.push(line.into_any_element());
         }
 
@@ -1471,6 +1598,7 @@ impl SetupView {
         table_view = table_view.child(
             Button::new(format!("add-{key}"))
                 .label(qcode_i18n::tr("gui.setup.table.add_row"))
+                .when(editing.is_some(), |button| button.disabled(true))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     let spec = forms::TABLES
                         .iter()
@@ -1545,7 +1673,6 @@ impl SetupView {
                                     {
                                         row.selects.insert(column_key, value.clone());
                                     }
-                                    view.auto_save(cx, AutoSaveKind::Tables, false);
                                     cx.notify();
                                 });
                                 if let Some(state) = dismiss.upgrade() {
@@ -1691,7 +1818,6 @@ impl SetupView {
                                         {
                                             row.selects.insert("model", value.clone());
                                         }
-                                        view.auto_save(cx, AutoSaveKind::Tables, false);
                                         cx.notify();
                                     });
                                     if let Some(state) = dismiss.upgrade() {
@@ -1822,4 +1948,453 @@ impl SetupView {
         }
         row.into_any_element()
     }
+
+    /// MCP 服务器编辑浮窗（设置模式）：新增与编辑都走它。
+    ///
+    /// 行在编辑态时显示：字段是草稿，「保存」走 `commit_row`（加载路径校验 +
+    /// 一次整份写盘），「取消」走 `cancel_row`（回滚；新加的行直接丢掉）。
+    pub(crate) fn render_mcp_dialog(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.wizard {
+            return div().into_any_element();
+        }
+        let Some(row_id) = self
+            .editing_row()
+            .filter(|(key, _)| key == "mcp.servers")
+            .map(|(_, id)| id)
+        else {
+            return div().into_any_element();
+        };
+        let Some(table) = forms::TABLES
+            .iter()
+            .find(|table| table.path == ["mcp", "servers"])
+        else {
+            return div().into_any_element();
+        };
+        let Some(row) = self.row_at("mcp.servers", row_id) else {
+            return div().into_any_element();
+        };
+        let theme = cx.theme();
+        let (popover, popover_fg, border_color, danger_color) = (
+            theme.popover,
+            theme.popover_foreground,
+            theme.border,
+            theme.danger,
+        );
+        let name = row
+            .committed
+            .as_ref()
+            .and_then(|snapshot| snapshot.cells.get("name"))
+            .map(|name| name.trim().to_string())
+            .unwrap_or_default();
+        let title = if name.is_empty() {
+            qcode_i18n::tr("gui.setup.mcp.new_title").to_string()
+        } else {
+            qcode_i18n::trp("gui.setup.mcp.edit_title", &[name.as_str()]).to_string()
+        };
+        let http = row.selects.get("transport").map(String::as_str) == Some("http");
+        let mut body = div().flex().flex_col().gap_3();
+        for column in table.columns {
+            // 只画当前传输用得上的那几格：`url`/令牌/请求头属于远程，`command`/
+            // 参数/环境变量/授权属于本地（`forms::mcp_column_visible`）。
+            if !forms::mcp_column_visible(column.key, http) {
+                continue;
+            }
+            if let Some(field) = self.render_mcp_field(row, column, cx) {
+                body = body.child(field);
+            }
+        }
+        let mut footer = div().flex().flex_row().items_center().gap_2();
+        if let Some(error) = &row.error {
+            footer = footer.child(
+                div()
+                    .flex_1()
+                    .text_size(crate::sp(crate::CAPTION_SIZE))
+                    .text_color(danger_color)
+                    .child(error.clone()),
+            );
+        } else {
+            footer = footer.child(div().flex_grow(1.0));
+        }
+        let cancel_id = row_id;
+        let save_id = row_id;
+        footer = footer
+            .child(
+                Button::new("cancel-mcp-edit")
+                    .label(qcode_i18n::tr("ui.action.cancel"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.cancel_row("mcp.servers", cancel_id, window, cx);
+                    })),
+            )
+            .child(
+                Button::new("save-mcp-edit")
+                    .label(qcode_i18n::tr("ui.action.save"))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        let _ = this.commit_row("mcp.servers", save_id, cx);
+                    })),
+            );
+
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgba(0x00000055))
+            // 遮罩吃下 mouse-down，防点击穿透到背后页面；编辑类弹框不随遮罩
+            // 点击关闭（会丢未保存的草稿），关闭走弹框里的「取消」/「保存」。
+            .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
+            .child(
+                div()
+                    .w(px(520.0))
+                    .max_h(relative(0.9))
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .rounded(px(10.0))
+                    .bg(popover)
+                    .border_1()
+                    .border_color(border_color)
+                    .p_4()
+                    .text_color(popover_fg)
+                    .on_mouse_down(MouseButton::Left, cx.listener(|_, _event, _window, _cx| {}))
+                    .child(div().child(title))
+                    .child(
+                        div()
+                            .id("mcp-dialog-scroll")
+                            .flex_1()
+                            .min_h(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .overflow_y_scroll()
+                            .child(body),
+                    )
+                    .child(footer),
+            )
+            .into_any_element()
+    }
+
+    /// MCP 浮窗里的一列：标签在上、控件在下（与 Provider 弹框同一种排法）。
+    fn render_mcp_field(
+        &self,
+        row: &RowState,
+        column: &forms::ColumnSpec,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let key = "mcp.servers";
+        let control = match column.kind {
+            FieldKind::Bool => switch_cell(
+                Switch::new(format!("table-{key}-{}-{}", row.id, column.key))
+                    .checked(*row.bools.get(column.key).unwrap_or(&false))
+                    .on_change({
+                        let column_key = column.key;
+                        let row_id = row.id;
+                        let entity = cx.entity();
+                        move |checked, _window, cx| {
+                            entity.update(cx, |view, cx| {
+                                if let Some(row) = view.row_at_mut("mcp.servers", row_id) {
+                                    row.bools.insert(column_key, *checked);
+                                }
+                                cx.notify();
+                            });
+                        }
+                    }),
+            )
+            .into_any_element(),
+            FieldKind::Select(options) => {
+                let current = row.selects.get(column.key).cloned().unwrap_or_default();
+                let entity = cx.entity();
+                let row_id = row.id;
+                let mut select = div().flex().flex_row().gap_1();
+                for option in options {
+                    let marker = if current == *option { "●" } else { "○" };
+                    // 传输选择走自己的处理：换传输要把另一组格子清掉。
+                    let label = if column.key == "transport" {
+                        qcode_i18n::tr(if *option == "http" {
+                            "gui.setup.mcp.transport.http"
+                        } else {
+                            "gui.setup.mcp.transport.stdio"
+                        })
+                        .to_string()
+                    } else {
+                        (*option).to_string()
+                    };
+                    let column_key = column.key;
+                    let value = option.to_string();
+                    let entity = entity.clone();
+                    select = select.child(
+                        Button::new(format!("table-{key}-{}-{column_key}-{option}", row.id))
+                            .label(format!("{marker} {label}"))
+                            .on_click(move |_, window, cx| {
+                                entity.update(cx, |view, cx| {
+                                    if column_key == "transport" {
+                                        view.set_mcp_transport(row_id, &value, window, cx);
+                                    } else if let Some(row) = view.row_at_mut("mcp.servers", row_id)
+                                    {
+                                        row.selects.insert(column_key, value.clone());
+                                        cx.notify();
+                                    }
+                                });
+                            }),
+                    );
+                }
+                select.into_any_element()
+            }
+            FieldKind::Lines => {
+                let textarea = row.textareas.get(column.key)?;
+                Textarea::new(textarea)
+                    .h(px(72.0))
+                    .aria_label(qcode_i18n::tr(column.label))
+                    .into_any_element()
+            }
+            _ => {
+                let input = row.cells.get(column.key)?;
+                Input::new(input)
+                    .aria_label(qcode_i18n::tr(column.label))
+                    .into_any_element()
+            }
+        };
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .text_size(crate::sp(crate::CAPTION_SIZE))
+                        .child(qcode_i18n::tr(column.label)),
+                )
+                .child(control)
+                .into_any_element(),
+        )
+    }
+}
+
+/// MCP 服务器列表的一行：名称 · 传输（command 或 url）· 启用状态 + 动作按钮。
+///
+/// 编辑态的行不在这里画控件——字段在浮窗里（`render_mcp_dialog`），列表这行
+/// 只留一句灰字说它在编辑中。
+fn mcp_list_row(
+    table_key: &str,
+    row: &RowState,
+    editing: Option<&(String, u64)>,
+    cx: &mut Context<SetupView>,
+) -> AnyElement {
+    let (name, http, target, enabled) = mcp_list_values(row.committed.as_ref());
+    let muted = cx.theme().muted_foreground;
+    let mut line = div()
+        .flex()
+        .flex_row()
+        .items_center()
+        .gap_3()
+        .px_2()
+        .py_1()
+        .border_b_1()
+        .border_color(cx.theme().table_row_border);
+    line = line.child(
+        div()
+            .w(px(MCP_NAME_WIDTH))
+            .min_w_0()
+            .child(if name.is_empty() {
+                div()
+                    .text_color(muted)
+                    .child(qcode_i18n::tr("gui.setup.mcp.untitled"))
+                    .into_any_element()
+            } else {
+                div().child(name).into_any_element()
+            }),
+    );
+    line = line.child(
+        div()
+            .w(px(MCP_TRANSPORT_WIDTH))
+            .child(qcode_i18n::tr(if http {
+                "gui.setup.mcp.transport.remote"
+            } else {
+                "gui.setup.mcp.transport.local"
+            })),
+    );
+    line = line.child(div().flex_1().min_w_0().child(if target.is_empty() {
+        div().text_color(muted).child("—").into_any_element()
+    } else {
+        div().child(target).into_any_element()
+    }));
+    line = line.child(
+        div()
+            .w(px(MCP_ENABLED_WIDTH))
+            .text_size(crate::sp(crate::CAPTION_SIZE))
+            .text_color(muted)
+            .child(qcode_i18n::tr(if enabled {
+                "gui.setup.mcp.enabled_on"
+            } else {
+                "gui.setup.mcp.enabled_off"
+            })),
+    );
+    let actions = if row.mode == RowMode::Edit {
+        div()
+            .text_size(crate::sp(crate::CAPTION_SIZE))
+            .text_color(muted)
+            .child(qcode_i18n::tr("gui.setup.mcp.editing"))
+            .into_any_element()
+    } else {
+        row_actions(
+            table_key,
+            row.id,
+            row.mode,
+            row.error.as_deref(),
+            editing,
+            cx,
+        )
+    };
+    line = line.child(div().w(px(MCP_ACTION_WIDTH)).child(actions));
+    line.into_any_element()
+}
+
+/// 列表一行要显示的四样：名称、是否远程（传输那一格显示本地/远程）、
+/// 命令或地址、是否启用。
+///
+/// 「命令 / 地址」那一格按所选传输读：远程读 `url`，本地读 `command`——两格
+/// 都留着值时（比如切传输之前填过）显示当前生效的那一个。
+pub(crate) fn mcp_list_values(snapshot: Option<&RowSnapshot>) -> (String, bool, String, bool) {
+    let Some(snapshot) = snapshot else {
+        return (String::new(), false, String::new(), true);
+    };
+    let name = snapshot
+        .cells
+        .get("name")
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    let http = snapshot.selects.get("transport").map(String::as_str) == Some("http");
+    let column = if http { "url" } else { "command" };
+    let target = snapshot
+        .cells
+        .get(column)
+        .map(|value| value.trim().to_string())
+        .unwrap_or_default();
+    let enabled = snapshot.bools.get("enabled").copied().unwrap_or(true);
+    (name, http, target, enabled)
+}
+
+/// 查看态里一个单元格显示什么。
+///
+/// 空值统一是 `—`（用户定的）；`Bool` 是/否，`Lines` 用「, 」连成一行，选择器
+/// 显示当前选项，模型列显示模型 id。快照是 `None`（新加、从没提交过的行）时
+/// 一律 `—`——它本来也还没进 config。
+pub(crate) fn view_cell_text(
+    table_key: &str,
+    column: &forms::ColumnSpec,
+    snapshot: Option<&RowSnapshot>,
+) -> String {
+    let dash = || "—".to_string();
+    let Some(snapshot) = snapshot else {
+        return dash();
+    };
+    if forms::is_model_picker_column(table_key, column.key) {
+        return non_empty(snapshot.selects.get(column.key).map(String::as_str))
+            .unwrap_or_else(dash);
+    }
+    match column.kind {
+        FieldKind::Bool => {
+            let on = snapshot.bools.get(column.key).copied().unwrap_or(false);
+            qcode_i18n::tr(if on {
+                "gui.setup.table.view.yes"
+            } else {
+                "gui.setup.table.view.no"
+            })
+            .to_string()
+        }
+        FieldKind::Select(_) => {
+            non_empty(snapshot.selects.get(column.key).map(String::as_str)).unwrap_or_else(dash)
+        }
+        FieldKind::Lines => {
+            join_lines(snapshot.textareas.get(column.key).map(String::as_str)).unwrap_or_else(dash)
+        }
+        _ => non_empty(snapshot.cells.get(column.key).map(String::as_str)).unwrap_or_else(dash),
+    }
+}
+
+/// 空串 / 纯空格算「没有」：查看态显示 `—`。
+fn non_empty(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// 多行单元格在查看态用「, 」连成一行（空行丢掉）。
+pub(crate) fn join_lines(value: Option<&str>) -> Option<String> {
+    let items: Vec<&str> = value
+        .unwrap_or_default()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    (!items.is_empty()).then(|| items.join(", "))
+}
+
+/// 一行的动作按钮：查看态「编辑」+「移除」，编辑态「保存」+「取消」，行内错误
+/// 跟在按钮后面。
+///
+/// 别的行开着编辑态时「编辑」置灰（`editing` 非空）：点开第二行会把第一行的
+/// 草稿晾在半空——既没保存也没取消。
+fn row_actions(
+    table_key: &str,
+    row_id: u64,
+    mode: RowMode,
+    error: Option<&str>,
+    editing: Option<&(String, u64)>,
+    cx: &mut Context<SetupView>,
+) -> AnyElement {
+    let key = table_key.to_string();
+    let mut actions = div().flex().flex_row().items_center().gap_2();
+    match mode {
+        RowMode::View => {
+            let busy = editing.is_some();
+            let edit_key = key.clone();
+            actions = actions.child(
+                Button::new(format!("edit-{table_key}-{row_id}"))
+                    .label(qcode_i18n::tr("ui.action.edit"))
+                    .when(busy, |button| button.disabled(true))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.begin_edit_row(&edit_key, row_id, cx);
+                    })),
+            );
+            let remove_key = key.clone();
+            actions = actions.child(
+                Button::new(format!("remove-{table_key}-{row_id}"))
+                    .label(qcode_i18n::tr("gui.setup.action.remove"))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.remove_row(&remove_key, row_id, cx);
+                    })),
+            );
+        }
+        RowMode::Edit => {
+            let save_key = key.clone();
+            actions = actions.child(
+                Button::new(format!("commit-{table_key}-{row_id}"))
+                    .label(qcode_i18n::tr("ui.action.save"))
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        let _ = this.commit_row(&save_key, row_id, cx);
+                    })),
+            );
+            let cancel_key = key.clone();
+            actions = actions.child(
+                Button::new(format!("cancel-{table_key}-{row_id}"))
+                    .label(qcode_i18n::tr("ui.action.cancel"))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.cancel_row(&cancel_key, row_id, window, cx);
+                    })),
+            );
+        }
+    }
+    if let Some(error) = error {
+        actions = actions.child(
+            div()
+                .text_size(crate::sp(crate::CAPTION_SIZE))
+                .text_color(cx.theme().danger)
+                .child(error.to_string()),
+        );
+    }
+    actions.into_any_element()
 }

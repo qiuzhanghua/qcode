@@ -157,6 +157,10 @@ const MCP_SANDBOX_MODES: &[&str] = &["confine", "off"];
 /// rather than a sentinel value, so the picker cannot produce a name the loader
 /// rejects.
 const MCP_SERVER_SANDBOX_MODES: &[&str] = &["inherit", "confine", "off"];
+/// MCP 的传输方式选择：本地子进程（stdio）还是远程 Streamable HTTP。存的是
+/// 这一格的选择，不是 config 字段——配置里传输由 `command` / `url` 哪个非空
+/// 决定（`McpServerConfig::transport`）。
+const MCP_SERVER_TRANSPORTS: &[&str] = &["stdio", "http"];
 /// `Option<bool>` needs three states, so this is a picker rather than a Bool
 /// column: `inherit` means "whatever `[skills] mcp` says", and a checkbox has
 /// no way to express it (ADR-0108 §1, §6).
@@ -663,9 +667,22 @@ pub const TABLES: &[TableSpec] = &[
                 label: "gui.setup.spec.mcp.servers.col.name",
                 kind: FieldKind::Text,
             },
+            // 传输方式：本地 stdio 还是远程 Streamable HTTP。这一列不是 config
+            // 字段（配置里传输由 `command` / `url` 哪个非空决定），它只决定弹窗
+            // 显示哪一组字段、以及 `mcp_server_from_cells` 写哪一组（ADR-0067 §1）。
+            ColumnSpec {
+                key: "transport",
+                label: "gui.setup.spec.mcp.servers.col.transport",
+                kind: FieldKind::Select(MCP_SERVER_TRANSPORTS),
+            },
             ColumnSpec {
                 key: "command",
                 label: "gui.setup.spec.mcp.servers.col.command",
+                kind: FieldKind::Text,
+            },
+            ColumnSpec {
+                key: "url",
+                label: "gui.setup.spec.mcp.servers.col.url",
                 kind: FieldKind::Text,
             },
             ColumnSpec {
@@ -676,6 +693,18 @@ pub const TABLES: &[TableSpec] = &[
             ColumnSpec {
                 key: "env",
                 label: "gui.setup.spec.mcp.servers.col.env",
+                kind: FieldKind::Lines,
+            },
+            // 远程（Streamable HTTP）才有的两格：令牌的环境变量名，和额外的请求
+            // 头。ADR-0067 §6 定了 token 不进配置文件，所以这里填的是变量名。
+            ColumnSpec {
+                key: "bearer_token_env_var",
+                label: "gui.setup.spec.mcp.servers.col.bearer_token_env_var",
+                kind: FieldKind::Text,
+            },
+            ColumnSpec {
+                key: "headers",
+                label: "gui.setup.spec.mcp.servers.col.headers",
                 kind: FieldKind::Lines,
             },
             ColumnSpec {
@@ -721,6 +750,21 @@ pub const TABLES: &[TableSpec] = &[
         ],
     },
 ];
+
+/// MCP 的某一列在当前传输下该不该显示。
+///
+/// `command` / `args` / `env` / 授权那几格只属于本地 stdio；`url` /
+/// `bearer_token_env_var` / `headers` 只属于远程 HTTP（`check_transport` 对两者
+/// 的互斥是硬校验，界面把它们摆在一起只会让人填完再被退回）。名称、传输本身、
+/// 启用、超时、技能两种都有。
+pub(crate) fn mcp_column_visible(key: &str, http: bool) -> bool {
+    match key {
+        "command" | "args" | "env" | "read_paths" | "writable_paths" | "credentials"
+        | "sandbox" => !http,
+        "url" | "bearer_token_env_var" | "headers" => http,
+        _ => true,
+    }
+}
 
 /// GUI-only preferences live in `gui.json`, not `config.toml`.
 pub const GUI_FIELDS: &[FieldSpec] = &[

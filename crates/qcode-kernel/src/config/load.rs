@@ -30,6 +30,22 @@ pub fn load(path: &Path) -> Result<Config, ConfigError> {
     Ok(config)
 }
 
+/// Run the same checks [`load`] runs on a candidate config, without a file.
+///
+/// The settings screen's per-row 「保存」 must not accept a config the next
+/// launch would refuse to load. The two used to drift: the row gate only
+/// looked at whether `name` was filled, so a half-typed `[[mcp.servers]]` row
+/// was written and then failed `mcp.validate()` at startup, taking the whole
+/// config down with it. Takes the config by value because `expand_paths`
+/// rewrites `~` in place; `path` only names the file in the error text.
+pub fn validate_config(path: &Path, mut config: Config) -> Result<(), ConfigError> {
+    // Before `validate()`: it is what turns an unexpanded `~` into an error.
+    expand_paths(&mut config);
+    config.mcp.validate()?;
+    config.sandbox.validate()?;
+    validate_rules(path, &config.approval.rules)
+}
+
 /// Reject a version this build cannot interpret. Anything older is read by the
 /// current parser in place: `version = 1` keeps its own meaning until the user
 /// runs `qc config migrate` (ADR-0065).

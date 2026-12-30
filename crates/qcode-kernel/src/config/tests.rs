@@ -2687,3 +2687,28 @@ fn rebuild_relevant_change_ignores_shell_only_keys() {
     assert!(rebuild_relevant_change(base, "this is not toml"));
     assert!(rebuild_relevant_change("not toml either", base));
 }
+
+/// 设置页一行的「保存」走的是这条校验。半成品的 `[[mcp.servers]]`（只有
+/// name、没有 command/url）必须在落盘前就被拦住：从前它会被写进 config.toml，
+/// 然后下一次加载时 `mcp.validate()` 让**整份配置**读不起来。
+#[test]
+fn validate_config_rejects_an_mcp_server_without_a_transport() {
+    let config: Config = toml::from_str(
+        r#"
+            [[mcp.servers]]
+            name = "half-typed"
+            "#,
+    )
+    .unwrap();
+    assert!(super::validate_config(std::path::Path::new("config.toml"), config).is_err());
+
+    let good: Config = toml::from_str(
+        r#"
+            [[mcp.servers]]
+            name = "fs"
+            command = "npx"
+            "#,
+    )
+    .unwrap();
+    assert!(super::validate_config(std::path::Path::new("config.toml"), good).is_ok());
+}

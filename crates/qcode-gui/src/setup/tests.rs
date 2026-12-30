@@ -1,4 +1,4 @@
-use super::save::{CloseOutcome, decide_close, split_target};
+use super::save::{CloseOutcome, decide_close};
 use super::save::{GrantCells, McpRowCells};
 use super::{
     AutoSaveKind, credential_presets, extra_body_from_lines, images_from_row, images_override,
@@ -947,49 +947,69 @@ fn the_wizard_closes_without_touching_auto_save() {
     assert!(!flushed);
 }
 
-/// The MCP grid has one transport cell, so this decides which field is written
-/// back (ADR-0067 §1). Getting it wrong is not cosmetic: a remote server that
-/// ends up with `command = "https://…"` is a stdio server that tries to exec a
-/// URL, and the failure would show up as "server failed to start" much later.
-#[test]
-fn a_new_mcp_row_is_classified_by_its_value() {
-    assert_eq!(
-        split_target(None, "https://mcp.context7.com/mcp"),
-        (None, Some("https://mcp.context7.com/mcp".to_string()))
-    );
-    assert_eq!(
-        split_target(None, "http://127.0.0.1:8080/mcp"),
-        (None, Some("http://127.0.0.1:8080/mcp".to_string()))
-    );
-    assert_eq!(split_target(None, "npx"), (Some("npx".to_string()), None));
-    // A path that merely mentions "http" is still a command.
-    assert_eq!(
-        split_target(None, "/opt/http-tool/bin/http-tool"),
-        (Some("/opt/http-tool/bin/http-tool".to_string()), None)
-    );
-}
-
-#[test]
-fn an_existing_remote_mcp_row_stays_remote() {
-    // The previous row wins over the text: retyping the URL must not flip the
-    // transport, and neither must text that does not look like a URL.
-    let previous = Some("https://old.example.test/mcp");
-    for value in ["https://new.example.test/mcp", "not-a-url", "npx"] {
-        assert_eq!(
-            split_target(previous, value),
-            (None, Some(value.to_string())),
-            "{value} should have stayed in `url`"
-        );
+/// 一个 MCP 行的格子里，两种传输的字段都填上值——用来验证「选哪种传输就只
+/// 写哪一组」。
+fn mcp_cells(transport: &str) -> McpRowCells {
+    McpRowCells {
+        name: "probe".to_string(),
+        transport: transport.to_string(),
+        command: "npx".to_string(),
+        url: "https://mcp.example.test/mcp".to_string(),
+        bearer_token_env_var: "PROBE_TOKEN".to_string(),
+        headers: vec!["X-Team: ops".to_string(), "no-colon".to_string()],
+        args: vec!["-y".to_string()],
+        env: vec!["RUST_LOG=debug".to_string()],
+        enabled: true,
+        timeout_secs: 60,
+        grant: GrantCells {
+            read_paths: vec!["/opt/probe".to_string()],
+            writable_paths: Vec::new(),
+            credentials: vec!["github".to_string()],
+            sandbox: Some("off".to_string()),
+        },
+        skills: None,
     }
 }
 
+/// 传输方式由 `transport` 那一列显式决定（ADR-0067 §1 的「一个传输格」已被
+/// 设置页推翻：远程服务器要填地址，逼用户往「命令」里填 URL 谁也猜不到）。
+/// 选哪种传输就只写那一组字段——另一组即使还有内容也不落盘，`check_transport`
+/// 本来就会拒绝那种配置。
 #[test]
-fn an_emptied_mcp_transport_cell_sets_neither_field() {
-    // `validate()` rejects a server with neither, which is the right outcome:
-    // the row is broken and the save should say so rather than silently invent
-    // a stdio server with an empty command.
-    assert_eq!(split_target(None, "   "), (None, None));
-    assert_eq!(split_target(Some("https://a.test/mcp"), ""), (None, None));
+fn the_transport_column_decides_which_fields_are_written() {
+    let stdio = super::save::mcp_server_from_cells(mcp_cells("stdio"), None).expect("server");
+    assert_eq!(stdio.command.as_deref(), Some("npx"));
+    assert_eq!(stdio.url, None);
+    assert_eq!(stdio.bearer_token_env_var, None);
+    assert!(stdio.headers.is_empty(), "headers are an HTTP-only field");
+    assert_eq!(stdio.args, vec!["-y"]);
+    assert_eq!(stdio.env.len(), 1);
+    assert_eq!(stdio.read_paths, vec![PathBuf::from("/opt/probe")]);
+    assert_eq!(stdio.sandbox, Some(qcode_mcp::McpSandboxMode::Off));
+
+    let http = super::save::mcp_server_from_cells(mcp_cells("http"), None).expect("server");
+    assert_eq!(http.url.as_deref(), Some("https://mcp.example.test/mcp"));
+    assert_eq!(http.command, None, "a remote server has no command");
+    assert_eq!(http.bearer_token_env_var.as_deref(), Some("PROBE_TOKEN"));
+    assert_eq!(http.headers.get("X-Team").map(String::as_str), Some("ops"));
+    assert_eq!(http.headers.len(), 1, "a line without `:` is dropped");
+    assert!(http.args.is_empty(), "stdio knobs are not written for HTTP");
+    assert!(http.env.is_empty());
+    assert!(http.read_paths.is_empty());
+    assert!(http.credentials.is_empty());
+    assert_eq!(http.sandbox, None);
+}
+
+/// 两格都空 = 没有传输：`validate()` 会以 `NoTransport` 拦住保存（这是对的：
+/// 这行本来就是半成品，不该悄悄变成一个空命令的 stdio server）。
+#[test]
+fn an_empty_transport_cell_writes_neither_field() {
+    let mut cells = mcp_cells("http");
+    cells.url = "   ".to_string();
+    cells.command = "  ".to_string();
+    let server = super::save::mcp_server_from_cells(cells, None).expect("server");
+    assert_eq!(server.url, None);
+    assert_eq!(server.command, None);
 }
 
 /// ADR-0066 §1: the grant set is part of the server row now, so the settings
@@ -1148,7 +1168,11 @@ fn the_skills_picker_keeps_inherit_and_off_apart() {
         super::save::mcp_server_from_cells(
             McpRowCells {
                 name: "probe".to_string(),
-                transport: "/bin/true".to_string(),
+                transport: "stdio".to_string(),
+                command: "/bin/true".to_string(),
+                url: String::new(),
+                bearer_token_env_var: String::new(),
+                headers: Vec::new(),
                 args: Vec::new(),
                 env: Vec::new(),
                 enabled: true,
@@ -1199,7 +1223,11 @@ fn an_mcp_row_becomes_the_config_entry() {
     let server = super::save::mcp_server_from_cells(
         McpRowCells {
             name: "  probe  ".to_string(),
-            transport: "/usr/bin/probe".to_string(),
+            transport: "stdio".to_string(),
+            command: "/usr/bin/probe".to_string(),
+            url: String::new(),
+            bearer_token_env_var: String::new(),
+            headers: Vec::new(),
             args: vec!["--port".to_string(), "0".to_string()],
             env: vec![
                 "RUST_LOG=debug".to_string(),
@@ -1258,7 +1286,11 @@ fn an_mcp_row_becomes_the_config_entry() {
         super::save::mcp_server_from_cells(
             McpRowCells {
                 name: "   ".to_string(),
-                transport: "/bin/true".to_string(),
+                transport: "stdio".to_string(),
+                command: "/bin/true".to_string(),
+                url: String::new(),
+                bearer_token_env_var: String::new(),
+                headers: Vec::new(),
                 args: Vec::new(),
                 env: Vec::new(),
                 enabled: true,
@@ -1277,26 +1309,31 @@ fn an_mcp_row_becomes_the_config_entry() {
     );
 }
 
-/// Two things the grid still cannot show must survive a save. `servers.clear()`
-/// runs before the rows are re-added, so a field nobody copies is a field that
-/// disappears the first time the user touches anything.
+/// 远程专用字段（`url` / `bearer_token_env_var` / `headers`）现在都是格子里的
+/// 值，不再从旧配置"取回"——`servers.clear()` 在重建前跑，只靠取回的字段会
+/// 变成「界面上看不见、改了也不算数」。
+///
+/// `previous` 只剩一个用处：技能的未知标签（手写的 `skills = true`）保留。
 #[test]
-fn fields_without_columns_are_carried_over_from_the_previous_entry() {
+fn remote_fields_come_from_the_columns_not_the_previous_entry() {
     let previous = qcode_mcp::McpServerConfig {
         name: "probe".into(),
-        url: Some("https://example.test/mcp".into()),
-        bearer_token_env_var: Some("PROBE_TOKEN".into()),
-        headers: [("X-Team".to_string(), "ops".to_string())]
+        url: Some("https://old.example.test/mcp".into()),
+        bearer_token_env_var: Some("OLD_TOKEN".into()),
+        headers: [("X-Old".to_string(), "1".to_string())]
             .into_iter()
             .collect(),
+        skills: Some(true),
         ..Default::default()
     };
     let server = super::save::mcp_server_from_cells(
         McpRowCells {
             name: "probe".to_string(),
-            // The single transport cell: for an existing remote server this
-            // text must go back into `url`, not `command`.
-            transport: "https://example.test/mcp".to_string(),
+            transport: "http".to_string(),
+            command: String::new(),
+            url: " https://new.example.test/mcp ".to_string(),
+            bearer_token_env_var: "NEW_TOKEN".to_string(),
+            headers: vec!["X-Team: ops".to_string()],
             args: Vec::new(),
             env: Vec::new(),
             enabled: true,
@@ -1307,37 +1344,78 @@ fn fields_without_columns_are_carried_over_from_the_previous_entry() {
                 credentials: Vec::new(),
                 sandbox: Some("inherit".to_string()),
             },
-            // The hand-written switch the grid used to preserve blindly.
-            skills: None,
+            // 未知标签（这行手抄过什么）保留文件里的值。
+            skills: Some("yolo".to_string()),
         },
         Some(&previous),
     )
     .expect("server");
 
-    assert_eq!(server.url.as_deref(), Some("https://example.test/mcp"));
-    assert_eq!(server.command, None, "a remote server must stay remote");
-    assert_eq!(server.bearer_token_env_var.as_deref(), Some("PROBE_TOKEN"));
-    assert_eq!(server.headers, previous.headers);
+    assert_eq!(server.url.as_deref(), Some("https://new.example.test/mcp"));
+    assert_eq!(server.command, None, "a remote server has no command");
+    assert_eq!(server.bearer_token_env_var.as_deref(), Some("NEW_TOKEN"));
+    assert_eq!(
+        server.headers.keys().collect::<Vec<_>>(),
+        vec!["X-Team"],
+        "the cells win over the file's headers"
+    );
     assert_eq!(server.sandbox, None, "inherit is not an override");
+    assert_eq!(server.skills, Some(true), "unknown label keeps the file");
 }
 
-/// Every grant field needs a column, because the row is now its only source.
-/// Re-adding a field without a column would silently delete it on save — which
-/// is exactly the bug the old "copy it back from the file" hack existed to
-/// avoid.
+/// `[mcp.servers]` 的每个字段都要有列：行是它唯一的来源，少一列就是保存时
+/// 静默删字段（旧版「从文件复制回来」的 hack 正是为这个存在的）。
 #[test]
-fn every_mcp_grant_field_has_a_column() {
+fn every_mcp_config_field_has_a_column() {
     let table = forms::TABLES
         .iter()
         .find(|table| table.path == ["mcp", "servers"])
         .expect("the mcp table");
     let keys: Vec<&str> = table.columns.iter().map(|column| column.key).collect();
-    for expected in ["read_paths", "writable_paths", "credentials", "sandbox"] {
+    for expected in [
+        "name",
+        "command",
+        "url",
+        "bearer_token_env_var",
+        "headers",
+        "args",
+        "env",
+        "enabled",
+        "timeout_secs",
+        "read_paths",
+        "writable_paths",
+        "credentials",
+        "sandbox",
+        "skills",
+    ] {
         assert!(
             keys.contains(&expected),
             "{expected} has no column in {keys:?}"
         );
     }
+    // 传输选择是界面自己的一列，不是 config 字段。
+    assert!(keys.contains(&"transport"));
+}
+
+/// 两种传输各自的字段，浮窗里只显示该显示的那一组（`mcp_column_visible`）。
+#[test]
+fn the_dialog_shows_only_the_fields_of_the_chosen_transport() {
+    assert!(forms::mcp_column_visible("name", true));
+    assert!(forms::mcp_column_visible("transport", true));
+    assert!(forms::mcp_column_visible("url", true));
+    assert!(forms::mcp_column_visible("bearer_token_env_var", true));
+    assert!(forms::mcp_column_visible("headers", true));
+    assert!(!forms::mcp_column_visible("command", true));
+    assert!(!forms::mcp_column_visible("args", true));
+    assert!(!forms::mcp_column_visible("read_paths", true));
+    assert!(!forms::mcp_column_visible("sandbox", true));
+
+    assert!(forms::mcp_column_visible("command", false));
+    assert!(forms::mcp_column_visible("args", false));
+    assert!(forms::mcp_column_visible("sandbox", false));
+    assert!(!forms::mcp_column_visible("url", false));
+    assert!(!forms::mcp_column_visible("bearer_token_env_var", false));
+    assert!(!forms::mcp_column_visible("headers", false));
 }
 
 /// Paths going into a cell and coming back out must be the same list. `PathBuf`
@@ -1495,4 +1573,104 @@ fn a_cost_cap_without_pricing_is_refused_by_name() {
         .expect("row")
         .input_usd_per_mtok = -1.0;
     assert!(cost_cap_needs_pricing(&config).is_some());
+}
+
+/// 设置模式下只有三张表是「点保存才落盘」的（`RowMode` + `commit_row`）；
+/// providers 走自己的弹框保存，向导整页提交。
+#[test]
+fn the_commit_tables_are_the_three_row_edited_ones() {
+    use super::is_commit_table;
+    assert!(is_commit_table("mcp.servers"));
+    assert!(is_commit_table("approval.rules"));
+    assert!(is_commit_table("pricing"));
+    assert!(!is_commit_table("providers"));
+}
+
+/// 查看态：空值显示 `—`（用户定的），多行用「, 」连成一行，`Bool` 是/否。
+#[test]
+fn view_cells_show_a_dash_for_empty_and_join_lines() {
+    use super::RowSnapshot;
+    use super::render::{join_lines, view_cell_text};
+
+    let table = forms::TABLES
+        .iter()
+        .find(|table| table.path == ["mcp", "servers"])
+        .expect("mcp table");
+    let column = |key: &str| {
+        table
+            .columns
+            .iter()
+            .find(|column| column.key == key)
+            .expect("column")
+    };
+
+    // 没提交过的行（新加的）与空快照都是 `—`。
+    let empty = RowSnapshot::default();
+    assert_eq!(view_cell_text("mcp.servers", column("name"), None), "—");
+    assert_eq!(
+        view_cell_text("mcp.servers", column("name"), Some(&empty)),
+        "—"
+    );
+    assert_eq!(
+        view_cell_text("mcp.servers", column("args"), Some(&empty)),
+        "—"
+    );
+
+    let mut snapshot = RowSnapshot::default();
+    snapshot.cells.insert("name", "  fs  ".into());
+    snapshot
+        .textareas
+        .insert("args", "-y\n\n  /tmp  \nnpx".into());
+    snapshot.bools.insert("enabled", true);
+    assert_eq!(
+        view_cell_text("mcp.servers", column("name"), Some(&snapshot)),
+        "fs"
+    );
+    assert_eq!(
+        view_cell_text("mcp.servers", column("args"), Some(&snapshot)),
+        "-y, /tmp, npx"
+    );
+    let yes = view_cell_text("mcp.servers", column("enabled"), Some(&snapshot));
+    assert!(
+        matches!(yes.as_str(), "Yes" | "是"),
+        "Bool 列在查看态是「是/否」，实际拿到 {yes}"
+    );
+    assert_eq!(join_lines(Some(" \n \n")), None);
+}
+
+/// MCP 列表行显示四样：名称、传输（本地 / 远程）、命令或地址、是否启用。没提交
+/// 过的行（新加的）还没有值，名称留空让调用方显示占位文案。
+#[test]
+fn mcp_list_values_show_name_transport_and_enabled() {
+    use super::RowSnapshot;
+    use super::render::mcp_list_values;
+
+    assert_eq!(
+        mcp_list_values(None),
+        (String::new(), false, String::new(), true)
+    );
+    let mut snapshot = RowSnapshot::default();
+    snapshot.cells.insert("name", "  fs  ".into());
+    snapshot.cells.insert("command", " npx ".into());
+    snapshot
+        .cells
+        .insert("url", "https://mcp.example.test/mcp".into());
+    snapshot.bools.insert("enabled", false);
+    assert_eq!(
+        mcp_list_values(Some(&snapshot)),
+        ("fs".to_string(), false, "npx".to_string(), false),
+        "本地服务器：传输列是本地，值那一列显示命令"
+    );
+
+    snapshot.selects.insert("transport", "http".into());
+    assert_eq!(
+        mcp_list_values(Some(&snapshot)),
+        (
+            "fs".to_string(),
+            true,
+            "https://mcp.example.test/mcp".to_string(),
+            false
+        ),
+        "远程服务器：传输列是远程，值那一列显示地址"
+    );
 }

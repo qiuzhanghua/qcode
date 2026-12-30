@@ -43,6 +43,7 @@ pub(crate) fn is_lines_cell(key: &str) -> bool {
             | "extra_body"
             | "args"
             | "env"
+            | "headers"
             | "read_paths"
             | "writable_paths"
             | "credentials"

@@ -1370,6 +1370,7 @@ impl SetupView {
             self.add_provider_preset(target, window, cx);
         }
         self.editing_provider = Some(target.to_string());
+        self.snapshot_provider_row(target, cx);
         self.provider_error = None;
         self.provider_notice = None;
         cx.notify();
@@ -1593,8 +1594,8 @@ impl SetupView {
             .child(
                 Button::new("cancel-provider-edit")
                     .label(qcode_i18n::tr("ui.action.cancel"))
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        this.close_editor(false);
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.cancel_provider_edit(window, cx);
                         cx.notify();
                     })),
             )
@@ -2723,6 +2724,7 @@ impl SetupView {
     ) {
         self.clear_probe();
         self.editing_provider = Some(route.to_string());
+        self.snapshot_provider_row(route, cx);
         self.editing_package_locked = lock_package;
         // 每次打开都从折叠态开始：对话框第一条只有 API 密钥。
         self.editor_expanded = false;
@@ -2738,11 +2740,14 @@ impl SetupView {
         cx.notify();
     }
 
-    /// Close the provider edit dialog. `changed` reports whether the row was
-    /// committed (the dialog auto-saves as you type; the flag only decides the
-    /// saved-notice copy).
+    /// 关掉 Provider 编辑弹框。`changed` 只决定「已保存」提示要不要留。
+    ///
+    /// 弹框里的字段是草稿：写盘只在点「保存」时（`save-provider-edit`），
+    /// 「取消」走 [`Self::cancel_provider_edit`] 按打开时的快照回滚。这里只清
+    /// 状态，不碰输入框。
     fn close_editor(&mut self, changed: bool) {
         self.editing_provider = None;
+        self.provider_editor_snapshot = None;
         self.editing_package_locked = false;
         // 关闭编辑框即清理探测状态与对话框内提示：再次打开时不会残留
         // 上一次的探测结果/报错；探测线程的轮询也会因对话框关闭而丢弃
@@ -2753,6 +2758,41 @@ impl SetupView {
         if !changed {
             self.saved_notice = None;
         }
+    }
+
+    /// 打开编辑弹框时拍一份行快照：「取消」按它回滚输入框。
+    ///
+    /// 没有它，「取消」只是把弹框关掉——改过的值还留在行里，被下一次表格写盘
+    /// （另一个 provider 的「保存」、声明自定义 provider）一起写进
+    /// config.toml，取消等于没取消。
+    pub(crate) fn snapshot_provider_row(&mut self, route: &str, cx: &Context<Self>) {
+        self.provider_editor_snapshot = self
+            .tables
+            .get("providers")
+            .and_then(|table| {
+                table
+                    .rows
+                    .iter()
+                    .find(|row| cell(row, "name", cx).trim() == route)
+            })
+            .map(|row| snapshot_of_row(row, cx));
+    }
+
+    /// 「取消」：把这一行恢复成打开弹框时的样子，然后关掉弹框。
+    fn cancel_provider_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(snapshot) = self.provider_editor_snapshot.clone()
+            && let Some(route) = self.editing_provider.clone()
+            && let Some(row_id) = self.tables.get("providers").and_then(|table| {
+                table
+                    .rows
+                    .iter()
+                    .find(|row| cell(row, "name", cx).trim() == route)
+                    .map(|row| row.id)
+            })
+        {
+            self.restore_row("providers", row_id, &snapshot, window, cx);
+        }
+        self.close_editor(false);
     }
 
     /// 切换一个 provider 卡片模型列表的展开/收起（纯 UI 状态）。
@@ -2926,6 +2966,7 @@ impl SetupView {
             return;
         }
         let mut row = self.row(
+            "providers",
             [
                 ("name", route.clone()),
                 ("base_url", base_url.clone()),
@@ -2949,6 +2990,7 @@ impl SetupView {
         }
         self.close_custom_card();
         self.editing_provider = Some(route.clone());
+        self.snapshot_provider_row(&route, cx);
         self.saved_notice = Some(qcode_i18n::trp(
             "gui.setup.notice.created",
             &[&display_name],

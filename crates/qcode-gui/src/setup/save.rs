@@ -293,6 +293,12 @@ impl SetupView {
                 continue;
             };
             for row in &state.rows {
+                // 编辑态的行是草稿：还没点「保存」，不写盘。`commit_row` 先把
+                // 这一行翻回查看态再走到这里，所以「保存」写的是这一行 + 其它
+                // 已提交的行，别的编辑中的行（同一时刻最多一行）留在内存里。
+                if row.mode == RowMode::Edit {
+                    continue;
+                }
                 match table.path {
                     ["providers"] => {
                         let name = cell(row, "name", cx);
@@ -448,7 +454,15 @@ impl SetupView {
                         let server = mcp_server_from_cells(
                             McpRowCells {
                                 name,
-                                transport: cell(row, "command", cx),
+                                transport: row
+                                    .selects
+                                    .get("transport")
+                                    .cloned()
+                                    .unwrap_or_default(),
+                                command: cell(row, "command", cx),
+                                url: cell(row, "url", cx),
+                                bearer_token_env_var: cell(row, "bearer_token_env_var", cx),
+                                headers: lines(row, "headers", cx),
                                 args: lines(row, "args", cx),
                                 env: lines(row, "env", cx),
                                 enabled: row.bools.get("enabled").copied().unwrap_or(true),
@@ -802,6 +816,72 @@ impl SetupView {
         }
     }
 
+    /// 一行的「保存」：把这一行（连同其它已提交的行）走一遍**加载路径**的
+    /// 校验，通过才落盘，成功才回到查看态。
+    ///
+    /// 校验用 `qcode_kernel::config::validate_config`——`load` 里跑的那几条
+    /// （`mcp.validate` / `sandbox.validate` / 规则 glob）。所以「保存成功」
+    /// 的意思就是「下次启动一定加载得起来」：半成品的 `[[mcp.servers]]` 行
+    /// （只有 name、没有 command/url）从前就是在这里溜进 config.toml、把整份
+    /// 配置读挂的。
+    ///
+    /// 写盘是同步的：这就是用户点「保存」的那一刻，慢一点换来「失败就停在
+    /// 编辑态、原因挂在行上」的确定性（只有自动保存那条才需要后台写）。
+    pub(crate) fn commit_row(
+        &mut self,
+        table_key: &str,
+        row_id: u64,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        let Some(row) = self.row_at_mut(table_key, row_id) else {
+            return Ok(());
+        };
+        if row.mode != RowMode::Edit {
+            return Ok(());
+        }
+        // 先翻成查看态：`apply_tables` 只收查看态的行。
+        row.mode = RowMode::View;
+        row.error = None;
+        match self.write_committed_tables(cx) {
+            Ok(()) => {
+                self.refresh_row_snapshots(cx);
+                self.error = None;
+                cx.notify();
+                Ok(())
+            }
+            Err(error) => {
+                if let Some(row) = self.row_at_mut(table_key, row_id) {
+                    row.mode = RowMode::Edit;
+                    row.error = Some(error.clone());
+                }
+                cx.notify();
+                Err(error)
+            }
+        }
+    }
+
+    /// 写「已提交的表格内容」：加载路径校验 + 解析 + 落盘 + 刷新内存 config。
+    fn write_committed_tables(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+        let mut config = self.build_config(cx, false)?;
+        self.keep_foreign_default_model(&mut config);
+        qcode_kernel::config::validate_config(&self.path, config.clone())
+            .map_err(|error| error.to_string())?;
+        config::resolve(&config, &config::Overrides::default(), &|key| {
+            std::env::var(key).ok()
+        })
+        .map_err(|error| error.to_string())?;
+        self.cost_cap_gate(&config, None)?;
+        write_config(&self.path, &config).map_err(|error| {
+            qcode_i18n::trp(
+                "gui.setup.save_error.write_failed",
+                &["config.toml", error.to_string().as_str()],
+            )
+        })?;
+        self.config = config;
+        qcode_kernel::template::merge_imported_providers(&mut self.config, &self.data_dir);
+        Ok(())
+    }
+
     /// Run the disk write on the background executor, strictly serialised:
     /// while one write is in flight, further flushes queue in
     /// `pending_auto_save` and the completion callback re-flushes them. On
@@ -1023,8 +1103,15 @@ pub(crate) struct GrantCells {
 /// cannot write where it was told to read.
 pub(crate) struct McpRowCells {
     pub name: String,
-    /// The single transport cell: `command` or `url` (ADR-0067 §1).
+    /// `stdio` 还是 `http`：界面上的传输选择，不是 config 字段。决定下面哪一组
+    /// 字段写进配置——另一组的格子即使还有内容也不会写出（`check_transport`
+    /// 本来就会拒绝那种配置）。
     pub transport: String,
+    pub command: String,
+    pub url: String,
+    pub bearer_token_env_var: String,
+    /// 每行 `Name: value`（与 CLI `--header` 同一种写法）。
+    pub headers: Vec<String>,
     pub args: Vec<String>,
     pub env: Vec<String>,
     pub enabled: bool,
@@ -1038,15 +1125,15 @@ pub(crate) struct McpRowCells {
 /// Turn one `[mcp.servers]` row into a config entry.
 ///
 /// Split out of [`SetupView::apply_tables`] so the mapping is testable without
-/// a window: the grid is the only place these fields are edited now, and "the
-/// screen wrote something the loader rejects" is not a bug a compile error can
-/// catch.
+/// a window: the settings screen is the only place these fields are edited now,
+/// and "the screen wrote something the loader rejects" is not a bug a compile
+/// error can catch.
 ///
-/// `previous` is the entry this row used to be, looked up by name. It supplies
-/// the two fields that still have no column (ADR-0067 P3: `bearer_token_env_var`
-/// and `headers`) and the old transport, so typing into a remote server's
-/// single command cell cannot silently turn it into a stdio one that tries to
-/// exec the URL.
+/// `previous` is the entry this row used to be, looked up by name. It is only
+/// needed for the `skills` label the picker has never heard of (a hand-written
+/// `skills = true` must survive a visit to the settings screen); every other
+/// field is a column of its own now, including the two that used to be copied
+/// back from the file (ADR-0067 P3's `bearer_token_env_var` and `headers`).
 pub(crate) fn mcp_server_from_cells(
     cells: McpRowCells,
     previous: Option<&qcode_mcp::McpServerConfig>,
@@ -1054,6 +1141,10 @@ pub(crate) fn mcp_server_from_cells(
     let McpRowCells {
         name,
         transport,
+        command,
+        url,
+        bearer_token_env_var,
+        headers,
         args,
         env,
         enabled,
@@ -1064,35 +1155,65 @@ pub(crate) fn mcp_server_from_cells(
     if name.trim().is_empty() {
         return None;
     }
-    let (command, url) = split_target(previous.and_then(|old| old.url.as_deref()), &transport);
+    // 传输由那一列显式决定：填了 `command` 但选的是远程，就只写 `url`
+    // （空 → 保存时被 `NoTransport` 拦住，而不是悄悄变成一个 exec 的命令）。
+    let http = transport == "http";
+    let non_empty = |value: String| {
+        let value = value.trim().to_string();
+        (!value.is_empty()).then_some(value)
+    };
     Some(qcode_mcp::McpServerConfig {
         name: name.trim().to_string(),
-        command,
-        url,
-        bearer_token_env_var: previous.and_then(|old| old.bearer_token_env_var.clone()),
-        headers: previous.map(|old| old.headers.clone()).unwrap_or_default(),
-        args,
-        env: env
-            .into_iter()
-            .filter_map(|line| {
-                line.split_once('=')
-                    .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
-            })
-            .collect(),
+        command: (!http).then(|| non_empty(command)).flatten(),
+        url: http.then(|| non_empty(url)).flatten(),
+        bearer_token_env_var: http.then(|| non_empty(bearer_token_env_var)).flatten(),
+        headers: if http {
+            header_lines(&headers)
+        } else {
+            Default::default()
+        },
+        // stdio 的参数/环境变量：远程服务器上没有意义，`check_transport` 会拒。
+        args: if http { Vec::new() } else { args },
+        env: if http {
+            Default::default()
+        } else {
+            env.into_iter()
+                .filter_map(|line| {
+                    line.split_once('=')
+                        .map(|(key, value)| (key.trim().to_string(), value.trim().to_string()))
+                })
+                .collect()
+        },
         enabled,
         timeout_secs,
         // The row is the only source now. These used to be copied back from the
         // file because the grid had nowhere to show them; keeping that copy
         // *and* the columns would mean the visible value silently loses to the
         // invisible one.
-        read_paths: grant.read_paths.into_iter().map(PathBuf::from).collect(),
-        writable_paths: grant
-            .writable_paths
-            .into_iter()
-            .map(PathBuf::from)
-            .collect(),
-        credentials: credential_presets(&grant.credentials).0,
-        sandbox: parse_sandbox_mode(grant.sandbox.as_deref()),
+        read_paths: if http {
+            Vec::new()
+        } else {
+            grant.read_paths.into_iter().map(PathBuf::from).collect()
+        },
+        writable_paths: if http {
+            Vec::new()
+        } else {
+            grant
+                .writable_paths
+                .into_iter()
+                .map(PathBuf::from)
+                .collect()
+        },
+        credentials: if http {
+            Vec::new()
+        } else {
+            credential_presets(&grant.credentials).0
+        },
+        sandbox: if http {
+            None
+        } else {
+            parse_sandbox_mode(grant.sandbox.as_deref())
+        },
         // The column is the only source now: `inherit` clears the override
         // instead of resurrecting the old value (ADR-0108 §1). A picker value
         // the loader has never heard of keeps whatever the file had, so a
@@ -1152,29 +1273,15 @@ pub(crate) fn decide_close(
     }
 }
 
-/// Split the grid's single transport cell back into `command` or `url`.
-///
-/// `previous_url` is what the row used to be: `Some` means it was a remote
-/// server, so the text belongs in `url` whatever it looks like. For a new row
-/// (`None`) the value is classified by inspection — an absolute `http(s)` URL
-/// is a remote server, anything else is a command. Guessing from the text is
-/// only safe for the case with no previous state to contradict, which is why
-/// the previous row wins when there is one.
-pub(crate) fn split_target(
-    previous_url: Option<&str>,
-    value: &str,
-) -> (Option<String>, Option<String>) {
-    let value = value.trim();
-    let remote = match previous_url {
-        Some(_) => true,
-        None => value.starts_with("http://") || value.starts_with("https://"),
-    };
-    if value.is_empty() {
-        return (None, None);
-    }
-    if remote {
-        (None, Some(value.to_string()))
-    } else {
-        (Some(value.to_string()), None)
-    }
+/// One `Name: value` per line → the header map. Lines without a colon (or with
+/// an empty name) are dropped, same as the CLI's `--header` parser.
+fn header_lines(lines: &[String]) -> std::collections::BTreeMap<String, String> {
+    lines
+        .iter()
+        .filter_map(|line| {
+            let (name, value) = line.split_once(':')?;
+            let (name, value) = (name.trim(), value.trim());
+            (!name.is_empty()).then(|| (name.to_string(), value.to_string()))
+        })
+        .collect()
 }

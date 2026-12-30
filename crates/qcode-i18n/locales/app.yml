@@ -1987,15 +1987,31 @@ gui:
           name:
             en: "Name"
             zh-CN: "名称"
+          transport:
+            en: "Transport"
+            zh-CN: "传输"
           command:
             en: "Command"
             zh-CN: "命令"
+          # 列表里「命令 / 地址」那一列的表头：按传输显示其中一个。
+          target:
+            en: "Command / URL"
+            zh-CN: "命令 / 地址"
+          url:
+            en: "URL"
+            zh-CN: "地址"
           args:
             en: "Args (one per line)"
             zh-CN: "参数（每行一个）"
           env:
             en: "Env (KEY=VALUE per line)"
             zh-CN: "环境变量（每行 KEY=VALUE）"
+          bearer_token_env_var:
+            en: "Bearer token env var"
+            zh-CN: "令牌环境变量"
+          headers:
+            en: "Headers (Name: value per line)"
+            zh-CN: "请求头（每行 Name: value）"
           enabled:
             en: "Enabled"
             zh-CN: "启用"
@@ -2017,6 +2033,41 @@ gui:
           skills:
             en: "Skills"
             zh-CN: "技能"
+    # MCP 的列表行与编辑浮窗（`setup/render.rs` 的 `mcp_list_row` /
+    # `render_mcp_dialog`）。
+    mcp:
+      transport:
+        stdio:
+          en: "Local (stdio)"
+          zh-CN: "本地（stdio）"
+        http:
+          en: "Remote (HTTP)"
+          zh-CN: "远程（HTTP）"
+        # 列表「传输」那一列的短写法。
+        local:
+          en: "Local"
+          zh-CN: "本地"
+        remote:
+          en: "Remote"
+          zh-CN: "远程"
+      new_title:
+        en: "New MCP server"
+        zh-CN: "新建 MCP 服务器"
+      edit_title:
+        en: "Edit MCP server: %{0}"
+        zh-CN: "编辑 MCP 服务器：%{0}"
+      untitled:
+        en: "New server"
+        zh-CN: "新服务器"
+      editing:
+        en: "Editing…"
+        zh-CN: "编辑中…"
+      enabled_on:
+        en: "Enabled"
+        zh-CN: "已启用"
+      enabled_off:
+        en: "Disabled"
+        zh-CN: "已停用"
     # 搜索页的「已启用但缺必填项」提示（设置页警示 / 向导拦截）。与内核注册
     # web_search 时的判定一致，文案点名还差哪个必填项。
     search:
@@ -2113,12 +2164,21 @@ gui:
     add_custom_row:
       en: Add custom row
       zh-CN: 添加自定义行
-    # 表格样式（`TableSpec::grid`）：表下「添加」按钮加一空白行，已有空行时不叠
-    # （见 `setup/tables.rs` 的 `row_is_blank`）。
+    # 表格 / 列表的「添加」按钮：表格样式在表下加一空白行（已有空行时不叠，
+    # 见 `setup/tables.rs` 的 `row_is_blank`），MCP 页的在标题行右侧。
     table:
       add_row:
-        en: Add row
-        zh-CN: 添加
+        en: "+ Add"
+        zh-CN: "＋ 添加"
+      # 查看态里 Bool 列的显示（空值统一是 `—`，见 `setup/render.rs` 的
+      # `view_cell_text`）。
+      view:
+        yes:
+          en: "Yes"
+          zh-CN: "是"
+        no:
+          en: "No"
+          zh-CN: "否"
     # 计价表的模型选择器（分组 + 搜索，与主界面模型菜单同一套来源）。
     pricing:
       model_placeholder:

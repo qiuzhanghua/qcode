@@ -60,6 +60,7 @@ impl SetupView {
         cx: &mut Context<Self>,
     ) -> RowState {
         let mut row = self.row(
+            "providers",
             [
                 ("name", name.to_string()),
                 // base_url 缺失（旧版自动保存把空值写盘、或用户没填）时，用
@@ -170,6 +171,7 @@ impl SetupView {
         // `selects` 里：价格表的 key 就是 provider 里的模型 id，手填必然写出
         // 一行匹配不上的价格。
         self.row(
+            "pricing",
             [
                 ("input_usd_per_mtok", price.input_usd_per_mtok.to_string()),
                 ("output_usd_per_mtok", price.output_usd_per_mtok.to_string()),
@@ -196,6 +198,7 @@ impl SetupView {
         cx: &mut Context<Self>,
     ) -> RowState {
         self.row(
+            "approval.rules",
             [
                 ("id", rule.id.clone()),
                 ("tool", rule.tool.clone().unwrap_or_default()),
@@ -230,23 +233,27 @@ impl SetupView {
             .map(|(key, value)| format!("{key}={value}"))
             .collect::<Vec<_>>()
             .join("\n");
+        let headers = server
+            .headers
+            .iter()
+            .map(|(name, value)| format!("{name}: {value}"))
+            .collect::<Vec<_>>()
+            .join("\n");
         self.row(
+            "mcp.servers",
             [
                 ("name", server.name.clone()),
-                // `command` and `url` share one column: a server has exactly one
-                // of them (ADR-0067 §1), and an empty other half plus a header
-                // saying which is set would just be noise. Save parses the cell
-                // back into the right field.
-                (
-                    "command",
-                    server
-                        .command
-                        .clone()
-                        .or_else(|| server.url.clone())
-                        .unwrap_or_default(),
-                ),
+                // `command` 与 `url` 各占一格：远程服务器要填地址，逼用户往
+                // 「命令」里填 URL 谁也猜不到。传输方式由 `transport` 那列显式选。
+                ("command", server.command.clone().unwrap_or_default()),
+                ("url", server.url.clone().unwrap_or_default()),
                 ("args", server.args.join("\n")),
                 ("env", env),
+                (
+                    "bearer_token_env_var",
+                    server.bearer_token_env_var.clone().unwrap_or_default(),
+                ),
+                ("headers", headers),
                 ("timeout_secs", server.timeout_secs.to_string()),
                 // The grant set (ADR-0066 §1), seeded so the settings screen
                 // shows what will actually be given to the server rather than
@@ -265,6 +272,15 @@ impl SetupView {
             ],
             [("enabled", server.enabled)],
             [
+                (
+                    "transport",
+                    // 配置里没有显式的传输字段：有 `url` 就是远程（ADR-0067 §1）。
+                    if server.url.is_some() {
+                        "http".to_string()
+                    } else {
+                        "stdio".to_string()
+                    },
+                ),
                 (
                     "sandbox",
                     // `inherit` is the absence of an override, not a third mode.
@@ -287,8 +303,85 @@ impl SetupView {
         )
     }
 
+    /// 表里的一行（按 id）。找不到就是行已被删掉。
+    pub(crate) fn row_at(&self, table_key: &str, row_id: u64) -> Option<&RowState> {
+        self.tables
+            .get(table_key)?
+            .rows
+            .iter()
+            .find(|row| row.id == row_id)
+    }
+
+    pub(crate) fn row_at_mut(&mut self, table_key: &str, row_id: u64) -> Option<&mut RowState> {
+        self.tables
+            .get_mut(table_key)?
+            .rows
+            .iter_mut()
+            .find(|row| row.id == row_id)
+    }
+
+    /// 当前处于编辑态的那一行（同一时刻最多一行）。「编辑」/「添加」按钮靠它
+    /// 置灰：点开第二行会把第一行的草稿晾在半空，没有保存也没有取消。
+    pub(crate) fn editing_row(&self) -> Option<(String, u64)> {
+        self.tables.iter().find_map(|(key, table)| {
+            table
+                .rows
+                .iter()
+                .find(|row| row.mode == RowMode::Edit)
+                .map(|row| (key.clone(), row.id))
+        })
+    }
+
+    /// 换一个 MCP 服务器的传输方式（stdio / http）。
+    ///
+    /// 除了记下选择，还要把**另一组**的格子清空：远程不需要 command/args/env/
+    /// 授权，本地不需要 url/令牌/请求头。不写进配置的忽略掉也行，但换回来时旧
+    /// 值会重新冒出来，列表那行也会跟着显示错（它按 transport 读 command 或 url）。
+    pub(crate) fn set_mcp_transport(
+        &mut self,
+        row_id: u64,
+        transport: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let http = transport == "http";
+        let Some(row) = self.row_at_mut("mcp.servers", row_id) else {
+            return;
+        };
+        row.selects.insert("transport", transport.to_string());
+        for (key, input) in &row.cells {
+            if !forms::mcp_column_visible(key, http) {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+        for (key, input) in &row.textareas {
+            if !forms::mcp_column_visible(key, http) {
+                input.update(cx, |state, cx| state.set_value("", window, cx));
+            }
+        }
+        if http {
+            // `sandbox` 是 stdio 才有的选择：回到默认的 inherit，而不是留一个接口上
+            // 看不见的 confine。
+            row.selects.insert("sandbox", "inherit".to_string());
+        }
+        cx.notify();
+    }
+
+    /// 进编辑态。别的行还在编辑态时不动（按钮已置灰，这里兜底）。
+    pub(crate) fn begin_edit_row(&mut self, table_key: &str, row_id: u64, cx: &mut Context<Self>) {
+        if self.editing_row().is_some() {
+            return;
+        }
+        if let Some(row) = self.row_at_mut(table_key, row_id) {
+            row.mode = RowMode::Edit;
+            row.error = None;
+            cx.notify();
+        }
+    }
+
     pub(crate) fn row<const N: usize, const B: usize, const S: usize>(
         &mut self,
+        table_key: &str,
         cells: [(&'static str, String); N],
         bools: [(&'static str, bool); B],
         selects: [(&'static str, String); S],
@@ -301,22 +394,36 @@ impl SetupView {
         // single-line Input would strip the newlines and glue the items.
         let mut cell_map = BTreeMap::new();
         let mut textarea_map = BTreeMap::new();
+        // 种出来的行是「已提交」的：查看态显示它，取消回到它。
+        let mut snapshot = RowSnapshot::default();
         for (key, value) in cells {
             if is_lines_cell(key) {
+                snapshot.textareas.insert(key, value.clone());
                 textarea_map.insert(key, textarea(window, cx, value, key));
             } else {
+                snapshot.cells.insert(key, value.clone());
                 cell_map.insert(key, input(window, cx, value, key));
             }
         }
+        let bools: BTreeMap<&'static str, bool> = bools.into_iter().collect();
+        let selects: BTreeMap<&'static str, String> = selects.into_iter().collect();
+        snapshot.bools = bools.clone();
+        snapshot.selects = selects.clone();
         let row = RowState {
             id,
             cells: cell_map,
             textareas: textarea_map,
-            bools: bools.into_iter().collect(),
-            selects: selects.into_iter().collect(),
+            bools,
+            selects,
             models: Vec::new(),
+            mode: RowMode::View,
+            committed: Some(snapshot),
+            error: None,
         };
-        if !self.wizard {
+        // 三张提交式的表（MCP / 审批 / 计价）在设置模式下不订阅输入变化：
+        // 写盘只发生在点「保存」时。Provider 行仍走自动保存那条（弹框里由
+        // `editing_provider` 挡着）。
+        if !self.wizard && !is_commit_table(table_key) {
             subscribe_cell_inputs(&mut self._input_subscriptions, &row, cx);
         }
         row
@@ -446,6 +553,7 @@ impl SetupView {
             return false;
         };
         let row = self.row(
+            "providers",
             [
                 ("name", route_id.to_string()),
                 ("base_url", base_url.to_string()),
@@ -930,6 +1038,7 @@ impl SetupView {
                         self.adding_model_provider = Some(route.clone());
                     } else {
                         self.editing_provider = Some(route.clone());
+                        self.snapshot_provider_row(&route, cx);
                     }
                 } else {
                     tracing::debug!(route, "adopt_probe_picked: target package row gone");
@@ -1113,16 +1222,21 @@ impl SetupView {
         cx: &mut Context<Self>,
     ) {
         let key = table.path.join(".");
+        // 同一时刻只有一行在编辑态：已经有一行开着时，「添加」不该再开一行
+        // （按钮已置灰，这里兜底）。
+        if self.editing_row().is_some() {
+            return;
+        }
         let Some(state) = self.tables.get_mut(&key) else {
             return;
         };
-        // 表格样式的表：最后一行还什么都没填时不再叠一行，否则连点「添加」
-        // 会堆出一串空行。
-        if table.grid
-            && state
-                .rows
-                .last()
-                .is_some_and(|row| row_is_blank(table, row, cx))
+        // 最后一行还什么都没填时不再叠一行，否则连点「添加」会堆出一串空行。
+        // 四张表都这样：MCP 页虽然还是卡片样式（`grid: false`），「添加」也是
+        // 同一个按钮、同一个坑。
+        if state
+            .rows
+            .last()
+            .is_some_and(|row| row_is_blank(table, row, cx))
         {
             return;
         }
@@ -1170,6 +1284,16 @@ impl SetupView {
                 })
                 .collect(),
             models: Vec::new(),
+            // 新行直接进编辑态（它的按钮就是「保存」/「取消」）；向导模式
+            // 没有这套状态，整页最后一起提交。
+            mode: if self.wizard {
+                RowMode::View
+            } else {
+                RowMode::Edit
+            },
+            // 从没提交过：查看态没有它，取消 = 丢掉这一行。
+            committed: None,
+            error: None,
         };
         let mut row = row;
         if table.path == ["providers"] {
@@ -1187,19 +1311,31 @@ impl SetupView {
         }
         state.rows.push(row);
         if !self.wizard {
-            if let Some(row) = self.tables.get(&key).and_then(|table| table.rows.last()) {
+            // 提交式的表不订阅输入变化：写盘只在点「保存」时（`commit_row`）。
+            if !is_commit_table(&key)
+                && let Some(row) = self.tables.get(&key).and_then(|table| table.rows.last())
+            {
                 subscribe_cell_inputs(&mut self._input_subscriptions, row, cx);
             }
-            self.auto_save(cx, AutoSaveKind::Tables, false);
+            if !is_commit_table(&key) {
+                self.auto_save(cx, AutoSaveKind::Tables, false);
+            }
         }
         cx.notify();
     }
 
     pub(crate) fn remove_row(&mut self, table_key: &str, row_id: u64, cx: &mut Context<Self>) {
+        // 编辑态的行是草稿（没写过盘），丢掉它不用写；查看态的行已经在磁盘
+        // 上，移除就得落盘。
+        let committed = self
+            .row_at(table_key, row_id)
+            .is_some_and(|row| row.mode == RowMode::View);
         if let Some(table) = self.tables.get_mut(table_key) {
             table.rows.retain(|row| row.id != row_id);
         }
-        self.auto_save(cx, AutoSaveKind::Tables, false);
+        if committed {
+            self.auto_save(cx, AutoSaveKind::Tables, false);
+        }
         cx.notify();
     }
 
@@ -1279,6 +1415,131 @@ impl SetupView {
         }
         cx.notify();
     }
+
+    /// 取消编辑：回到上一次提交的值；从没提交过的行（新加的）直接丢掉。
+    pub(crate) fn cancel_row(
+        &mut self,
+        table_key: &str,
+        row_id: u64,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let committed = self
+            .row_at(table_key, row_id)
+            .map(|row| row.committed.clone());
+        match committed {
+            Some(Some(snapshot)) => {
+                self.restore_row(table_key, row_id, &snapshot, window, cx);
+                if let Some(row) = self.row_at_mut(table_key, row_id) {
+                    row.mode = RowMode::View;
+                    row.error = None;
+                }
+            }
+            // 新加的行从没写进 config：取消就是把它删掉，不写盘。
+            Some(None) => {
+                if let Some(table) = self.tables.get_mut(table_key) {
+                    table.rows.retain(|row| row.id != row_id);
+                }
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// 写盘成功后：查看态行的「已提交」值就是刚写下去的内容（查看态显示它，
+    /// 「取消」回到它）。
+    pub(crate) fn refresh_row_snapshots(&mut self, cx: &Context<Self>) {
+        let mut updated: Vec<(String, u64, RowSnapshot)> = Vec::new();
+        for (key, table) in &self.tables {
+            for row in &table.rows {
+                if row.mode == RowMode::View {
+                    updated.push((key.clone(), row.id, snapshot_of_row(row, cx)));
+                }
+            }
+        }
+        for (key, id, snapshot) in updated {
+            if let Some(row) = self.row_at_mut(&key, id) {
+                row.committed = Some(snapshot);
+            }
+        }
+    }
+}
+
+/// 三张「点保存才落盘」的表：MCP 服务器、审批规则、计价。其余（providers）
+/// 走自动保存 / 弹框自己的保存按钮。
+pub(crate) fn is_commit_table(table_key: &str) -> bool {
+    matches!(table_key, "mcp.servers" | "approval.rules" | "pricing")
+}
+
+/// 一行此刻的值，存成快照（查看态显示它、「取消」回到它）。
+pub(crate) fn snapshot_of_row(row: &RowState, cx: &Context<SetupView>) -> RowSnapshot {
+    RowSnapshot {
+        cells: row
+            .cells
+            .iter()
+            .map(|(key, input)| (*key, input.read(cx).value().to_string()))
+            .collect(),
+        textareas: row
+            .textareas
+            .iter()
+            .map(|(key, input)| (*key, input.read(cx).value().to_string()))
+            .collect(),
+        bools: row.bools.clone(),
+        selects: row.selects.clone(),
+        models: row
+            .models
+            .iter()
+            .map(|model| ModelSnapshot {
+                id: model.model_id.read(cx).value().to_string(),
+                name: model.name.read(cx).value().to_string(),
+                context_window: model.context_window.read(cx).value().to_string(),
+                max_tokens: model.max_tokens.read(cx).value().to_string(),
+            })
+            .collect(),
+    }
+}
+
+impl SetupView {
+    /// 把快照写回控件（「取消」）。模型行要先重新造出来（`model_row` 要
+    /// `&mut self`），所以这是个方法而不是自由函数。
+    pub(crate) fn restore_row(
+        &mut self,
+        table_key: &str,
+        row_id: u64,
+        snapshot: &RowSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let models = snapshot
+            .models
+            .iter()
+            .map(|model| {
+                let entry = config::ModelEntry {
+                    id: model.id.clone(),
+                    name: (!model.name.is_empty()).then(|| model.name.clone()),
+                    context_window: model.context_window.parse().ok(),
+                    max_tokens: model.max_tokens.parse().ok(),
+                };
+                self.model_row(window, cx, Some(&entry))
+            })
+            .collect::<Vec<_>>();
+        let Some(row) = self.row_at_mut(table_key, row_id) else {
+            return;
+        };
+        for (key, input) in &row.cells {
+            if let Some(value) = snapshot.cells.get(key) {
+                input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+            }
+        }
+        for (key, input) in &row.textareas {
+            if let Some(value) = snapshot.textareas.get(key) {
+                input.update(cx, |state, cx| state.set_value(value.clone(), window, cx));
+            }
+        }
+        row.bools = snapshot.bools.clone();
+        row.selects = snapshot.selects.clone();
+        row.models = models;
+    }
 }
 
 /// Subscribe one row's editable cells so typing in a table (settings mode)
@@ -1324,6 +1585,10 @@ fn cell_value(row: &RowState, key: &'static str, cx: &Context<SetupView>) -> Str
 /// 这一行还没有任何用户填过的东西：表格的「添加」不该在它下面再叠一行。
 /// `Bool` 与 `Select` 列总有默认值（`true` / 第一项），不能当作「这行填了东西」
 /// 的证据。
+///
+/// 只看用户**能打字**的列（`cells` / `textareas` / 选择器）：MCP 新行各列初值
+/// 都是空串（`add_row` 不给默认值），所以刚点出来的行是空行，再点「添加」不会
+/// 多出第二张。
 fn row_is_blank(table: &TableSpec, row: &RowState, cx: &Context<SetupView>) -> bool {
     table.columns.iter().all(|column| {
         matches!(column.kind, FieldKind::Bool | FieldKind::Select(_))
