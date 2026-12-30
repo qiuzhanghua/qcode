@@ -1993,10 +1993,6 @@ gui:
           command:
             en: "Command"
             zh-CN: "命令"
-          # 列表里「命令 / 地址」那一列的表头：按传输显示其中一个。
-          target:
-            en: "Command / URL"
-            zh-CN: "命令 / 地址"
           url:
             en: "URL"
             zh-CN: "地址"
@@ -2068,6 +2064,13 @@ gui:
       enabled_off:
         en: "Disabled"
         zh-CN: "已停用"
+      # MCP 列表「命令 / 地址」那一列的表头：按传输显示其中一个。它**不是**数据表
+      # 的列（表里 command 与 url 各自独立，只有列表把两者并成一列展示），所以放
+      # 这里而不是 `gui.setup.spec.mcp.servers.col.*` —— 门禁 8 只认数据表里声明过
+      # 的 key，放在 spec 下会被判成没人引用的孤儿。
+      col_target:
+        en: "Command / URL"
+        zh-CN: "命令 / 地址"
     # 搜索页的「已启用但缺必填项」提示（设置页警示 / 向导拦截）。与内核注册
     # web_search 时的判定一致，文案点名还差哪个必填项。
     search:
