@@ -2191,6 +2191,9 @@ fn mcp_list_row(
         .gap_3()
         .px_2()
         .py_1()
+        // 列表行整体比页面正文小两号（`CODE_SIZE`，12px）：几台服务器并排时
+        // 一行才是一行，而不是一条正文那么高。
+        .text_size(crate::sp(crate::CODE_SIZE))
         .border_b_1()
         .border_color(cx.theme().table_row_border);
     line = line.child(
