@@ -14903,6 +14903,8 @@ CI 必跑」那一半：`scripts/ci-cross-check.sh` 保留（`make check-platfor
 5. **`release.yml` 的 matrix 一行一个 target**：windows / macos 原先各在一行里串行编两个
    target（0.25.0 实测 windows 36m、macos 28m）；拆开并行，墙钟各减半。artifact 名必须带
    target（`dist-<os>-<targets>`），否则两行重名。job timeout 90 → 60。
+   （2026-12-30 修订：macOS 那半被 [ADR-0120](#adr-0120macos-两个-darwin-目标回到同一行串行失败的-run-自动重跑2026-12-30)
+   改回一行串行，artifact 名改用 `matrix.label`，timeout 回到 90；Windows 仍是两行。）
 
 ### 不做
 
@@ -15257,3 +15259,61 @@ tokio reactor，GPUI executor 不是），调 `qcode-kernel` 新增的 `tj::refr
 - 不做「最多 N 根刻度」的硬上限（刻度条是全量索引，抽稀就失去意义）
 - 不画可见滚动条
 - 不给刻度条加键盘 / 焦点导航（沿用 hover 预览 + 点击跳转）
+
+## ADR-0120：macOS 两个 darwin 目标回到同一行串行；失败的 run 自动重跑（2026-12-30）
+
+**状态**：已实施（2026-12-30）。部分推翻 ADR-0114 §5（macOS 那半）。
+
+### 背景
+
+0.30.3–0.30.5 连续三次发版，release 里每次都至少有一个 macOS job 被 GitHub 取消，
+理由是**容量**，不是编译失败：
+
+```
+failure: The job was not acquired by Runner of type hosted even after multiple attempts
+notice: Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+```
+
+被取消比失败更难发现：取消不发失败通知，`publish` 因为 `needs: build` 变成 skipped，
+GitHub Release 一个产物都没有——从外面看只是「还没发出来」。0.30.4 因此一个产物都没
+发出去（Latest 一直是 v0.30.2）；0.30.5 手动 `gh run rerun --failed` 到第四次才拿到
+runner。
+
+### §1 macOS 两个 target 回到一行
+
+`release.yml` 的 matrix 里 `darwin-arm64` / `darwin-amd64` 两行合并成一行，
+`targets: darwin-arm64 darwin-amd64`（`build-for-release` 本来就收多个平台参数）。
+Windows / Linux 仍是一行一个 target：它们的 runner 不缺。
+
+代价是墙钟（0.30.5 实测 arm64 19m + amd64 11.5m ≈ 31m，并行时最慢那行 19m），换来的是
+只占**一个** macOS arm64 runner——三次失败都是「两个都排不上」，不是「慢」。job 的
+`timeout-minutes` 因此 60 → 90（31m 的 ~2.9 倍）。
+
+artifact 名改用 `matrix.label`：`targets` 现在可能是两个词，拼进 `dist-<os>-<targets>`
+会带一个空格。
+
+### §2 失败的 run 自动重跑（`rerun-failed.yml`）
+
+新 workflow 挂在 `workflow_run`（`workflows: [ci, release]`、`types: [completed]`）上：
+结论是 `failure` 就 `gh run rerun <run_id> --failed`。三道闸门：
+
+- `conclusion == 'failure'`：`cancelled` 不算——那可能是人手动取消的（0.30.5 那次就是
+  为了拦下带漏洞的 lock 文件手动取消了旧 tag 的 run）。容量取消的 run 结论是 `failure`。
+- `event == 'push'`：`pull_request` 的 ci 由贡献者自己重跑，不占我们的并发名额。
+- `run_attempt < 4`：workflow_run 在这个 workflow 自己跑完之后也会触发，没有这道闸门
+  「失败 → 重跑 → 失败」会一直转下去。最多自动重试 3 次。
+
+### 不做
+
+- 不把 macOS 拆回两行并行：拆分的前提是 runner 拿得到，而这三次都是拿不到。
+- 不给 `cancelled` 也自动重跑：手动取消必须真的停下。
+- 不在 `rerun-failed.yml` 里发通知：失败邮件 GitHub 已经发了，这里只负责把 run 推起来。
+- 不重建整个 run（`gh run rerun` 不带 `--failed`）：成功过的 job 没有理由再花一遍分钟数。
+
+### 验证
+
+- 本地：`ruby -ryaml` 解析 `.github/workflows/release.yml` 与 `rerun-failed.yml`；
+  `./build-for-release -l darwin-arm64 darwin-amd64` 列出两个 target 且都是 ready
+  （多平台参数走通）。
+- 真 runner：`release.yml` 只在 tag 触发，下次发版见分晓；`rerun-failed.yml` 只在默认
+  分支生效——推 main 之后第一个失败的 run 才会走到它。
