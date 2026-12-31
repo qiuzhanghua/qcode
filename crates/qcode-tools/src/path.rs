@@ -177,20 +177,10 @@ fn split_alias(requested: &str) -> Option<(&str, &str)> {
 /// model's absolute paths and the folder picker do not. Strip the prefix so
 /// prefix-agnostic `starts_with` comparisons still match. On other platforms
 /// this is the identity.
-pub(crate) fn strip_verbatim(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        let text = path.to_string_lossy();
-        let stripped = text
-            .strip_prefix(r"\\?\UNC\")
-            .map(|rest| format!(r"\\{rest}"))
-            .or_else(|| text.strip_prefix(r"\\?\").map(str::to_string));
-        if let Some(stripped) = stripped {
-            return PathBuf::from(stripped);
-        }
-    }
-    path.to_path_buf()
-}
+///
+/// The rule lives in `qcode-core` so that `qcode-mcp` prints the same paths
+/// without depending on this crate (ADR-0066 §1).
+pub(crate) use qcode_core::paths::strip_verbatim;
 
 /// Resolve `raw` against one root.
 ///
