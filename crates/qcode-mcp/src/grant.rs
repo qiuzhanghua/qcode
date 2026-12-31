@@ -170,7 +170,7 @@ pub enum GrantError {
             "mcp.err.dangerous_read",
             &[
                 .server.to_string(),
-                .path.display().to_string(),
+                shown(.path.as_path()),
                 .reason.to_string()
             ]
         )
@@ -186,7 +186,7 @@ pub enum GrantError {
             "mcp.err.dangerous_write",
             &[
                 .server.to_string(),
-                .path.display().to_string(),
+                shown(.path.as_path()),
                 .reason.to_string()
             ]
         )
@@ -202,7 +202,7 @@ pub enum GrantError {
             "mcp.err.home_unavailable",
             &[
                 .server.to_string(),
-                .path.display().to_string(),
+                shown(.path.as_path()),
                 .source.to_string()
             ]
         )
@@ -481,8 +481,12 @@ impl GrantSet {
             }
         }
 
+        // 子进程拿到的是普通写法：Windows 上 `self.home` 是 canonical 的
+        // （`\\?\D:\...`），而这个值会被服务器拼进 URL、shell 命令、配置文件
+        // 内容里——那些地方没人期待前缀，有的工具也不认。沙箱的 roots 仍用
+        // canonical 形式，变的只是环境变量的拼写。
         let mut set = |key: &str, value: PathBuf| {
-            env.push((key.to_string(), value.display().to_string()));
+            env.push((key.to_string(), shown(&value)));
         };
         // The XDG defaults, spelled out rather than `home/config`: the
         // credential presets live at `$HOME/.config/...`, and `gh`, `gh`'s
@@ -547,7 +551,7 @@ impl GrantSet {
     pub fn describe(&self) -> String {
         fn list(paths: impl Iterator<Item = std::path::PathBuf>) -> String {
             let joined = paths
-                .map(|path| path.display().to_string())
+                .map(|path| shown(&path))
                 .collect::<Vec<_>>()
                 .join(", ");
             if joined.is_empty() {
@@ -587,9 +591,18 @@ impl GrantSet {
                     parts.join(", ")
                 }
             },
-            self.home.display()
+            shown(&self.home)
         )
     }
+}
+
+/// A path as it should be **shown**. The grant keeps the canonical form (the
+/// sandbox matches on it); only the printed form loses the Windows `\\?\`
+/// prefix — see `qcode_core::paths::strip_verbatim`.
+fn shown(path: &Path) -> String {
+    qcode_core::paths::strip_verbatim(path)
+        .display()
+        .to_string()
 }
 
 fn push_unique(paths: &mut Vec<PathBuf>, path: PathBuf) {
@@ -915,6 +928,29 @@ mod tests {
         );
     }
 
+    /// `describe()` is what `qc doctor` prints and the startup log records; a
+    /// Windows verbatim path there is an implementation detail the reader can
+    /// neither recognize nor paste.
+    #[test]
+    fn describe_shows_paths_without_the_verbatim_prefix() {
+        let temp = tempfile::tempdir().unwrap();
+        let binary = dist_binary(temp.path());
+        let workspace = temp.path().join("ws");
+        fs::create_dir_all(&workspace).unwrap();
+        let config = server("stub", &binary);
+        let grant = GrantSet::derive(GrantInput {
+            server: &config,
+            workspace: &workspace,
+            server_state: temp.path().join("state"),
+            real_home: None,
+            confined: true,
+            path: SearchPath::Process,
+        })
+        .unwrap();
+        let described = grant.describe();
+        assert!(!described.contains(r"\\?\"), "{described}");
+    }
+
     #[test]
     fn a_top_level_directory_is_never_derived() {
         // `/tmp` (or the platform equivalent) is too coarse to infer; it has to
@@ -1142,20 +1178,28 @@ mod tests {
                 .find(|(name, _)| name == key)
                 .map(|(_, value)| value.clone())
         };
-        assert_eq!(value("HOME"), Some(grant.home().display().to_string()));
+        assert_eq!(value("HOME"), Some(shown(grant.home())));
         // The preset layout and `XDG_CONFIG_HOME` must agree, or `gh` looks in
         // one directory and the credential link sits in the other.
         assert_eq!(
             value("XDG_CONFIG_HOME"),
-            Some(grant.home().join(".config").display().to_string())
+            Some(shown(&grant.home().join(".config")))
         );
+        // Compared with `/` on both sides: on Windows `join` writes `\`, so the
+        // naive form of this assertion held on Unix only.
         assert_eq!(
-            grant.home().join(".config").display().to_string(),
-            format!("{}/.config", grant.home().display())
+            shown(&grant.home().join(".config")).replace('\\', "/"),
+            format!("{}/.config", shown(grant.home()).replace('\\', "/"))
         );
         // The temp dir follows the private home, so a server's scratch files
         // stay inside the grant.
-        assert_eq!(value("TMPDIR"), Some(grant.home().display().to_string()));
+        assert_eq!(value("TMPDIR"), Some(shown(grant.home())));
+        // Nothing in the environment carries a Windows verbatim prefix: a
+        // server that joins `HOME` with a path or a URL gets a plain path.
+        assert!(
+            !env.iter().any(|(_, value)| value.contains(r"\\?\")),
+            "{env:?}"
+        );
     }
 
     #[test]

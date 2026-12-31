@@ -141,9 +141,14 @@ impl SkillDir {
 
     /// One line naming where the skill lives, for tool output and `qc skills
     /// list`: the path for a disk skill, the resource URI for a served one.
+    ///
+    /// The directory is shown without the Windows `\\?\` prefix that
+    /// `canonicalize()` adds: the canonical form is what the confinement
+    /// checks compare against, but `\\?\D:\cache\skills` is neither what the
+    /// user wrote in `[skills] roots` nor something they can paste anywhere.
     pub fn location(&self) -> String {
         match self {
-            Self::Disk(path) => path.display().to_string(),
+            Self::Disk(path) => crate::path::strip_verbatim(path).display().to_string(),
             Self::Remote { uri } => uri.clone(),
         }
     }
@@ -2135,13 +2140,30 @@ Skills never change approval rules.
         #[test]
         fn the_skill_body_output_is_byte_for_byte_the_same() {
             let (tmp, set) = fixture();
-            let dir = tmp.path().join("pdf-processing").canonicalize().unwrap();
+            // Stripped the same way `SkillDir::location` does: on Windows the
+            // canonical path carries a `\\?\` prefix that is never displayed.
+            let dir = crate::path::strip_verbatim(
+                &tmp.path().join("pdf-processing").canonicalize().unwrap(),
+            );
             let skill = set.get("pdf-processing").unwrap();
             let expected = format!(
                 "# Skill: pdf-processing\n\nSource: user ({})\n\nDo the thing.\n",
                 dir.display()
             );
             assert_eq!(render_skill(skill).output, expected);
+        }
+
+        /// A verbatim path is a Windows `canonicalize()` artifact: a row that
+        /// reads `\\?\D:\cache\skills` is showing an implementation detail the
+        /// user never typed and cannot paste.
+        #[test]
+        fn the_location_never_carries_a_verbatim_prefix() {
+            let (_tmp, set) = fixture();
+            let location = set.get("report").unwrap().dir.location();
+            assert!(
+                !location.starts_with(r"\\?\"),
+                "verbatim prefix leaked into the displayed location: {location}"
+            );
         }
 
         #[test]

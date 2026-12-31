@@ -451,7 +451,9 @@ async fn connect_stdio(
         source,
         hint: Some(qcode_i18n::trp(
             "mcp.err.private_home",
-            &[grant.home().display().to_string()],
+            &[qcode_core::paths::strip_verbatim(grant.home())
+                .display()
+                .to_string()],
         )),
     })?;
 
