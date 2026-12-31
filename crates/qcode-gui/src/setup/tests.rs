@@ -1694,3 +1694,47 @@ fn numeric_cells_only_accept_numbers() {
     assert!(!is_number_text("1.5", false));
     assert!(!is_number_text("x", false));
 }
+
+/// 计价表的键是模型 id，与 provider 无关：选择器的候选必须是去重后的扁平列表。
+///
+/// 分组（`provider_model_groups`）是主界面模型菜单要的「哪条路由 + 哪个模型」；
+/// 计价表里同一个 id 配在两家套餐下只会变成两行一样的价格，用户还得先分清
+/// 「这家套餐有没有配这个模型」。
+#[test]
+fn pricing_model_options_are_deduplicated_ids_without_providers() {
+    use qcode_kernel::config::{Config, ModelEntry, ProviderConfig};
+
+    let mut config = Config::default();
+    config.providers.insert(
+        "alpha".into(),
+        ProviderConfig {
+            models: vec![
+                ModelEntry {
+                    id: "shared-model".into(),
+                    ..ModelEntry::default()
+                },
+                ModelEntry {
+                    id: "alpha-only".into(),
+                    ..ModelEntry::default()
+                },
+            ],
+            ..ProviderConfig::default()
+        },
+    );
+    config.providers.insert(
+        "beta".into(),
+        ProviderConfig {
+            models: vec![ModelEntry {
+                id: "shared-model".into(),
+                ..ModelEntry::default()
+            }],
+            ..ProviderConfig::default()
+        },
+    );
+
+    assert_eq!(
+        crate::pricing_model_options(&config),
+        vec!["alpha-only".to_string(), "shared-model".to_string()],
+        "同一个 id 在两家 provider 下只出现一次，且不出现 provider 名"
+    );
+}

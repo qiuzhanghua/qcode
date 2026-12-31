@@ -1716,10 +1716,10 @@ impl SetupView {
             .into_any_element()
     }
 
-    /// 计价表的模型单元格：分组 + 搜索的模型选择器，与主界面模型菜单同一套分组
-    /// 来源（`provider_model_groups`，但不过滤缺凭证的 provider——设置页里正在
-    /// 配、还没填密钥的套餐也要能选到）。选中值是 provider 里的模型 id 原样，
-    /// 用户不必知道后台存的是哪个字符串。
+    /// 计价表的模型单元格：搜索式的模型选择器，候选是**去重后的模型 id** 扁平
+    /// 列表（`pricing_model_options`）——计价表的键就是 id 本身，与 provider
+    /// 无关，所以这里没有 provider 分组。候选不过滤缺凭证的 provider：设置页
+    /// 里正在配、还没填密钥的套餐也要能选到。选中值是 id 原样。
     fn model_picker_cell(
         &mut self,
         table_key: &str,
@@ -1747,9 +1747,20 @@ impl SetupView {
             self.price_picker_search = Some(search);
         }
         let search = self.price_picker_search.clone().expect("created above");
-        // 分组来自**当前草稿**（`self.config` 随保存刷新），只读配置不探测端点。
-        let groups = crate::provider_model_groups(&self.config, false);
+        // 候选来自**当前草稿**（`self.config` 随保存刷新），只读配置不探测端点。
+        // 计价表的键是模型 id，与 provider 无关：去重的扁平列表，没有分组。
+        let models = crate::pricing_model_options(&self.config);
         let query = self.price_picker_query.trim().to_lowercase();
+        // 宽度跟着最长的模型 id 走，而不是固定 280px：几个短 id 的列表铺满
+        // 半屏只是留白。12px 字号下一个 ASCII 字符约 7px，再加上行内左右
+        // padding（`px_2`，8+8）、文字与勾之间的 `gap_2`（8）和那个 xsmall 勾
+        // 本身，余几像素；灌底的 id 仍以上限 280px 截住。
+        let longest = models
+            .iter()
+            .map(|model| model.chars().count())
+            .max()
+            .unwrap_or(0);
+        let width = (longest as f32 * 7.0 + 46.0).clamp(120.0, 280.0);
         let muted = cx.theme().muted_foreground;
         let label = if current.is_empty() {
             qcode_i18n::tr("gui.setup.pricing.model_placeholder").into_owned()
@@ -1784,78 +1795,77 @@ impl SetupView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .w(px(280.0))
+                    .w(px(width))
                     .max_h(px(260.0))
                     .overflow_y_scroll()
                     .child(Input::new(&search).aria_label(qcode_i18n::tr("ui.field.search_model")));
                 let mut shown = 0usize;
-                for (_route, group_label, models) in &groups {
-                    let matched = models
-                        .iter()
-                        .filter(|model| query.is_empty() || model.to_lowercase().contains(&query))
-                        .collect::<Vec<_>>();
-                    if matched.is_empty() {
+                for model in &models {
+                    if !query.is_empty() && !model.to_lowercase().contains(&query) {
                         continue;
                     }
+                    shown += 1;
+                    let entity = entity.clone();
+                    let table_key = table_key.clone();
+                    let value = model.clone();
+                    let selected = *model == current;
+                    let dismiss = cx.entity().downgrade();
                     list = list.child(
                         div()
+                            .id(format!("model-picker-option-{table_key}-{row_id}-{value}"))
+                            .h(px(26.0))
                             .px_2()
-                            .pt_1()
-                            .text_size(crate::sp(crate::CAPTION_SIZE))
-                            .text_color(muted)
-                            .child(group_label.clone()),
-                    );
-                    for model in matched {
-                        shown += 1;
-                        let entity = entity.clone();
-                        let table_key = table_key.clone();
-                        let value = model.clone();
-                        let selected = *model == current;
-                        let dismiss = cx.entity().downgrade();
-                        list = list.child(
-                            div()
-                                .id(format!("model-picker-option-{table_key}-{row_id}-{value}"))
-                                .h(px(26.0))
-                                .px_2()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .cursor_pointer()
-                                .rounded(cx.theme().radius)
-                                .when(selected, |this| {
-                                    this.bg(cx.theme().tokens.accent)
-                                        .text_color(cx.theme().accent_foreground)
-                                })
-                                .when(!selected, |this| {
-                                    this.hover(|style| style.bg(cx.theme().muted))
-                                })
-                                .child(div().flex_1().child(model.clone()))
-                                .when(selected, |this| {
-                                    this.child(
-                                        gpui_kit::component::Icon::new(
-                                            gpui_kit::assets::IconName::Check,
-                                        )
-                                        .xsmall()
-                                        .text_color(cx.theme().accent_foreground),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .rounded(cx.theme().radius)
+                            .when(selected, |this| {
+                                this.bg(cx.theme().tokens.accent)
+                                    .text_color(cx.theme().accent_foreground)
+                            })
+                            .when(!selected, |this| {
+                                this.hover(|style| style.bg(cx.theme().muted))
+                            })
+                            // 与 MCP 列表行同一号（`CODE_SIZE`，12px）、浅一档的
+                            // 灰：这里是一串待选的 id，不该比正文更抢眼；选中那
+                            // 行仍用 accent 上的前景色，保证在蓝底上读得清。
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(crate::sp(crate::CODE_SIZE))
+                                    .text_color(if selected {
+                                        cx.theme().accent_foreground
+                                    } else {
+                                        muted
+                                    })
+                                    .child(model.clone()),
+                            )
+                            .when(selected, |this| {
+                                this.child(
+                                    gpui_kit::component::Icon::new(
+                                        gpui_kit::assets::IconName::Check,
                                     )
-                                })
-                                .on_click(move |_, window, cx| {
-                                    entity.update(cx, |view, cx| {
-                                        if let Some(table) = view.tables.get_mut(&table_key)
-                                            && let Some(row) =
-                                                table.rows.iter_mut().find(|row| row.id == row_id)
-                                        {
-                                            row.selects.insert("model", value.clone());
-                                        }
-                                        cx.notify();
-                                    });
-                                    if let Some(state) = dismiss.upgrade() {
-                                        state.update(cx, |state, cx| state.dismiss(window, cx));
+                                    .xsmall()
+                                    .text_color(cx.theme().accent_foreground),
+                                )
+                            })
+                            .on_click(move |_, window, cx| {
+                                entity.update(cx, |view, cx| {
+                                    if let Some(table) = view.tables.get_mut(&table_key)
+                                        && let Some(row) =
+                                            table.rows.iter_mut().find(|row| row.id == row_id)
+                                    {
+                                        row.selects.insert("model", value.clone());
                                     }
-                                }),
-                        );
-                    }
+                                    cx.notify();
+                                });
+                                if let Some(state) = dismiss.upgrade() {
+                                    state.update(cx, |state, cx| state.dismiss(window, cx));
+                                }
+                            }),
+                    );
                 }
                 if shown == 0 {
                     list = list.child(
@@ -1864,7 +1874,7 @@ impl SetupView {
                             .py_1()
                             .text_size(crate::sp(crate::CAPTION_SIZE))
                             .text_color(muted)
-                            .child(qcode_i18n::tr(if groups.is_empty() {
+                            .child(qcode_i18n::tr(if models.is_empty() {
                                 "gui.setup.pricing.no_models"
                             } else {
                                 "gui.setup.pricing.no_match"

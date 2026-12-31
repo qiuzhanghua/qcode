@@ -2191,7 +2191,7 @@ gui:
         no:
           en: "No"
           zh-CN: "否"
-    # 计价表的模型选择器（分组 + 搜索，与主界面模型菜单同一套来源）。
+    # 计价表的模型选择器（搜索 + 去重后的模型 id 扁平列表，不按 provider 分组）。
     pricing:
       model_placeholder:
         en: Choose a model
