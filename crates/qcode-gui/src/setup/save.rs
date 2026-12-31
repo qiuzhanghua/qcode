@@ -1038,6 +1038,8 @@ const OPTIONAL_PATHS: &[&[&str]] = &[
     // Every skill switched back on: remove the key rather than write
     // `disabled = []`, so the file does not accumulate empty tables.
     &["skills", "disabled"],
+    // 「自动探测」就是这个字段的空值：写 `shell = ""` 只会让文件里多一行废话。
+    &["terminal", "shell"],
 ];
 
 /// Read one provider row's model catalog from the form. Rows without an id

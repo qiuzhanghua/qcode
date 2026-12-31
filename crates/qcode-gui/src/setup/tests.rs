@@ -1738,3 +1738,54 @@ fn pricing_model_options_are_deduplicated_ids_without_providers() {
         "同一个 id 在两家 provider 下只出现一次，且不出现 provider 名"
     );
 }
+
+/// `[terminal] shell` 的候选：从「自动探测」（空值）开始、值不重复、选项上只
+/// 写 shell 名字（完整路径放在悬停提示 `hint` 里），并且不能把用户手写的值
+/// 弄丢——列表里没有它，进一次这一页就等于悄悄改掉了配置。
+#[test]
+fn terminal_shell_options_show_names_and_keep_the_configured_value() {
+    let options = forms::terminal_shell_options("");
+    let auto = options.first().expect("至少有一项");
+    assert_eq!(auto.value, "", "第一项必须是自动探测（配置里的空串）");
+    assert!(
+        auto.hint.is_some(),
+        "自动探测的悬停提示要说明它此刻会用到哪个 shell"
+    );
+
+    let mut seen = std::collections::BTreeSet::new();
+    for option in &options {
+        assert!(
+            seen.insert(option.value.clone()),
+            "重复的值: {}",
+            option.value
+        );
+        // 选项上只写名字：值里不带路径分隔符，写上去的就是名字本身。
+        assert!(
+            !option.label.contains('/') && !option.label.contains('\\'),
+            "选项文字不该是路径: {}",
+            option.label
+        );
+        assert!(
+            option.hint.is_some(),
+            "每一项都要有悬停路径: {}",
+            option.value
+        );
+    }
+
+    // 配了一个本机探测不到的值：它仍然要出现在列表里，否则选中别的就回不去了。
+    // 选项文字取文件名（`/opt/custom/mysh` → `mysh`），完整路径在 hint 里。
+    let custom = "/opt/custom/mysh";
+    let with_custom = forms::terminal_shell_options(custom);
+    let last = with_custom.last().expect("至少有一项");
+    assert_eq!(last.value, custom);
+    assert_eq!(last.label, "mysh");
+    assert_eq!(last.hint.as_deref(), Some(custom));
+
+    // 空白等同于空串（`detect_with` 也是这么 trim 的），不该多出一项。
+    let blank: Vec<String> = forms::terminal_shell_options("   ")
+        .into_iter()
+        .map(|option| option.value)
+        .collect();
+    let plain: Vec<String> = options.iter().map(|option| option.value.clone()).collect();
+    assert_eq!(blank, plain);
+}

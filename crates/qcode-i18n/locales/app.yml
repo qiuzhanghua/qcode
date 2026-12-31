@@ -1573,8 +1573,8 @@ gui:
           en: "Shell"
           zh-CN: "Shell"
         help:
-          en: "Empty detects the shell you are already using; the built-in terminal starts it"
-          zh-CN: "留空则探测你正在用的 shell；内建终端用它启动"
+          en: "The built-in terminal starts this shell. \"Detect automatically\" follows the shell you are in, then the login shell, then $SHELL"
+          zh-CN: "内建终端用它启动。「自动探测」依次取：你正在用的 shell → 登录 shell → `$SHELL`"
       terminal.start_cwd:
         label:
           en: "Start directory"
@@ -2332,6 +2332,15 @@ gui:
       dismiss:
         en: Got it
         zh-CN: 知道了
+    # `[terminal] shell` 选择器里代表「自动探测」（配置里是空串）那一项，以及
+    # 悬停时显示「它此刻会用到哪个 shell」的那句提示。
+    terminal:
+      shell_auto:
+        en: Detect automatically
+        zh-CN: 自动探测
+      shell_auto_path:
+        en: "Would use %{0}"
+        zh-CN: "会用到 %{0}"
     # `[shell]` 下「采样一次」按钮及其一行结果。
     shell_probe:
       action:

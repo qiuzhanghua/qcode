@@ -771,15 +771,17 @@ impl SetupView {
                     }),
             )
             .into_any_element(),
-            FieldKind::Select(options) => {
+            FieldKind::Select(_) => {
                 let current = self.selects.get(&key).cloned().unwrap_or_default();
+                // 候选可能依赖本机状态（`[terminal] shell` 要知道装了哪些
+                // shell），所以由 `forms::select_options` 现算一份。
+                let mut options = forms::select_options(field, &current);
                 let entity = cx.entity();
                 // ADR-0104 §7: `strict` needs `sandbox-exec` — the only backend
                 // with a hard egress. Offering it for landlock/bwrap/… lets a
                 // user pick a combination that fails at assembly, which is the
                 // very thing the ADR exists to prevent, so it is hidden unless
                 // the mode that can honour it is selected.
-                let mut options = options.to_vec();
                 if (field.path == ["sandbox", "network"] || field.path == ["network", "mode"])
                     && !forms::network_strict_allowed(
                         self.selects
@@ -788,39 +790,45 @@ impl SetupView {
                             .unwrap_or_default(),
                     )
                 {
-                    options.retain(|option| *option != "strict");
+                    options.retain(|option| option.value != "strict");
                 }
                 let mut row = div().flex().flex_row().gap_1();
                 for option in options.iter() {
-                    let marker = if current == *option { "●" } else { "○" };
+                    let marker = if current == option.value {
+                        "●"
+                    } else {
+                        "○"
+                    };
                     let key = key.clone();
-                    let value = option.to_string();
+                    let value = option.value.clone();
                     let entity = entity.clone();
-                    let option = *option;
-                    row = row.child(
-                        Button::new(format!("select-{key}-{option}"))
-                            .label(format!("{marker} {option}"))
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |view, cx| {
-                                    // `bwrap` needs bubblewrap installed: picking it
-                                    // without the package would fail at assembly
-                                    // with a bare error. Say so now, and leave the
-                                    // selection untouched until it is available.
-                                    if key == "sandbox.mode"
-                                        && option == "bwrap"
-                                        && !qcode_tools::sandbox::bwrap_installed()
-                                    {
-                                        view.sandbox_blocked_message =
-                                            Some(qcode_i18n::tr("gui.setup.sandbox.bwrap_missing"));
-                                        cx.notify();
-                                        return;
-                                    }
-                                    view.selects.insert(key.clone(), value.clone());
-                                    view.auto_save(cx, AutoSaveKind::Scalar(field.path), false);
-                                    cx.notify();
-                                });
-                            }),
-                    );
+                    let mut button = Button::new(format!("select-{key}-{value}"))
+                        .label(format!("{marker} {}", option.label));
+                    // 悬停才给出完整路径：选项上写着 `zsh`，鼠标移上去才知道
+                    // 它是哪一个 `zsh`（以及「自动探测」此刻会用到什么）。
+                    if let Some(hint) = option.hint.clone() {
+                        button = button.tooltip(hint);
+                    }
+                    row = row.child(button.on_click(move |_, _, cx| {
+                        entity.update(cx, |view, cx| {
+                            // `bwrap` needs bubblewrap installed: picking it
+                            // without the package would fail at assembly
+                            // with a bare error. Say so now, and leave the
+                            // selection untouched until it is available.
+                            if key == "sandbox.mode"
+                                && value == "bwrap"
+                                && !qcode_tools::sandbox::bwrap_installed()
+                            {
+                                view.sandbox_blocked_message =
+                                    Some(qcode_i18n::tr("gui.setup.sandbox.bwrap_missing"));
+                                cx.notify();
+                                return;
+                            }
+                            view.selects.insert(key.clone(), value.clone());
+                            view.auto_save(cx, AutoSaveKind::Scalar(field.path), false);
+                            cx.notify();
+                        });
+                    }));
                 }
                 row.into_any_element()
             }
