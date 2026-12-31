@@ -222,6 +222,8 @@ pub async fn connect_mcp(
             http: http.as_ref(),
             confine: Some(confine.as_ref()),
             path: search_path.as_deref(),
+            // `[mcp] sandbox`: what a server saying `inherit` gets (ADR-0066).
+            sandbox_default: mcp.sandbox,
         },
     )
     .await
