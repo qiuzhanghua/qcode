@@ -107,8 +107,11 @@ pub(crate) fn is_model_picker_column(table_key: &str, column_key: &str) -> bool 
 #[derive(Debug, Clone, Copy)]
 pub struct TableSpec {
     pub path: &'static [&'static str],
-    /// 表标题的译文 key（`gui.setup.spec.<table>.title`）。
+    /// 表标题的译文 key（`gui.setup.spec.<table>.title`）。渲染时加粗。
     pub title: &'static str,
+    /// 跟在标题后面的单位说明的译文 key（`gui.setup.spec.<table>.unit`），
+    /// 渲染成不加粗的小字（「计价」后面那个「（美元 / 百万 token）」）。
+    pub title_unit: Option<&'static str>,
     pub page: Page,
     pub columns: &'static [ColumnSpec],
     /// 表下那行说明的译文 key（`gui.setup.spec.<table>.help`），没有就是 `None`。
@@ -534,6 +537,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["providers"],
         title: "gui.setup.spec.providers.title",
+        title_unit: None,
         page: Page::Models,
         help: None,
         grid: false,
@@ -588,6 +592,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["pricing"],
         title: "gui.setup.spec.pricing.title",
+        title_unit: Some("gui.setup.spec.pricing.unit"),
         page: Page::ApprovalPricing,
         help: Some("gui.setup.spec.pricing.help"),
         grid: true,
@@ -622,6 +627,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["approval", "rules"],
         title: "gui.setup.spec.approval.rules.title",
+        title_unit: None,
         page: Page::ApprovalPricing,
         help: None,
         grid: true,
@@ -658,6 +664,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["mcp", "servers"],
         title: "gui.setup.spec.mcp.servers.title",
+        title_unit: None,
         page: Page::Mcp,
         help: None,
         grid: false,

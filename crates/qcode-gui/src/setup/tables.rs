@@ -320,16 +320,17 @@ impl SetupView {
             .find(|row| row.id == row_id)
     }
 
-    /// 当前处于编辑态的那一行（同一时刻最多一行）。「编辑」/「添加」按钮靠它
-    /// 置灰：点开第二行会把第一行的草稿晾在半空，没有保存也没有取消。
-    pub(crate) fn editing_row(&self) -> Option<(String, u64)> {
-        self.tables.iter().find_map(|(key, table)| {
-            table
-                .rows
-                .iter()
-                .find(|row| row.mode == RowMode::Edit)
-                .map(|row| (key.clone(), row.id))
-        })
+    /// 这张表里正在编辑的那一行（同一张表同一时刻最多一行）。「编辑」/「添加」
+    /// 按钮靠它置灰：点开第二行会把第一行的草稿晾在半空，没有保存也没有取消。
+    ///
+    /// **按表算，不是全局**：审批表和计价表互不影响，各自可以同时有一行在编辑。
+    pub(crate) fn editing_row_in(&self, table_key: &str) -> Option<u64> {
+        self.tables
+            .get(table_key)?
+            .rows
+            .iter()
+            .find(|row| row.mode == RowMode::Edit)
+            .map(|row| row.id)
     }
 
     /// 换一个 MCP 服务器的传输方式（stdio / http）。
@@ -367,9 +368,9 @@ impl SetupView {
         cx.notify();
     }
 
-    /// 进编辑态。别的行还在编辑态时不动（按钮已置灰，这里兜底）。
+    /// 进编辑态。同一张表里别的行还在编辑态时不动（按钮已置灰，这里兜底）。
     pub(crate) fn begin_edit_row(&mut self, table_key: &str, row_id: u64, cx: &mut Context<Self>) {
-        if self.editing_row().is_some() {
+        if self.editing_row_in(table_key).is_some() {
             return;
         }
         if let Some(row) = self.row_at_mut(table_key, row_id) {
@@ -402,7 +403,14 @@ impl SetupView {
                 textarea_map.insert(key, textarea(window, cx, value, key));
             } else {
                 snapshot.cells.insert(key, value.clone());
-                cell_map.insert(key, input(window, cx, value, key));
+                // 数字列（`Float` / `Integer`）用只收数字的输入框：计价表那四列
+                // 费率从前能敲进字母，要等点「保存」才被 `parse_f64` 打回。
+                let cell = match cell_kind(table_key, key) {
+                    Some(FieldKind::Float) => number_input(window, cx, value, key, true),
+                    Some(FieldKind::Integer) => number_input(window, cx, value, key, false),
+                    _ => input(window, cx, value, key),
+                };
+                cell_map.insert(key, cell);
             }
         }
         let bools: BTreeMap<&'static str, bool> = bools.into_iter().collect();
@@ -1222,9 +1230,9 @@ impl SetupView {
         cx: &mut Context<Self>,
     ) {
         let key = table.path.join(".");
-        // 同一时刻只有一行在编辑态：已经有一行开着时，「添加」不该再开一行
-        // （按钮已置灰，这里兜底）。
-        if self.editing_row().is_some() {
+        // 同一张表同一时刻只有一行在编辑态：已经有一行开着时，「添加」不该再
+        // 开一行（按钮已置灰，这里兜底）。别的表在编辑不影响这张表。
+        if self.editing_row_in(&key).is_some() {
             return;
         }
         let Some(state) = self.tables.get_mut(&key) else {
@@ -1255,9 +1263,18 @@ impl SetupView {
                     textarea(window, cx, String::new(), &qcode_i18n::tr(column.label)),
                 );
             } else {
+                let placeholder = qcode_i18n::tr(column.label);
                 cell_map.insert(
                     column.key,
-                    input(window, cx, String::new(), &qcode_i18n::tr(column.label)),
+                    match column.kind {
+                        FieldKind::Float => {
+                            number_input(window, cx, String::new(), &placeholder, true)
+                        }
+                        FieldKind::Integer => {
+                            number_input(window, cx, String::new(), &placeholder, false)
+                        }
+                        _ => input(window, cx, String::new(), &placeholder),
+                    },
                 );
             }
         }
@@ -1463,6 +1480,18 @@ impl SetupView {
             }
         }
     }
+}
+
+/// 某一列在数据表里是什么类型。`row()` 只拿到 `(key, value)`，而「这格该不该
+/// 只收数字」取决于列类型（`FieldKind::Float` / `Integer`），所以回表里查一次。
+fn cell_kind(table_key: &str, column_key: &str) -> Option<FieldKind> {
+    forms::TABLES
+        .iter()
+        .find(|table| table.path.join(".") == table_key)?
+        .columns
+        .iter()
+        .find(|column| column.key == column_key)
+        .map(|column| column.kind)
 }
 
 /// 三张「点保存才落盘」的表：MCP 服务器、审批规则、计价。其余（providers）

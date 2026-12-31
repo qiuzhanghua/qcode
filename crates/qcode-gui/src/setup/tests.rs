@@ -1674,3 +1674,23 @@ fn mcp_list_values_show_name_transport_and_enabled() {
         "远程服务器：传输列是远程，值那一列显示地址"
     );
 }
+
+/// 计价表那四列费率（`FieldKind::Float`）只收数字和一个小数点，`timeout_secs`
+/// 这种 `Integer` 列连小数点也不收；空串合法（清空重填）。
+#[test]
+fn numeric_cells_only_accept_numbers() {
+    use super::is_number_text;
+
+    assert!(is_number_text("", true));
+    assert!(is_number_text("0", true));
+    assert!(is_number_text("12.5", true));
+    assert!(is_number_text(".5", true));
+    assert!(!is_number_text("abc", true), "文字敲不进去");
+    assert!(!is_number_text("12a", true));
+    assert!(!is_number_text("1.2.3", true), "只允许一个小数点");
+    assert!(!is_number_text("-1", true), "费率没有负的");
+
+    assert!(is_number_text("60", false));
+    assert!(!is_number_text("1.5", false));
+    assert!(!is_number_text("x", false));
+}

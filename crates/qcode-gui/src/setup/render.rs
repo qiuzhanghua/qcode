@@ -1010,9 +1010,10 @@ impl SetupView {
         let key = table.path.join(".");
         // 设置模式下 MCP 是一行一台服务器的列表（`mcp_list_row`），字段在浮窗里
         // 改（`render_mcp_dialog`）；审批与计价是表格样式，在 `render_grid_table`
-        // 里各自分查看态 / 编辑态。同一时刻只有一行能进编辑态（`editing_row`）。
+        // 里各自分查看态 / 编辑态。同一张表同一时刻只有一行能进编辑态
+        // （`editing_row_in`），两张表互不影响。
         let commit_mode = !self.wizard && is_commit_table(&key);
-        let editing = self.editing_row();
+        let editing = self.editing_row_in(&key).is_some();
         let rows = self
             .tables
             .get(&key)
@@ -1025,8 +1026,7 @@ impl SetupView {
                         // （`render_mcp_dialog`）。卡片式放不下十来条字段，两台
                         // 服务器就把页面顶出屏幕。
                         if commit_mode {
-                            return mcp_list_row(&key, row, editing.as_ref(), cx)
-                                .into_any_element();
+                            return mcp_list_row(&key, row, editing, cx).into_any_element();
                         }
                         let mut card = div().flex().flex_col().gap_1().p_2();
                         for column in table.columns {
@@ -1207,7 +1207,7 @@ impl SetupView {
             let mut actions = div().flex().flex_row().items_center().gap_2().child(
                 Button::new(format!("add-{key}"))
                     .label(qcode_i18n::tr("gui.setup.table.add_row"))
-                    .when(editing.is_some(), |button| button.disabled(true))
+                    .when(editing, |button| button.disabled(true))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let spec = forms::TABLES
                             .iter()
@@ -1269,7 +1269,11 @@ impl SetupView {
                             .w(px(MCP_ENABLED_WIDTH))
                             .child(qcode_i18n::tr("gui.setup.spec.mcp.servers.col.enabled")),
                     )
-                    .child(div().w(px(MCP_ACTION_WIDTH))),
+                    .child(
+                        div()
+                            .w(px(MCP_ACTION_WIDTH))
+                            .child(qcode_i18n::tr("gui.setup.table.actions")),
+                    ),
             );
         }
         table_view = table_view.children(rows);
@@ -1437,8 +1441,8 @@ const MCP_ENABLED_WIDTH: f32 = 64.0;
 const MCP_ACTION_WIDTH: f32 = 160.0;
 
 impl SetupView {
-    /// 表格样式（`TableSpec::grid`）：表头是列名，一条记录一行，行尾删除按钮，
-    /// 表下「添加」按钮加一空白行（`add_row` 保证不叠出第二张空行）。
+    /// 表格样式（`TableSpec::grid`）：表头是列名，一条记录一行，行尾动作按钮；
+    /// 标题行右边的「添加」加一空白行（`add_row` 保证不叠出第二张空行）。
     ///
     /// 与卡片样式（`render_table` 的另一条路）的差别只在排布：卡片是「字段名
     /// 在上、控件在下」逐行堆叠，字段多（providers / mcp）时才好读；审批与计价
@@ -1451,7 +1455,7 @@ impl SetupView {
     ) -> AnyElement {
         let key = table.path.join(".");
         let commit_mode = !self.wizard && is_commit_table(&key);
-        let editing = self.editing_row();
+        let editing = self.editing_row_in(&key).is_some();
         let muted = cx.theme().muted_foreground;
 
         // 表头吃掉主题的 table_head 底色（浅灰）与 table_head_foreground 字色：
@@ -1475,7 +1479,11 @@ impl SetupView {
                     .child(qcode_i18n::tr(column.label)),
             );
         }
-        header = header.child(div().w(px(GRID_ACTION_WIDTH)));
+        header = header.child(
+            div()
+                .w(px(GRID_ACTION_WIDTH))
+                .child(qcode_i18n::tr("gui.setup.table.actions")),
+        );
 
         let rows: Vec<GridRow> = self
             .tables
@@ -1566,14 +1574,7 @@ impl SetupView {
                 line = line.child(div().flex_1().min_w_0().child(control));
             }
             line = line.child(div().w(px(GRID_ACTION_WIDTH)).child(if commit_mode {
-                row_actions(
-                    &key,
-                    row.id,
-                    row.mode,
-                    row.error.as_deref(),
-                    editing.as_ref(),
-                    cx,
-                )
+                row_actions(&key, row.id, row.mode, row.error.as_deref(), editing, cx)
             } else {
                 let table_key = key.clone();
                 let row_id = row.id;
@@ -1588,25 +1589,54 @@ impl SetupView {
         }
 
         let table_key = key.clone();
+        // 标题行：左边表名，右边「＋ 添加」——与 MCP 页同一套排法（入口在列表
+        // 上方）。放在表底时行一多按钮就被顶到屏幕外，和表本身分家。
+        let title_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap_2()
+            .child(
+                // 表名加粗；单位说明（「（美元 / 百万 token）」）跟在后面，用不加
+                // 粗的小字，免得把一整句都顶成标题。
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(qcode_i18n::tr(table.title)),
+                    )
+                    .children(table.title_unit.map(|unit| {
+                        div()
+                            .text_size(crate::sp(crate::CAPTION_SIZE))
+                            .text_color(muted)
+                            .child(qcode_i18n::tr(unit))
+                    })),
+            )
+            .child(
+                Button::new(format!("add-{key}"))
+                    .label(qcode_i18n::tr("gui.setup.table.add_row"))
+                    .when(editing, |button| button.disabled(true))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let spec = forms::TABLES
+                            .iter()
+                            .find(|spec| spec.path.join(".") == table_key)
+                            .expect("table spec");
+                        this.add_row(spec, window, cx);
+                    })),
+            );
         let mut table_view = div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().child(qcode_i18n::tr(table.title)))
+            .child(title_row)
             .child(header)
             .children(lines);
-        table_view = table_view.child(
-            Button::new(format!("add-{key}"))
-                .label(qcode_i18n::tr("gui.setup.table.add_row"))
-                .when(editing.is_some(), |button| button.disabled(true))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let spec = forms::TABLES
-                        .iter()
-                        .find(|spec| spec.path.join(".") == table_key)
-                        .expect("table spec");
-                    this.add_row(spec, window, cx);
-                })),
-        );
         if let Some(help) = table.help {
             table_view = table_view.child(
                 div()
@@ -1957,11 +1987,7 @@ impl SetupView {
         if self.wizard {
             return div().into_any_element();
         }
-        let Some(row_id) = self
-            .editing_row()
-            .filter(|(key, _)| key == "mcp.servers")
-            .map(|(_, id)| id)
-        else {
+        let Some(row_id) = self.editing_row_in("mcp.servers") else {
             return div().into_any_element();
         };
         let Some(table) = forms::TABLES
@@ -2179,7 +2205,7 @@ impl SetupView {
 fn mcp_list_row(
     table_key: &str,
     row: &RowState,
-    editing: Option<&(String, u64)>,
+    busy: bool,
     cx: &mut Context<SetupView>,
 ) -> AnyElement {
     let (name, http, target, enabled) = mcp_list_values(row.committed.as_ref());
@@ -2241,14 +2267,7 @@ fn mcp_list_row(
             .child(qcode_i18n::tr("gui.setup.mcp.editing"))
             .into_any_element()
     } else {
-        row_actions(
-            table_key,
-            row.id,
-            row.mode,
-            row.error.as_deref(),
-            editing,
-            cx,
-        )
+        row_actions(table_key, row.id, row.mode, row.error.as_deref(), busy, cx)
     };
     line = line.child(div().w(px(MCP_ACTION_WIDTH)).child(actions));
     line.into_any_element()
@@ -2339,21 +2358,20 @@ pub(crate) fn join_lines(value: Option<&str>) -> Option<String> {
 /// 一行的动作按钮：查看态「编辑」+「移除」，编辑态「保存」+「取消」，行内错误
 /// 跟在按钮后面。
 ///
-/// 别的行开着编辑态时「编辑」置灰（`editing` 非空）：点开第二行会把第一行的
-/// 草稿晾在半空——既没保存也没取消。
+/// 同一张表里别的行开着编辑态时「编辑」置灰（`busy`）：点开第二行会把第一行
+/// 的草稿晾在半空——既没保存也没取消。别的表在编辑不影响这张表。
 fn row_actions(
     table_key: &str,
     row_id: u64,
     mode: RowMode,
     error: Option<&str>,
-    editing: Option<&(String, u64)>,
+    busy: bool,
     cx: &mut Context<SetupView>,
 ) -> AnyElement {
     let key = table_key.to_string();
     let mut actions = div().flex().flex_row().items_center().gap_2();
     match mode {
         RowMode::View => {
-            let busy = editing.is_some();
             let edit_key = key.clone();
             actions = actions.child(
                 Button::new(format!("edit-{table_key}-{row_id}"))
