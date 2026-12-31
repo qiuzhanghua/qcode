@@ -1867,8 +1867,8 @@ gui:
           en: "MCP sandbox default"
           zh-CN: "MCP 沙箱默认值"
         help:
-          en: "confine derives a per-server grant; each server may override it"
-          zh-CN: "`confine` 会为每个服务器推导授权；每个服务器可自行覆盖"
+          en: "`confine` derives a per-server grant and applies the OS sandbox; local (stdio) servers only, a remote server has no child process"
+          zh-CN: "`confine` 会为每台服务器推导授权并套上 OS 沙箱；只对本地（stdio）服务器生效，远程服务器没有子进程"
       gui.theme:
         label:
           en: "Theme"
@@ -2259,8 +2259,8 @@ gui:
         en: Web-search backend and its key
         zh-CN: 联网搜索后端与密钥
       mcp:
-        en: stdio MCP servers
-        zh-CN: stdio MCP 服务器
+        en: "MCP servers: local (stdio) and remote (HTTP)"
+        zh-CN: "MCP 服务器：本地（stdio）与远程（HTTP）"
       skills:
         en: Agent skills
         zh-CN: Agent 技能
