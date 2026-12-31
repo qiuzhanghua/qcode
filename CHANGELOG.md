@@ -1,5 +1,96 @@
 # Changelog
 
+## 0.30.6 — 2026-12-31
+
+**两处真 bug**：Windows 上 `canonicalize()` 的 `\\?\` 前缀被原样印进技能 / MCP 的
+展示路径与**子进程环境**；`[mcp] sandbox` 的全局默认值只在写盘与 `qc doctor` 两处
+被读到，运行时却固定 confine（doctor 说 unconfined、实际仍被关着）。**设置页收尾**：
+外观页的 Shell 从手填改成可选、计价表的模型选择器改成去重后的模型 id 扁平列表、
+审批与计价的表头 / 「＋ 添加」位置 / 按表编辑互斥 / 数字列只收数字。
+协议零变更：`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 patch
+
+- 两个修复都是「同一份配置运行时没读到」「路径显示 / 传给子进程的字符串不对」，没有
+  新能力落到配置格式，也没有新的日志事件形状。
+- 设置页那几条是同一页的排布与输入约束（同一个 `[terminal] shell`、同一个
+  `[pricing]` 表），改的是交互不是数据模型。
+
+### 修：Windows 路径不再带 `\\?\` 前缀
+
+Windows 的 `canonicalize()` 返回 `\\?\D:\…`，而它被原样印了出来：设置页「已发现的
+技能」每行目录、`qc skills list`、喂给模型的 `Source: user (…)` 一行，以及
+`qc doctor` 的 MCP grant 行与启动日志。
+
+- `SkillDir::location()` 走 `strip_verbatim` —— 技能目录、详情弹框、CLI 列表、模型
+  上下文里的来源行都从这一个出口拿路径。
+- `qcode-mcp`：`describe()` 的 runtime / write / home、三个 `GrantError` 文案里的
+  `.path`、`mcp.err.private_home` 提示统一经 `shown()`；`GrantSet::base_env()` 的
+  `HOME` / `XDG_*` / `TMP*` 也改成普通写法（这个值会被服务器拼进 URL 或 shell 命令）。
+- 沙箱 roots 仍用 canonical 形式，`GrantSet` 内部的路径比较一处没动 —— 只有**展示
+  与传给子进程**的字符串变了。
+- `strip_verbatim` 下沉到 `qcode-core::paths`（`qcode-mcp` 不许依赖 `qcode-tools`，
+  ADR-0066 §1），`qcode-tools::path` 保留 `pub(crate) use` 转发，调用点一行不改。
+
+### 修：`[mcp] sandbox` 的全局默认值没进 spawn 路径
+
+`connect_server` 用 `server.sandbox.unwrap_or_default()` 决定 confined，`inherit`
+（None）因此固定落到 `Confine`；`[mcp] sandbox` 只在写盘与 `qc doctor` 两处被读到。
+设置页那个下拉框改的是运行时不看一眼的值，doctor 还会打印「unconfined」而实际仍被
+confine。
+
+- `ConnectOptions` 新增 `sandbox_default: McpSandboxMode`（默认 `Confine`，忘了传
+  只会更严不会更松）+ builder `with_sandbox_default`。
+- `connect_server` 改成 `server.sandbox_mode(options.sandbox_default)`：`inherit`
+  跟随全局，显式 `confine` / `off` 仍然优先。
+- 两个 spawn 入口各传一次 —— 会话（`qcode-kernel`）与 `--probe`（`qc doctor`），
+  探测与被探测的运行必须用同一套沙箱。
+
+### 设置页（GUI）
+
+- **外观页的 Shell 改成选择器**：候选只列本机真装了的（自动探测 + `zsh` / `bash` /
+  `fish` / `sh` / `pwsh` / `powershell` / `cmd` 里解析得到的）；选项上只写名字，完整
+  路径放 hint、悬停才显示；「自动探测」的 hint 是它此刻会用到哪个 shell。配置里原有
+  的自定义值（本机探测不到）仍追加进列表，否则进一次这一页配置就被悄悄改掉；选
+  「自动探测」写空串，落盘时删掉那一行而不是写 `shell = ""`。
+- **计价表的模型选择器**：键就是模型 id（`[pricing."<model>"]`），与 provider 无关，
+  所以同一个 id 不再按 provider 出现两次，也不再逼用户先分清「这家套餐配没配这个
+  模型」；压平后排序去重，12px 灰色，列表宽度按最长 id 估（120–280px）、敲搜索词时
+  不跳。
+- **审批 / 计价两张表**：末列表头写「操作」；「＋ 添加」移到标题行右侧（与 MCP 页同一
+  套排法）；编辑互斥按表算（同一张表只允许一行在编辑态，两张表互不影响）；表标题加
+  粗、「（美元 / 百万 token）」拆成小字；数字列只收数字（`Float` 收数字 + 一个小数
+  点、`Integer` 只收数字，按键与粘贴同一道校验），计价表四列费率敲不进字母。
+
+### i18n / 文档
+
+- MCP 页简介不再只说 stdio：「本地（stdio）与远程（HTTP）」——远程服务器就摆在同一
+  张表里。
+- `gui.setup.spec.mcp.sandbox.help` 补一句：沙箱只对本地（stdio）服务器生效（远程
+  没有子进程）。
+
+### 工程：CI 与 mock
+
+- **macOS 两个 darwin 目标并回一行串行**：0.30.3–0.30.5 连续三次发版都有 macOS job
+  没拿到 runner（`The job was not acquired by Runner of type hosted`，容量问题），
+  「取消」不发通知、`publish` 跟着 skipped，GitHub Release 一个产物都没有。一行串行
+  只占一个 macOS runner，代价是墙钟约 31m（19m + 11.5m），job timeout 60 → 90；
+  artifact 名改用 `matrix.label`（`targets` 现在可能是两个词）。设计记录 ADR-0120。
+- **新增 `rerun-failed.yml`**：`workflow_run` 兜底，结论 `failure` + `event=push` +
+  `run_attempt < 4` 时 `gh run rerun --failed`（最多自动重试 3 次）；`cancelled` 不算
+  ——那是人手动取消的。已实测生效：ci `52857213794` 失败后被自动重跑。
+- **`--provider mock` 每次模型调用都有回复**（`MockProvider::text_always`）：一次
+  `qc run` 会调两次模型（回合 + 并行的标题生成），而 mock 的脚本是**调用序列**、只放了
+  一份 —— 谁先问谁拿走。标题抢先时回合**没有任何回复**；回合抢先时多落一条
+  `assistant_message`，源会话从 6 条变 7 条，`resume_fork.rs:109` 的
+  `assert_eq!(…, 6)` 就是这么在 0.30.5 的 CI 上红的。
+
+### 验证
+
+- workspace 全量：**1877** 项通过（0.30.5 时 1871）
+- `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all --check`
+- i18n 门禁 92 项
+
 ## 0.30.5 — 2026-12-30
 
 **设置页三张表（MCP / 审批规则 / 计价）改成行级「编辑 → 保存」**，保存前先跑配置
