@@ -818,6 +818,9 @@ impl Doctor {
                 // Same `PATH` the run would use (ADR-0070), or `--probe` would
                 // report "not found" for a server that starts fine.
                 path: search_path.as_deref(),
+                // Same `[mcp] sandbox` the run would use: a probe that starts a
+                // server under a different sandbox is not probing that server.
+                sandbox_default: config.mcp.sandbox,
             },
         )
         .await;

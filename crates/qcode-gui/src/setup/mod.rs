@@ -47,7 +47,8 @@ pub(crate) use tables::{is_commit_table, snapshot_of_row};
 /// 表格行的两种状态（设置模式的三张表：MCP / 审批规则 / 计价）。
 ///
 /// 查看态只显示已提交的文本（空值是 `—`）加一个「编辑」；编辑态是输入控件
-/// 加「保存」/「取消」。同一时刻只有一行在编辑态（`SetupView::editing_row`）。
+/// 加「保存」/「取消」。同一张表同一时刻只有一行在编辑态（`SetupView::editing_row_in`），
+/// 表与表之间互不影响。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RowMode {
     View,

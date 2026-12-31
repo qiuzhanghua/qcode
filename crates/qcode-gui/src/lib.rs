@@ -490,6 +490,24 @@ pub fn provider_model_groups(
     out
 }
 
+/// 计价表选择器的候选：**去重后的模型 id 扁平列表**，不按 provider 分组。
+///
+/// 计价表的键就是模型 id（`[pricing."<model>"]`），与 provider 无关：同一个
+/// `deepseek-chat` 配在两家套餐下也只有一份价格。分组是主界面模型菜单要的
+/// 东西（选的是「哪条路由的哪个模型」），放在计价表里只会让同一行价格出现
+/// 两次，还逼用户先分清「这家套餐有没有配这个模型」。
+///
+/// 仍然不过滤缺凭证的 provider：设置页里正在配、还没填密钥的套餐也要能选。
+pub fn pricing_model_options(config: &qcode_kernel::config::Config) -> Vec<String> {
+    let mut ids: Vec<String> = provider_model_groups(config, false)
+        .into_iter()
+        .flat_map(|(_route, _label, models)| models)
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum DisplayUnit {
     Loose(usize),

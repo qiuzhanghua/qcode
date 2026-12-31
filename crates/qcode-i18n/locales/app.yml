@@ -1573,8 +1573,8 @@ gui:
           en: "Shell"
           zh-CN: "Shell"
         help:
-          en: "Empty detects the shell you are already using; the built-in terminal starts it"
-          zh-CN: "留空则探测你正在用的 shell；内建终端用它启动"
+          en: "The built-in terminal starts this shell. \"Detect automatically\" follows the shell you are in, then the login shell, then $SHELL"
+          zh-CN: "内建终端用它启动。「自动探测」依次取：你正在用的 shell → 登录 shell → `$SHELL`"
       terminal.start_cwd:
         label:
           en: "Start directory"
@@ -1867,8 +1867,8 @@ gui:
           en: "MCP sandbox default"
           zh-CN: "MCP 沙箱默认值"
         help:
-          en: "confine derives a per-server grant; each server may override it"
-          zh-CN: "`confine` 会为每个服务器推导授权；每个服务器可自行覆盖"
+          en: "`confine` derives a per-server grant and applies the OS sandbox; local (stdio) servers only, a remote server has no child process"
+          zh-CN: "`confine` 会为每台服务器推导授权并套上 OS 沙箱；只对本地（stdio）服务器生效，远程服务器没有子进程"
       gui.theme:
         label:
           en: "Theme"
@@ -1938,8 +1938,12 @@ gui:
             zh-CN: "stream_usage"
       pricing:
         title:
-          en: "Pricing (USD per million tokens)"
-          zh-CN: "计价（美元 / 百万 token）"
+          en: "Pricing"
+          zh-CN: "计价"
+        # 标题后面那截单位说明：渲染成不加粗的小字（标题本身加粗）。
+        unit:
+          en: "(USD per million tokens)"
+          zh-CN: "（美元 / 百万 token）"
         col:
           model:
             en: "Model"
@@ -2173,6 +2177,11 @@ gui:
       add_row:
         en: "+ Add"
         zh-CN: "＋ 添加"
+      # 三张表的最后一列表头：行尾的「编辑/移除」（编辑态是「保存/取消」）。
+      # 与审批规则的 `action`（动作）不是一回事，别复用那个词。
+      actions:
+        en: "Actions"
+        zh-CN: "操作"
       # 查看态里 Bool 列的显示（空值统一是 `—`，见 `setup/render.rs` 的
       # `view_cell_text`）。
       view:
@@ -2182,7 +2191,7 @@ gui:
         no:
           en: "No"
           zh-CN: "否"
-    # 计价表的模型选择器（分组 + 搜索，与主界面模型菜单同一套来源）。
+    # 计价表的模型选择器（搜索 + 去重后的模型 id 扁平列表，不按 provider 分组）。
     pricing:
       model_placeholder:
         en: Choose a model
@@ -2250,8 +2259,8 @@ gui:
         en: Web-search backend and its key
         zh-CN: 联网搜索后端与密钥
       mcp:
-        en: stdio MCP servers
-        zh-CN: stdio MCP 服务器
+        en: "MCP servers: local (stdio) and remote (HTTP)"
+        zh-CN: "MCP 服务器：本地（stdio）与远程（HTTP）"
       skills:
         en: Agent skills
         zh-CN: Agent 技能
@@ -2323,6 +2332,15 @@ gui:
       dismiss:
         en: Got it
         zh-CN: 知道了
+    # `[terminal] shell` 选择器里代表「自动探测」（配置里是空串）那一项，以及
+    # 悬停时显示「它此刻会用到哪个 shell」的那句提示。
+    terminal:
+      shell_auto:
+        en: Detect automatically
+        zh-CN: 自动探测
+      shell_auto_path:
+        en: "Would use %{0}"
+        zh-CN: "会用到 %{0}"
     # `[shell]` 下「采样一次」按钮及其一行结果。
     shell_probe:
       action:

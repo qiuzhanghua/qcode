@@ -1674,3 +1674,118 @@ fn mcp_list_values_show_name_transport_and_enabled() {
         "远程服务器：传输列是远程，值那一列显示地址"
     );
 }
+
+/// 计价表那四列费率（`FieldKind::Float`）只收数字和一个小数点，`timeout_secs`
+/// 这种 `Integer` 列连小数点也不收；空串合法（清空重填）。
+#[test]
+fn numeric_cells_only_accept_numbers() {
+    use super::is_number_text;
+
+    assert!(is_number_text("", true));
+    assert!(is_number_text("0", true));
+    assert!(is_number_text("12.5", true));
+    assert!(is_number_text(".5", true));
+    assert!(!is_number_text("abc", true), "文字敲不进去");
+    assert!(!is_number_text("12a", true));
+    assert!(!is_number_text("1.2.3", true), "只允许一个小数点");
+    assert!(!is_number_text("-1", true), "费率没有负的");
+
+    assert!(is_number_text("60", false));
+    assert!(!is_number_text("1.5", false));
+    assert!(!is_number_text("x", false));
+}
+
+/// 计价表的键是模型 id，与 provider 无关：选择器的候选必须是去重后的扁平列表。
+///
+/// 分组（`provider_model_groups`）是主界面模型菜单要的「哪条路由 + 哪个模型」；
+/// 计价表里同一个 id 配在两家套餐下只会变成两行一样的价格，用户还得先分清
+/// 「这家套餐有没有配这个模型」。
+#[test]
+fn pricing_model_options_are_deduplicated_ids_without_providers() {
+    use qcode_kernel::config::{Config, ModelEntry, ProviderConfig};
+
+    let mut config = Config::default();
+    config.providers.insert(
+        "alpha".into(),
+        ProviderConfig {
+            models: vec![
+                ModelEntry {
+                    id: "shared-model".into(),
+                    ..ModelEntry::default()
+                },
+                ModelEntry {
+                    id: "alpha-only".into(),
+                    ..ModelEntry::default()
+                },
+            ],
+            ..ProviderConfig::default()
+        },
+    );
+    config.providers.insert(
+        "beta".into(),
+        ProviderConfig {
+            models: vec![ModelEntry {
+                id: "shared-model".into(),
+                ..ModelEntry::default()
+            }],
+            ..ProviderConfig::default()
+        },
+    );
+
+    assert_eq!(
+        crate::pricing_model_options(&config),
+        vec!["alpha-only".to_string(), "shared-model".to_string()],
+        "同一个 id 在两家 provider 下只出现一次，且不出现 provider 名"
+    );
+}
+
+/// `[terminal] shell` 的候选：从「自动探测」（空值）开始、值不重复、选项上只
+/// 写 shell 名字（完整路径放在悬停提示 `hint` 里），并且不能把用户手写的值
+/// 弄丢——列表里没有它，进一次这一页就等于悄悄改掉了配置。
+#[test]
+fn terminal_shell_options_show_names_and_keep_the_configured_value() {
+    let options = forms::terminal_shell_options("");
+    let auto = options.first().expect("至少有一项");
+    assert_eq!(auto.value, "", "第一项必须是自动探测（配置里的空串）");
+    assert!(
+        auto.hint.is_some(),
+        "自动探测的悬停提示要说明它此刻会用到哪个 shell"
+    );
+
+    let mut seen = std::collections::BTreeSet::new();
+    for option in &options {
+        assert!(
+            seen.insert(option.value.clone()),
+            "重复的值: {}",
+            option.value
+        );
+        // 选项上只写名字：值里不带路径分隔符，写上去的就是名字本身。
+        assert!(
+            !option.label.contains('/') && !option.label.contains('\\'),
+            "选项文字不该是路径: {}",
+            option.label
+        );
+        assert!(
+            option.hint.is_some(),
+            "每一项都要有悬停路径: {}",
+            option.value
+        );
+    }
+
+    // 配了一个本机探测不到的值：它仍然要出现在列表里，否则选中别的就回不去了。
+    // 选项文字取文件名（`/opt/custom/mysh` → `mysh`），完整路径在 hint 里。
+    let custom = "/opt/custom/mysh";
+    let with_custom = forms::terminal_shell_options(custom);
+    let last = with_custom.last().expect("至少有一项");
+    assert_eq!(last.value, custom);
+    assert_eq!(last.label, "mysh");
+    assert_eq!(last.hint.as_deref(), Some(custom));
+
+    // 空白等同于空串（`detect_with` 也是这么 trim 的），不该多出一项。
+    let blank: Vec<String> = forms::terminal_shell_options("   ")
+        .into_iter()
+        .map(|option| option.value)
+        .collect();
+    let plain: Vec<String> = options.iter().map(|option| option.value.clone()).collect();
+    assert_eq!(blank, plain);
+}

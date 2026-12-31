@@ -11,6 +11,42 @@ pub(crate) fn input(
     input
 }
 
+/// 数字格子的输入：`Float` 只收数字和一个小数点，`Integer` 只收数字。文字敲
+/// 不进去（按键和粘贴都走同一个 `validate`）。
+///
+/// 计价表那四列费率是 `FieldKind::Float`，从前是普通输入框——敲进「abc」要等到
+/// 点「保存」才由 `parse_f64` 报错。空串合法（清空重填），负数与科学计数法不
+/// 收：费率没有负的，`1e-5` 这种写法在表格里也没人会打。
+pub(crate) fn number_input(
+    window: &mut Window,
+    cx: &mut Context<SetupView>,
+    value: String,
+    placeholder: &str,
+    decimal: bool,
+) -> Entity<InputState> {
+    let input = cx.new(|cx| {
+        InputState::new(window, cx)
+            .placeholder(placeholder.to_string())
+            .validate(move |value, _| is_number_text(value, decimal))
+    });
+    input.update(cx, |input, cx| input.set_value(value, window, cx));
+    input
+}
+
+/// 数字输入框的合法性：空串算合法（清空重填），否则只允许数字，`decimal` 时
+/// 再多允许一个小数点。
+pub(crate) fn is_number_text(value: &str, decimal: bool) -> bool {
+    let mut dots = 0;
+    value.chars().all(|ch| match ch {
+        '0'..='9' => true,
+        '.' if decimal && dots == 0 => {
+            dots += 1;
+            true
+        }
+        _ => false,
+    })
+}
+
 /// A multi-line text input for newline-joined lists (one item per line).
 ///
 /// A single-line [`InputState`] would silently strip `\n`/`\r` on insert

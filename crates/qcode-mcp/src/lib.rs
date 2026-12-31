@@ -110,28 +110,40 @@ pub struct ConnectOptions<'a> {
     /// depend on `qcode-tools` (ADR-0066 §1), and the value is the whole of
     /// what is needed anyway.
     pub path: Option<&'a std::ffi::OsStr>,
+    /// `[mcp] sandbox`: the crate-wide default that a server saying `inherit`
+    /// (`sandbox: None`) gets. A caller that says nothing gets `Confine`, so
+    /// saying nothing can only be stricter, never looser.
+    ///
+    /// Carried on the options rather than read from `McpConfig` inside
+    /// `connect_server`: the spawn loops own the config, and the per-server
+    /// arm must not be the one place that guesses.
+    pub sandbox_default: McpSandboxMode,
 }
 
 impl<'a> ConnectOptions<'a> {
     pub fn with_http(http: &'a reqwest::Client) -> Self {
         Self {
             http: Some(http),
-            confine: None,
-            path: None,
+            ..Default::default()
         }
     }
 
     pub fn with_confine(confine: &'a Confine) -> Self {
         Self {
-            http: None,
             confine: Some(confine),
-            path: None,
+            ..Default::default()
         }
     }
 
     /// Resolve bare commands against `path` and start servers with it.
     pub fn with_path(mut self, path: &'a std::ffi::OsStr) -> Self {
         self.path = Some(path);
+        self
+    }
+
+    /// The `[mcp] sandbox` value that a server saying `inherit` gets.
+    pub fn with_sandbox_default(mut self, mode: McpSandboxMode) -> Self {
+        self.sandbox_default = mode;
         self
     }
 }
@@ -382,10 +394,11 @@ async fn connect_server(
 ) -> Result<ServerHandle, McpError> {
     match transport {
         Transport::Stdio => {
-            // `[mcp] sandbox` is crate-wide and the caller passed no config, so
-            // the per-server setting is what applies here; `validate()` already
-            // stopped a remote server from carrying one.
-            let confined = server.sandbox.unwrap_or_default().is_confined();
+            // `[mcp] sandbox` arrives as `sandbox_default`: a server left on
+            // `inherit` (`None`) gets the crate-wide value, an explicit
+            // `confine`/`off` wins; `validate()` already stopped a remote
+            // server from carrying one.
+            let confined = server.sandbox_mode(options.sandbox_default).is_confined();
             connect_stdio(server, workspace, data_dir, log_dir, env, confined, options).await
         }
         Transport::StreamableHttp => connect_http(server, options.http).await,
@@ -438,7 +451,9 @@ async fn connect_stdio(
         source,
         hint: Some(qcode_i18n::trp(
             "mcp.err.private_home",
-            &[grant.home().display().to_string()],
+            &[qcode_core::paths::strip_verbatim(grant.home())
+                .display()
+                .to_string()],
         )),
     })?;
 

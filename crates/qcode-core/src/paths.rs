@@ -90,6 +90,32 @@ pub fn dangerous_write_root(path: &Path, real_home: Option<&Path>) -> Option<Str
     None
 }
 
+/// Windows `canonicalize()` returns `\\?\`-prefixed (verbatim) paths; what the
+/// user typed, and what a folder picker hands back, never carry that prefix.
+///
+/// Strip it for a path that is **shown** to a person — doctor lines, grant
+/// descriptions, skill directories: `\\?\D:\cache\skills` is an implementation
+/// detail and cannot be pasted anywhere. Never for a path a sandbox backend
+/// matches on, nor for one compared against a canonical path: that is exactly
+/// what the prefix is for.
+///
+/// `\\?\UNC\server\share` becomes `\\server\share`. On other platforms this is
+/// the identity.
+pub fn strip_verbatim(path: &Path) -> PathBuf {
+    #[cfg(windows)]
+    {
+        let text = path.to_string_lossy();
+        let stripped = text
+            .strip_prefix(r"\\?\UNC\")
+            .map(|rest| format!(r"\\{rest}"))
+            .or_else(|| text.strip_prefix(r"\\?\").map(str::to_string));
+        if let Some(stripped) = stripped {
+            return PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
 /// The one place that decides what lives under the data directory's `logs/`
 /// (ADR-0077).
 ///

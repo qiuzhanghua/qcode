@@ -771,15 +771,17 @@ impl SetupView {
                     }),
             )
             .into_any_element(),
-            FieldKind::Select(options) => {
+            FieldKind::Select(_) => {
                 let current = self.selects.get(&key).cloned().unwrap_or_default();
+                // 候选可能依赖本机状态（`[terminal] shell` 要知道装了哪些
+                // shell），所以由 `forms::select_options` 现算一份。
+                let mut options = forms::select_options(field, &current);
                 let entity = cx.entity();
                 // ADR-0104 §7: `strict` needs `sandbox-exec` — the only backend
                 // with a hard egress. Offering it for landlock/bwrap/… lets a
                 // user pick a combination that fails at assembly, which is the
                 // very thing the ADR exists to prevent, so it is hidden unless
                 // the mode that can honour it is selected.
-                let mut options = options.to_vec();
                 if (field.path == ["sandbox", "network"] || field.path == ["network", "mode"])
                     && !forms::network_strict_allowed(
                         self.selects
@@ -788,39 +790,45 @@ impl SetupView {
                             .unwrap_or_default(),
                     )
                 {
-                    options.retain(|option| *option != "strict");
+                    options.retain(|option| option.value != "strict");
                 }
                 let mut row = div().flex().flex_row().gap_1();
                 for option in options.iter() {
-                    let marker = if current == *option { "●" } else { "○" };
+                    let marker = if current == option.value {
+                        "●"
+                    } else {
+                        "○"
+                    };
                     let key = key.clone();
-                    let value = option.to_string();
+                    let value = option.value.clone();
                     let entity = entity.clone();
-                    let option = *option;
-                    row = row.child(
-                        Button::new(format!("select-{key}-{option}"))
-                            .label(format!("{marker} {option}"))
-                            .on_click(move |_, _, cx| {
-                                entity.update(cx, |view, cx| {
-                                    // `bwrap` needs bubblewrap installed: picking it
-                                    // without the package would fail at assembly
-                                    // with a bare error. Say so now, and leave the
-                                    // selection untouched until it is available.
-                                    if key == "sandbox.mode"
-                                        && option == "bwrap"
-                                        && !qcode_tools::sandbox::bwrap_installed()
-                                    {
-                                        view.sandbox_blocked_message =
-                                            Some(qcode_i18n::tr("gui.setup.sandbox.bwrap_missing"));
-                                        cx.notify();
-                                        return;
-                                    }
-                                    view.selects.insert(key.clone(), value.clone());
-                                    view.auto_save(cx, AutoSaveKind::Scalar(field.path), false);
-                                    cx.notify();
-                                });
-                            }),
-                    );
+                    let mut button = Button::new(format!("select-{key}-{value}"))
+                        .label(format!("{marker} {}", option.label));
+                    // 悬停才给出完整路径：选项上写着 `zsh`，鼠标移上去才知道
+                    // 它是哪一个 `zsh`（以及「自动探测」此刻会用到什么）。
+                    if let Some(hint) = option.hint.clone() {
+                        button = button.tooltip(hint);
+                    }
+                    row = row.child(button.on_click(move |_, _, cx| {
+                        entity.update(cx, |view, cx| {
+                            // `bwrap` needs bubblewrap installed: picking it
+                            // without the package would fail at assembly
+                            // with a bare error. Say so now, and leave the
+                            // selection untouched until it is available.
+                            if key == "sandbox.mode"
+                                && value == "bwrap"
+                                && !qcode_tools::sandbox::bwrap_installed()
+                            {
+                                view.sandbox_blocked_message =
+                                    Some(qcode_i18n::tr("gui.setup.sandbox.bwrap_missing"));
+                                cx.notify();
+                                return;
+                            }
+                            view.selects.insert(key.clone(), value.clone());
+                            view.auto_save(cx, AutoSaveKind::Scalar(field.path), false);
+                            cx.notify();
+                        });
+                    }));
                 }
                 row.into_any_element()
             }
@@ -1010,9 +1018,10 @@ impl SetupView {
         let key = table.path.join(".");
         // 设置模式下 MCP 是一行一台服务器的列表（`mcp_list_row`），字段在浮窗里
         // 改（`render_mcp_dialog`）；审批与计价是表格样式，在 `render_grid_table`
-        // 里各自分查看态 / 编辑态。同一时刻只有一行能进编辑态（`editing_row`）。
+        // 里各自分查看态 / 编辑态。同一张表同一时刻只有一行能进编辑态
+        // （`editing_row_in`），两张表互不影响。
         let commit_mode = !self.wizard && is_commit_table(&key);
-        let editing = self.editing_row();
+        let editing = self.editing_row_in(&key).is_some();
         let rows = self
             .tables
             .get(&key)
@@ -1025,8 +1034,7 @@ impl SetupView {
                         // （`render_mcp_dialog`）。卡片式放不下十来条字段，两台
                         // 服务器就把页面顶出屏幕。
                         if commit_mode {
-                            return mcp_list_row(&key, row, editing.as_ref(), cx)
-                                .into_any_element();
+                            return mcp_list_row(&key, row, editing, cx).into_any_element();
                         }
                         let mut card = div().flex().flex_col().gap_1().p_2();
                         for column in table.columns {
@@ -1207,7 +1215,7 @@ impl SetupView {
             let mut actions = div().flex().flex_row().items_center().gap_2().child(
                 Button::new(format!("add-{key}"))
                     .label(qcode_i18n::tr("gui.setup.table.add_row"))
-                    .when(editing.is_some(), |button| button.disabled(true))
+                    .when(editing, |button| button.disabled(true))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let spec = forms::TABLES
                             .iter()
@@ -1269,7 +1277,11 @@ impl SetupView {
                             .w(px(MCP_ENABLED_WIDTH))
                             .child(qcode_i18n::tr("gui.setup.spec.mcp.servers.col.enabled")),
                     )
-                    .child(div().w(px(MCP_ACTION_WIDTH))),
+                    .child(
+                        div()
+                            .w(px(MCP_ACTION_WIDTH))
+                            .child(qcode_i18n::tr("gui.setup.table.actions")),
+                    ),
             );
         }
         table_view = table_view.children(rows);
@@ -1437,8 +1449,8 @@ const MCP_ENABLED_WIDTH: f32 = 64.0;
 const MCP_ACTION_WIDTH: f32 = 160.0;
 
 impl SetupView {
-    /// 表格样式（`TableSpec::grid`）：表头是列名，一条记录一行，行尾删除按钮，
-    /// 表下「添加」按钮加一空白行（`add_row` 保证不叠出第二张空行）。
+    /// 表格样式（`TableSpec::grid`）：表头是列名，一条记录一行，行尾动作按钮；
+    /// 标题行右边的「添加」加一空白行（`add_row` 保证不叠出第二张空行）。
     ///
     /// 与卡片样式（`render_table` 的另一条路）的差别只在排布：卡片是「字段名
     /// 在上、控件在下」逐行堆叠，字段多（providers / mcp）时才好读；审批与计价
@@ -1451,7 +1463,7 @@ impl SetupView {
     ) -> AnyElement {
         let key = table.path.join(".");
         let commit_mode = !self.wizard && is_commit_table(&key);
-        let editing = self.editing_row();
+        let editing = self.editing_row_in(&key).is_some();
         let muted = cx.theme().muted_foreground;
 
         // 表头吃掉主题的 table_head 底色（浅灰）与 table_head_foreground 字色：
@@ -1475,7 +1487,11 @@ impl SetupView {
                     .child(qcode_i18n::tr(column.label)),
             );
         }
-        header = header.child(div().w(px(GRID_ACTION_WIDTH)));
+        header = header.child(
+            div()
+                .w(px(GRID_ACTION_WIDTH))
+                .child(qcode_i18n::tr("gui.setup.table.actions")),
+        );
 
         let rows: Vec<GridRow> = self
             .tables
@@ -1566,14 +1582,7 @@ impl SetupView {
                 line = line.child(div().flex_1().min_w_0().child(control));
             }
             line = line.child(div().w(px(GRID_ACTION_WIDTH)).child(if commit_mode {
-                row_actions(
-                    &key,
-                    row.id,
-                    row.mode,
-                    row.error.as_deref(),
-                    editing.as_ref(),
-                    cx,
-                )
+                row_actions(&key, row.id, row.mode, row.error.as_deref(), editing, cx)
             } else {
                 let table_key = key.clone();
                 let row_id = row.id;
@@ -1588,25 +1597,54 @@ impl SetupView {
         }
 
         let table_key = key.clone();
+        // 标题行：左边表名，右边「＋ 添加」——与 MCP 页同一套排法（入口在列表
+        // 上方）。放在表底时行一多按钮就被顶到屏幕外，和表本身分家。
+        let title_row = div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .justify_between()
+            .w_full()
+            .gap_2()
+            .child(
+                // 表名加粗；单位说明（「（美元 / 百万 token）」）跟在后面，用不加
+                // 粗的小字，免得把一整句都顶成标题。
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(qcode_i18n::tr(table.title)),
+                    )
+                    .children(table.title_unit.map(|unit| {
+                        div()
+                            .text_size(crate::sp(crate::CAPTION_SIZE))
+                            .text_color(muted)
+                            .child(qcode_i18n::tr(unit))
+                    })),
+            )
+            .child(
+                Button::new(format!("add-{key}"))
+                    .label(qcode_i18n::tr("gui.setup.table.add_row"))
+                    .when(editing, |button| button.disabled(true))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let spec = forms::TABLES
+                            .iter()
+                            .find(|spec| spec.path.join(".") == table_key)
+                            .expect("table spec");
+                        this.add_row(spec, window, cx);
+                    })),
+            );
         let mut table_view = div()
             .flex()
             .flex_col()
             .gap_1()
-            .child(div().child(qcode_i18n::tr(table.title)))
+            .child(title_row)
             .child(header)
             .children(lines);
-        table_view = table_view.child(
-            Button::new(format!("add-{key}"))
-                .label(qcode_i18n::tr("gui.setup.table.add_row"))
-                .when(editing.is_some(), |button| button.disabled(true))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    let spec = forms::TABLES
-                        .iter()
-                        .find(|spec| spec.path.join(".") == table_key)
-                        .expect("table spec");
-                    this.add_row(spec, window, cx);
-                })),
-        );
         if let Some(help) = table.help {
             table_view = table_view.child(
                 div()
@@ -1686,10 +1724,10 @@ impl SetupView {
             .into_any_element()
     }
 
-    /// 计价表的模型单元格：分组 + 搜索的模型选择器，与主界面模型菜单同一套分组
-    /// 来源（`provider_model_groups`，但不过滤缺凭证的 provider——设置页里正在
-    /// 配、还没填密钥的套餐也要能选到）。选中值是 provider 里的模型 id 原样，
-    /// 用户不必知道后台存的是哪个字符串。
+    /// 计价表的模型单元格：搜索式的模型选择器，候选是**去重后的模型 id** 扁平
+    /// 列表（`pricing_model_options`）——计价表的键就是 id 本身，与 provider
+    /// 无关，所以这里没有 provider 分组。候选不过滤缺凭证的 provider：设置页
+    /// 里正在配、还没填密钥的套餐也要能选到。选中值是 id 原样。
     fn model_picker_cell(
         &mut self,
         table_key: &str,
@@ -1717,9 +1755,20 @@ impl SetupView {
             self.price_picker_search = Some(search);
         }
         let search = self.price_picker_search.clone().expect("created above");
-        // 分组来自**当前草稿**（`self.config` 随保存刷新），只读配置不探测端点。
-        let groups = crate::provider_model_groups(&self.config, false);
+        // 候选来自**当前草稿**（`self.config` 随保存刷新），只读配置不探测端点。
+        // 计价表的键是模型 id，与 provider 无关：去重的扁平列表，没有分组。
+        let models = crate::pricing_model_options(&self.config);
         let query = self.price_picker_query.trim().to_lowercase();
+        // 宽度跟着最长的模型 id 走，而不是固定 280px：几个短 id 的列表铺满
+        // 半屏只是留白。12px 字号下一个 ASCII 字符约 7px，再加上行内左右
+        // padding（`px_2`，8+8）、文字与勾之间的 `gap_2`（8）和那个 xsmall 勾
+        // 本身，余几像素；灌底的 id 仍以上限 280px 截住。
+        let longest = models
+            .iter()
+            .map(|model| model.chars().count())
+            .max()
+            .unwrap_or(0);
+        let width = (longest as f32 * 7.0 + 46.0).clamp(120.0, 280.0);
         let muted = cx.theme().muted_foreground;
         let label = if current.is_empty() {
             qcode_i18n::tr("gui.setup.pricing.model_placeholder").into_owned()
@@ -1754,78 +1803,77 @@ impl SetupView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .w(px(280.0))
+                    .w(px(width))
                     .max_h(px(260.0))
                     .overflow_y_scroll()
                     .child(Input::new(&search).aria_label(qcode_i18n::tr("ui.field.search_model")));
                 let mut shown = 0usize;
-                for (_route, group_label, models) in &groups {
-                    let matched = models
-                        .iter()
-                        .filter(|model| query.is_empty() || model.to_lowercase().contains(&query))
-                        .collect::<Vec<_>>();
-                    if matched.is_empty() {
+                for model in &models {
+                    if !query.is_empty() && !model.to_lowercase().contains(&query) {
                         continue;
                     }
+                    shown += 1;
+                    let entity = entity.clone();
+                    let table_key = table_key.clone();
+                    let value = model.clone();
+                    let selected = *model == current;
+                    let dismiss = cx.entity().downgrade();
                     list = list.child(
                         div()
+                            .id(format!("model-picker-option-{table_key}-{row_id}-{value}"))
+                            .h(px(26.0))
                             .px_2()
-                            .pt_1()
-                            .text_size(crate::sp(crate::CAPTION_SIZE))
-                            .text_color(muted)
-                            .child(group_label.clone()),
-                    );
-                    for model in matched {
-                        shown += 1;
-                        let entity = entity.clone();
-                        let table_key = table_key.clone();
-                        let value = model.clone();
-                        let selected = *model == current;
-                        let dismiss = cx.entity().downgrade();
-                        list = list.child(
-                            div()
-                                .id(format!("model-picker-option-{table_key}-{row_id}-{value}"))
-                                .h(px(26.0))
-                                .px_2()
-                                .flex()
-                                .flex_row()
-                                .items_center()
-                                .gap_2()
-                                .cursor_pointer()
-                                .rounded(cx.theme().radius)
-                                .when(selected, |this| {
-                                    this.bg(cx.theme().tokens.accent)
-                                        .text_color(cx.theme().accent_foreground)
-                                })
-                                .when(!selected, |this| {
-                                    this.hover(|style| style.bg(cx.theme().muted))
-                                })
-                                .child(div().flex_1().child(model.clone()))
-                                .when(selected, |this| {
-                                    this.child(
-                                        gpui_kit::component::Icon::new(
-                                            gpui_kit::assets::IconName::Check,
-                                        )
-                                        .xsmall()
-                                        .text_color(cx.theme().accent_foreground),
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .rounded(cx.theme().radius)
+                            .when(selected, |this| {
+                                this.bg(cx.theme().tokens.accent)
+                                    .text_color(cx.theme().accent_foreground)
+                            })
+                            .when(!selected, |this| {
+                                this.hover(|style| style.bg(cx.theme().muted))
+                            })
+                            // 与 MCP 列表行同一号（`CODE_SIZE`，12px）、浅一档的
+                            // 灰：这里是一串待选的 id，不该比正文更抢眼；选中那
+                            // 行仍用 accent 上的前景色，保证在蓝底上读得清。
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .text_size(crate::sp(crate::CODE_SIZE))
+                                    .text_color(if selected {
+                                        cx.theme().accent_foreground
+                                    } else {
+                                        muted
+                                    })
+                                    .child(model.clone()),
+                            )
+                            .when(selected, |this| {
+                                this.child(
+                                    gpui_kit::component::Icon::new(
+                                        gpui_kit::assets::IconName::Check,
                                     )
-                                })
-                                .on_click(move |_, window, cx| {
-                                    entity.update(cx, |view, cx| {
-                                        if let Some(table) = view.tables.get_mut(&table_key)
-                                            && let Some(row) =
-                                                table.rows.iter_mut().find(|row| row.id == row_id)
-                                        {
-                                            row.selects.insert("model", value.clone());
-                                        }
-                                        cx.notify();
-                                    });
-                                    if let Some(state) = dismiss.upgrade() {
-                                        state.update(cx, |state, cx| state.dismiss(window, cx));
+                                    .xsmall()
+                                    .text_color(cx.theme().accent_foreground),
+                                )
+                            })
+                            .on_click(move |_, window, cx| {
+                                entity.update(cx, |view, cx| {
+                                    if let Some(table) = view.tables.get_mut(&table_key)
+                                        && let Some(row) =
+                                            table.rows.iter_mut().find(|row| row.id == row_id)
+                                    {
+                                        row.selects.insert("model", value.clone());
                                     }
-                                }),
-                        );
-                    }
+                                    cx.notify();
+                                });
+                                if let Some(state) = dismiss.upgrade() {
+                                    state.update(cx, |state, cx| state.dismiss(window, cx));
+                                }
+                            }),
+                    );
                 }
                 if shown == 0 {
                     list = list.child(
@@ -1834,7 +1882,7 @@ impl SetupView {
                             .py_1()
                             .text_size(crate::sp(crate::CAPTION_SIZE))
                             .text_color(muted)
-                            .child(qcode_i18n::tr(if groups.is_empty() {
+                            .child(qcode_i18n::tr(if models.is_empty() {
                                 "gui.setup.pricing.no_models"
                             } else {
                                 "gui.setup.pricing.no_match"
@@ -1957,11 +2005,7 @@ impl SetupView {
         if self.wizard {
             return div().into_any_element();
         }
-        let Some(row_id) = self
-            .editing_row()
-            .filter(|(key, _)| key == "mcp.servers")
-            .map(|(_, id)| id)
-        else {
+        let Some(row_id) = self.editing_row_in("mcp.servers") else {
             return div().into_any_element();
         };
         let Some(table) = forms::TABLES
@@ -2179,7 +2223,7 @@ impl SetupView {
 fn mcp_list_row(
     table_key: &str,
     row: &RowState,
-    editing: Option<&(String, u64)>,
+    busy: bool,
     cx: &mut Context<SetupView>,
 ) -> AnyElement {
     let (name, http, target, enabled) = mcp_list_values(row.committed.as_ref());
@@ -2241,14 +2285,7 @@ fn mcp_list_row(
             .child(qcode_i18n::tr("gui.setup.mcp.editing"))
             .into_any_element()
     } else {
-        row_actions(
-            table_key,
-            row.id,
-            row.mode,
-            row.error.as_deref(),
-            editing,
-            cx,
-        )
+        row_actions(table_key, row.id, row.mode, row.error.as_deref(), busy, cx)
     };
     line = line.child(div().w(px(MCP_ACTION_WIDTH)).child(actions));
     line.into_any_element()
@@ -2339,21 +2376,20 @@ pub(crate) fn join_lines(value: Option<&str>) -> Option<String> {
 /// 一行的动作按钮：查看态「编辑」+「移除」，编辑态「保存」+「取消」，行内错误
 /// 跟在按钮后面。
 ///
-/// 别的行开着编辑态时「编辑」置灰（`editing` 非空）：点开第二行会把第一行的
-/// 草稿晾在半空——既没保存也没取消。
+/// 同一张表里别的行开着编辑态时「编辑」置灰（`busy`）：点开第二行会把第一行
+/// 的草稿晾在半空——既没保存也没取消。别的表在编辑不影响这张表。
 fn row_actions(
     table_key: &str,
     row_id: u64,
     mode: RowMode,
     error: Option<&str>,
-    editing: Option<&(String, u64)>,
+    busy: bool,
     cx: &mut Context<SetupView>,
 ) -> AnyElement {
     let key = table_key.to_string();
     let mut actions = div().flex().flex_row().items_center().gap_2();
     match mode {
         RowMode::View => {
-            let busy = editing.is_some();
             let edit_key = key.clone();
             actions = actions.child(
                 Button::new(format!("edit-{table_key}-{row_id}"))

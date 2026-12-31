@@ -107,8 +107,11 @@ pub(crate) fn is_model_picker_column(table_key: &str, column_key: &str) -> bool 
 #[derive(Debug, Clone, Copy)]
 pub struct TableSpec {
     pub path: &'static [&'static str],
-    /// 表标题的译文 key（`gui.setup.spec.<table>.title`）。
+    /// 表标题的译文 key（`gui.setup.spec.<table>.title`）。渲染时加粗。
     pub title: &'static str,
+    /// 跟在标题后面的单位说明的译文 key（`gui.setup.spec.<table>.unit`），
+    /// 渲染成不加粗的小字（「计价」后面那个「（美元 / 百万 token）」）。
+    pub title_unit: Option<&'static str>,
     pub page: Page,
     pub columns: &'static [ColumnSpec],
     /// 表下那行说明的译文 key（`gui.setup.spec.<table>.help`），没有就是 `None`。
@@ -165,6 +168,98 @@ const MCP_SERVER_TRANSPORTS: &[&str] = &["stdio", "http"];
 /// column: `inherit` means "whatever `[skills] mcp` says", and a checkbox has
 /// no way to express it (ADR-0108 §1, §6).
 const MCP_SERVER_SKILLS_MODES: &[&str] = &["inherit", "on", "off"];
+/// `[terminal] shell` 的候选是「本机装了哪些 shell」，静态表给不出来：真正的
+/// 列表由 `terminal_shell_options` 在渲染时算。空表只是占位——`FIELDS` 里
+/// 只有这一处 Select 的选项是动态的，渲染处按 path 认它。
+const TERMINAL_SHELLS: &[&str] = &[];
+
+/// 一个下拉项：写进配置的 `value`、显示给用户的 `label`，以及只在悬停时才
+/// 出现的 `hint`。`[terminal] shell` 用它做到「选项只写 shell 名字，路径藏在
+/// 悬停提示里」——一条 `/usr/local/bin/zsh` 摆在选项上比名字长得多，也挤着
+/// 旁边那几项。
+pub struct SelectOption {
+    pub value: String,
+    pub label: String,
+    pub hint: Option<String>,
+}
+
+/// 某个 Select 字段此刻的候选。
+///
+/// 静态表的直接展开成同名项；`[terminal] shell` 的候选是「本机装了哪些
+/// shell」，只能运行时算。
+pub fn select_options(field: &FieldSpec, configured: &str) -> Vec<SelectOption> {
+    if field.path == ["terminal", "shell"] {
+        return terminal_shell_options(configured);
+    }
+    match field.kind {
+        FieldKind::Select(options) => options
+            .iter()
+            .map(|option| SelectOption {
+                value: option.to_string(),
+                label: option.to_string(),
+                hint: None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// `[terminal] shell` 的候选：「自动探测」+ 本机**确实存在**的常见 shell。
+///
+/// `value` 是写进配置的字符串：空串（自动探测，对应 `TerminalConfig::shell`
+/// 的「留空 = 探测」）、shell 名字（`zsh`、`pwsh`），或者用户原来手写的那个
+/// 字符串。`hint` 是这个名字此刻解析到的绝对路径——只列解析得到的，因为把一
+/// 个没装的 shell 摆进列表，选中后 `detect_with` 会退回探测，看起来像设置没
+/// 生效。`configured` 非空且不在候选里时也追加进去，否则用户手写的路径进一
+/// 次这一页就被悄悄改掉。
+pub fn terminal_shell_options(configured: &str) -> Vec<SelectOption> {
+    use qcode_terminal::shell::{Probe, System};
+
+    /// `/usr/local/bin/zsh` → `zsh`，`pwsh.exe` → `pwsh`。
+    fn name_of(path: &str) -> String {
+        std::path::Path::new(path)
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .unwrap_or(path)
+            .to_string()
+    }
+
+    let probe = System;
+    let detected = qcode_terminal::shell::detect_with(&probe, None).program;
+    let mut options = vec![SelectOption {
+        value: String::new(),
+        label: qcode_i18n::tr("gui.setup.terminal.shell_auto").into_owned(),
+        hint: Some(qcode_i18n::trp(
+            "gui.setup.terminal.shell_auto_path",
+            &[detected.display().to_string().as_str()],
+        )),
+    }];
+    for name in ["zsh", "bash", "fish", "sh", "pwsh", "powershell", "cmd"] {
+        let Some(program) = probe.resolve(name) else {
+            continue;
+        };
+        options.push(SelectOption {
+            value: name.to_string(),
+            label: name.to_string(),
+            hint: Some(program.display().to_string()),
+        });
+    }
+    let configured = configured.trim();
+    if !configured.is_empty() && !options.iter().any(|known| known.value == configured) {
+        let resolved = probe.resolve(configured);
+        options.push(SelectOption {
+            value: configured.to_string(),
+            label: name_of(configured),
+            hint: Some(
+                resolved
+                    .as_deref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| configured.to_string()),
+            ),
+        });
+    }
+    options
+}
 
 pub const FIELDS: &[FieldSpec] = &[
     FieldSpec {
@@ -238,7 +333,8 @@ pub const FIELDS: &[FieldSpec] = &[
         path: &["terminal", "shell"],
         label: "gui.setup.spec.terminal.shell.label",
         page: Page::Appearance,
-        kind: FieldKind::Text,
+        // 候选是「本机装了哪些 shell」，见 `terminal_shell_options`。
+        kind: FieldKind::Select(TERMINAL_SHELLS),
         help: "gui.setup.spec.terminal.shell.help",
     },
     FieldSpec {
@@ -534,6 +630,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["providers"],
         title: "gui.setup.spec.providers.title",
+        title_unit: None,
         page: Page::Models,
         help: None,
         grid: false,
@@ -588,6 +685,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["pricing"],
         title: "gui.setup.spec.pricing.title",
+        title_unit: Some("gui.setup.spec.pricing.unit"),
         page: Page::ApprovalPricing,
         help: Some("gui.setup.spec.pricing.help"),
         grid: true,
@@ -622,6 +720,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["approval", "rules"],
         title: "gui.setup.spec.approval.rules.title",
+        title_unit: None,
         page: Page::ApprovalPricing,
         help: None,
         grid: true,
@@ -658,6 +757,7 @@ pub const TABLES: &[TableSpec] = &[
     TableSpec {
         path: &["mcp", "servers"],
         title: "gui.setup.spec.mcp.servers.title",
+        title_unit: None,
         page: Page::Mcp,
         help: None,
         grid: false,

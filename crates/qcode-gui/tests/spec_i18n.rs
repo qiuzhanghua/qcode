@@ -38,6 +38,9 @@ fn keys_in_tables() -> BTreeSet<String> {
     }
     for table in TABLES {
         out.insert(table.title.to_string());
+        if let Some(unit) = table.title_unit {
+            out.insert(unit.to_string());
+        }
         if let Some(help) = table.help {
             out.insert(help.to_string());
         }

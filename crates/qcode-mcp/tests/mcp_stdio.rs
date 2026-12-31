@@ -221,6 +221,46 @@ async fn a_confine_decides_how_the_server_is_started() {
     assert!(seen[0].starts_with(STUB), "{seen:?}");
 }
 
+/// `[mcp] sandbox = "off"` is the crate-wide default, so a server left on
+/// `inherit` must start unconfined, while one that spells out `confine` still
+/// goes through the sandbox.
+#[tokio::test]
+async fn the_global_sandbox_default_reaches_a_server_that_inherits() {
+    let dir = tempfile::tempdir().unwrap();
+    let seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let recorder = seen.clone();
+    let confine: Box<qcode_mcp::Confine> = Box::new(move |program, args, cwd, _grant| {
+        recorder
+            .lock()
+            .unwrap()
+            .push(program.to_string_lossy().into_owned());
+        let mut command = std::process::Command::new(program);
+        command.args(args).current_dir(cwd);
+        Ok(command)
+    });
+    let mut explicit = config("explicit");
+    explicit.sandbox = Some(qcode_mcp::McpSandboxMode::Confine);
+
+    let mut global_off = mcp(vec![config("inherit"), explicit]);
+    global_off.sandbox = qcode_mcp::McpSandboxMode::Off;
+    let tools = qcode_mcp::connect_all_with(
+        &global_off,
+        dir.path(),
+        dir.path(),
+        &[],
+        qcode_mcp::ConnectOptions::with_confine(confine.as_ref())
+            .with_sandbox_default(global_off.sandbox),
+    )
+    .await;
+
+    assert_eq!(tools.len(), 14, "got {:?}", names(&tools));
+    assert_eq!(
+        seen.lock().unwrap().len(),
+        1,
+        "only the server that says `confine` may go through the sandbox"
+    );
+}
+
 #[tokio::test]
 async fn a_confine_that_refuses_the_server_skips_it() {
     let dir = tempfile::tempdir().unwrap();
