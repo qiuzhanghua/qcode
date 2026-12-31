@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.30.5 — 2026-12-30
+
+**设置页三张表（MCP / 审批规则 / 计价）改成行级「编辑 → 保存」**，保存前先跑配置
+校验；**MCP 改成一行一台服务器的列表 + 浮窗编辑**，传输方式显式选、按传输只显示
+只写对应的那组字段；Provider 编辑弹框的「取消」按打开时的快照回滚。
+协议零变更：`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 patch
+
+- 设置页交互改造（同一份配置、换一种编辑方式）+ 一条门禁 key 归位；没有新能力
+  落地到配置格式，没有协议变更。
+
+### 这一版也带上了 v0.30.4 的全部内容
+
+v0.30.4 的 CI 绿了，但 release 里 `build (macos-26, darwin-amd64)` 被 GitHub 取消
+—— 注释写得很清楚是**容量**问题，不是编译失败：
+
+```
+failure: The job was not acquired by Runner of type hosted even after multiple attempts
+notice: Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.
+```
+
+于是 v0.30.4 一个产物都没发出去（Latest 当时还是 v0.30.2）。这一版把它一起带上：
+zbus 的安全通告修复（RUSTSEC-2026-0724 → 5.19.2 / 6.10.0）、v0.30.3 之后那 11 个
+提交（审批与计价表表格化、成本上限校验、刻度条、换行保留、技能分页、配置防抖重建）,
+见 0.30.4 那一节。
+
+### 依赖：RUSTSEC-2026-0740（zbus，又一条 D-Bus 通告）
+
+0.30.4 把 zbus 升到 5.19.2 / 6.9.0 之后，通告库在 12-30 又发了一条
+（`RUSTSEC-2026-0740`，「One message can cut a program off from …」），要求
+`^5.19.2` **或** `>=6.10.0` —— 5.19.2 已在安全范围，`6.9.0` 又落回受影响区间：
+
+| 包 | 0.30.4 | 现在 | 通告要求 |
+|---|---|---|---|
+| zbus | 6.9.0 | **6.10.0** | `>=6.10.0`（或 `^5.19.2`，我们那条已经是 5.19.2） |
+
+连带 `zbus_macros` 6.11.1、`zbus_utils` 6.2.2、`zruntime` 0.3.1，并新增 `zocket`
+0.3.0。zbus 6.10.0 的 `rust-version` 是 1.89，工作区 MSRV 是 1.100，够。
+
+### 设置页三张表：行级「编辑 → 保存」
+
+- MCP / 审批规则 / 计价（设置模式）不再逐字段写盘：**查看态只读**（空值显示 —）、
+  点「编辑」进编辑态、「保存」走加载路径校验后整份写盘、「取消」回滚、关窗丢弃
+  编辑态；**同一时刻只允许一行在编辑态**，别的行的「编辑」与「添加」置灰。
+- 新增 `qcode_kernel::config::validate_config`：保存前跑 `load` 的那套校验
+  （`mcp.validate` / `sandbox.validate` / 规则 glob）——半成品 `[[mcp.servers]]` 行
+  不会再写进 `config.toml` 把整份配置读挂。
+- **MCP 改成列表**：一行一台服务器（表头：名称 / 传输 / 命令·地址 / 启用），新增
+  与编辑都走浮窗；「＋ 添加」移到标题行，末尾空行不叠加（`row_is_blank`）。
+- **传输方式显式选择**（本地 stdio / 远程 HTTP）：`url`、令牌环境变量、请求头各有
+  列，按传输只显示、只写对应那一组（删掉按 `http://` 前缀猜的 `split_target`）。
+- Provider 编辑弹框的「取消」按打开时的快照回滚（输入框、开关、下拉、模型目录），
+  不再只是关弹框。
+- MCP 列表行字号降到 12px。
+- 设计记录：`docs/design/SETTINGS-UI-V2.md` §4.5 补了修订记录。
+
+### 这批提交的修复（QC）
+
+- **门禁 8 红**：`gui.setup.spec.mcp.servers.col.target` 是 MCP 列表里「命令 / 地址」
+  那一列的表头，由 `render.rs` 手写 —— 而门禁 8 是**从数据表反查** `gui.setup.spec.*`
+  的，数据表里没有这一列（表里 `command` 与 `url` 各自独立，只有列表把两者并成一列），
+  于是它被判成孤儿。把 key 移出 `spec` 命名空间：`gui.setup.mcp.col_target`
+  （与 `gui.setup.mcp.transport.local` 那些列表专用 key 放一起），渲染处同步改。
+
+### 验证
+
+- workspace 全量：**1871** 项通过（0.30.4 时 1867）
+- `cargo clippy --workspace --all-targets -D warnings`（rustc 1.101.0）、`cargo fmt --all --check`
+- i18n 门禁（7 + 12 项）、门禁 8（`tests/spec_i18n.rs` 4 项）、CLI golden 92 项、
+  `cargo deny check` licenses / bans / sources
+
 ## 0.30.4 — 2026-12-29
 
 **补上 zbus 的安全通告（RUSTSEC-2026-0724）**，并把 v0.30.3 之后堆在 main 上的 11 个

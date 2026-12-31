@@ -1262,7 +1262,7 @@ impl SetupView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(qcode_i18n::tr("gui.setup.spec.mcp.servers.col.target")),
+                            .child(qcode_i18n::tr("gui.setup.mcp.col_target")),
                     )
                     .child(
                         div()

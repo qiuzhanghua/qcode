@@ -44,12 +44,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 一个 target 一行。之前 windows / macos 各在一行里串行编两个 target
-        # （0.25.0 那次 windows 36m、macos 28m，publish 得等最慢的那个）；
-        # 拆开之后两行并行，墙钟各减半，总 runner 分钟数不变。
+        # 一行一个 target（macOS 除外，见下）。之前 windows / macos 各在一行里串行
+        # 编两个 target（0.25.0 那次 windows 36m、macos 28m，publish 得等最慢的那
+        # 个）；拆开之后两行并行，墙钟各减半，总 runner 分钟数不变。
+        #
+        # `label` 只用来拼 artifact 名（下面 upload-artifact 的 `name:`）；`targets`
+        # 是传给 build-for-release 的参数，可以是一个也可以是两个。
         include:
           - os: ubuntu-latest
             targets: linux-amd64
+            label: linux-amd64
           # linux-arm64 **原生**编译，不交叉。ADR-0086 之后每个产物都带窗口，而 gpui
           # 在 Linux 上要 fontconfig / freetype / xkbcommon / xcb 的 `.pc` 与 `.so`；
           # 从 amd64 runner 交叉编 aarch64 就得自备一整套 aarch64 sysroot
@@ -61,21 +65,36 @@ jobs:
           # 需要 fontconfig 开发包，Linux job 四分钟就红了，一个产物都没发出去。
           - os: ubuntu-24.04-arm
             targets: linux-arm64
+            label: linux-arm64
           # GitHub 于 2026-11-02 退役了 macOS 14 镜像（actions/runner-images#15226），
           # 旧的 `macos-14` 标签现在直接解析不出 runner，job 在 0 步被 cancelled，
           # 报 "The configuration 'macos-14-arm64-us-default' is not supported"。
           # macos-26 是 arm64 镜像，也是 ci.yml 里 macos-latest 当前指向的那个；
           # 两个 darwin 目标照旧交叉编译（x86_64 用 SDK 的对应 slice）。
+          #
+          # 两个 darwin 目标**在一个 job 里串行**（0.30.3–0.30.5 的教训）：macOS
+          # arm64 runner 的容量在 2026-12 下旬一直紧张，拆成两行并行时其中一个几乎
+          # 每次都被取消 ——
+          #
+          #   failure: The job was not acquired by Runner of type hosted even after
+          #            multiple attempts
+          #   notice: Due to capacity constraints, jobs targeting macOS arm64 runners
+          #           may experience longer queue times.
+          #
+          # 「取消」不是失败通知：publish 跟着 skipped，GitHub Release 一个产物都
+          # 没有，而外面只看得出「还没发出来」。一行里串行只占一个 macOS runner，
+          # 代价是墙钟约 19m + 11.5m ≈ 31m（0.30.5 实测）。
           - os: macos-26
-            targets: darwin-arm64
-          - os: macos-26
-            targets: darwin-amd64
+            targets: darwin-arm64 darwin-amd64
+            label: darwin
           - os: windows-latest
             targets: windows-amd64
             triple: x86_64-pc-windows-msvc
+            label: windows-amd64
           - os: windows-latest
             targets: windows-arm64
             triple: aarch64-pc-windows-msvc
+            label: windows-arm64
     runs-on: ${{ matrix.os }}
     # 与 ci.yml 同理：卡住必须变成失败。v0.8.7 那次 Windows job 跑了 21 分钟后
     # 被取消，publish 跟着取消，GitHub Release 一个产物都没有——而「取消」不发送
@@ -84,8 +103,12 @@ jobs:
     #
     # 90 → 60：一年前那两次教训（v0.23.2 的 40 分钟上限被掐、0.24.1 的 90）都是
     # 「一行里串行编两个 target」造成的——gpui 0.13 之后 Windows 两目标合计 45m
-    # 上下（0.25.0 实测 36m）。现在一行一个 target，实测各约 18–20m；60 仍是 ~3 倍。
-    timeout-minutes: 60
+    # 上下（0.25.0 实测 36m）。Linux / Windows 一行一个 target，实测各约 18–20m，
+    # 60 仍是 ~3 倍。
+    #
+    # macOS 那行回到了「一行两个 target」（理由见矩阵注释），实测约 31m，60 只剩
+    # ~1.9 倍，所以整体抬到 90 —— 它只对最慢的那行生效，其余行照旧 18–20m 就结束。
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v5
 
@@ -138,11 +161,13 @@ jobs:
       # 子目录）、`merge-multiple: true` 下到 `artifacts/`、顶层必须是扁平文件
       # （`Get-ChildItem artifacts -File` 不看子目录）—— 跑通并断言了内容完整，
       # run 44299187362。所以 Windows 那段规整脚本不用改。
-      # 一行一个 target 之后 `matrix.os` 会重复（macos-26 两行、windows-latest
-      # 两行），artifact 名必须带上 target，否则 upload-artifact 直接报重名。
+      # 一行一个 target 之后 `matrix.os` 会重复（windows-latest 两行；macOS 现在
+      # 只有一行），artifact 名必须带上 target，否则 upload-artifact 直接报重名。
+      # 用 `matrix.label` 而不是 `matrix.targets`：macOS 那行有两个 target，拼进来
+      # 会带一个空格（`darwin-arm64 darwin-amd64`）。
       - uses: actions/upload-artifact@v6
         with:
-          name: dist-${{ matrix.os }}-${{ matrix.targets }}
+          name: dist-${{ matrix.os }}-${{ matrix.label }}
           path: dist/*
           if-no-files-found: error
 
