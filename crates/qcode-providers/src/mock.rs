@@ -46,12 +46,33 @@ pub struct MockProvider {
     /// When set, the first stream stops before its final `Ended` event until the
     /// paired [`MockGate`] is released.
     hold_first: Option<Arc<tokio::sync::Semaphore>>,
+    /// Answer every call with this text once the scripts run out.
+    ///
+    /// A scripted queue *is* a call sequence, and a single CLI run makes more
+    /// than one model call: the turn, plus the session-title generation that runs
+    /// beside it. With one script the two race for it — whichever asks first
+    /// takes the answer and the other is left with a bare `Ended` (a turn that
+    /// prints nothing at all). Routes that only need a readable offline reply use
+    /// [`MockProvider::text_always`], where the answer never runs out.
+    repeat: Option<String>,
 }
 
 impl MockProvider {
     /// Emit `text` in small deltas, then usage and a clean end.
     pub fn text(text: impl Into<String>) -> Self {
         Self::scripted(vec![text_script(&text.into())])
+    }
+
+    /// Answer **every** call with `text`, however many a run makes.
+    ///
+    /// For offline routes whose walkthrough should not depend on how many model
+    /// calls a run happens to make (turn + title generation): the answer never
+    /// runs out, so which call lands first stops mattering.
+    pub fn text_always(text: impl Into<String>) -> Self {
+        let text = text.into();
+        let mut provider = Self::text(text.clone());
+        provider.repeat = Some(text);
+        provider
     }
 
     /// One entry per provider call; each entry is a complete stream.
@@ -98,6 +119,7 @@ impl MockProvider {
             requests: Arc::new(Mutex::new(Vec::new())),
             calls: Arc::new(AtomicUsize::new(0)),
             hold_first: None,
+            repeat: None,
         }
     }
 
@@ -113,15 +135,13 @@ impl MockProvider {
     }
 
     fn next_script(&self) -> Script {
-        self.scripts
-            .lock()
-            .expect("mock script lock")
-            .pop_front()
-            .unwrap_or_else(|| {
-                vec![Ok(StreamEvent::Ended {
-                    stop_reason: StopReason::EndTurn,
-                })]
-            })
+        let from_queue = self.scripts.lock().expect("mock script lock").pop_front();
+        from_queue.unwrap_or_else(|| match &self.repeat {
+            Some(text) => text_script(text).into_iter().map(Ok).collect(),
+            None => vec![Ok(StreamEvent::Ended {
+                stop_reason: StopReason::EndTurn,
+            })],
+        })
     }
 }
 

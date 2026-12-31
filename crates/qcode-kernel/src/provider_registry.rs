@@ -262,7 +262,12 @@ impl ProviderRegistry {
     /// so the offline walkthroughs stay readable.
     fn mock(&self, resolved: &crate::config::Resolved) -> MockProvider {
         match resolved.name.as_str() {
-            "mock" => MockProvider::text(
+            // `text_always`, not `text`: one run makes two model calls — the
+            // turn and the session-title generation, started side by side. With
+            // a one-shot script whichever asks first takes it, so half the runs
+            // printed no answer at all (and the other half logged an extra
+            // `assistant_message`, which is what made `resume_fork` flaky).
+            "mock" => MockProvider::text_always(
                 "Hello from the mock provider. The event log and replay path are working.",
             ),
             // Offline rehearsal of the approval UI: one run_shell call (ask by

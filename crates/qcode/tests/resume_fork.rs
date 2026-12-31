@@ -64,12 +64,19 @@ fn headless_resume_appends_to_the_same_session() {
     );
 
     let events = events(dir.path(), &id);
-    assert_eq!(events.len(), 10, "task config + first turn + second turn");
+    // 固定 11 条：会话头 2 条 + 标题 1 条 + 每轮 4 条（turn_started / user_message /
+    // assistant_message / turn_ended）。标题那条落在第一轮之后，所以末条是第 2 轮的
+    // turn_ended。
+    assert_eq!(
+        events.len(),
+        11,
+        "task config + first turn + title + second turn"
+    );
     assert_eq!(events[0]["type"], "session_started");
     assert_eq!(events[1]["type"], "task_configured");
-    assert_eq!(events[9]["type"], "turn_ended");
-    assert_eq!(events[9]["turn"], 2);
-    assert_eq!(events[9]["data"]["status"], "completed");
+    assert_eq!(events[10]["type"], "turn_ended");
+    assert_eq!(events[10]["turn"], 2);
+    assert_eq!(events[10]["data"]["status"], "completed");
 
     let sessions = std::fs::read_dir(dir.path().join("sessions"))
         .expect("sessions dir")
@@ -106,7 +113,11 @@ fn fork_copies_a_prefix_and_can_be_resumed() {
             .collect::<Vec<_>>(),
         vec![Some(1), Some(2), Some(3)]
     );
-    assert_eq!(events(dir.path(), &source).len(), 6, "source untouched");
+    // 7 条 = 会话头 2 + 第一轮 4 + 标题 1。标题那一条来自与回合并行的第二次模型
+    // 调用：`--provider mock` 走 `text_always`，两次调用都拿得到答复，所以这条数
+    // 不再取决于谁先问到（0.30.5 的 CI 就红在这里：回合先拿到时多一条
+    // assistant_message，源会话成了 7 条）。
+    assert_eq!(events(dir.path(), &source).len(), 7, "source untouched");
 
     let resumed = qc(
         dir.path(),
@@ -127,7 +138,9 @@ fn fork_copies_a_prefix_and_can_be_resumed() {
     );
 
     let grown = events(dir.path(), &fork);
-    assert_eq!(grown.len(), 7, "3 copied + 4 new turn events");
+    // 3 条复制 + 4 条新回合 + 1 条标题（分叉只带走了前 3 条，标题还没落盘，所以
+    // 续跑这一轮会自己生成一条）。
+    assert_eq!(grown.len(), 8, "3 copied + 4 new turn events + 1 title");
     assert_eq!(grown.last().expect("last")["turn"], 2);
-    assert_eq!(events(dir.path(), &source).len(), 6);
+    assert_eq!(events(dir.path(), &source).len(), 7);
 }
