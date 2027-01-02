@@ -1,5 +1,74 @@
 # Changelog
 
+## 0.30.7 — 2027-01-02
+
+**gpui-kit 升到 1.2.0**（自身 src 与 1.1.0 一字不差，是 gpui-base / gpui-component /
+gpui-fast 的版本推进），并修掉通告库当天新发的两条：**zbus 的服务端死锁**
+（RUSTSEC-2026-0752）与 **zgvariant 的反序列化爆内存 / 爆栈**（RUSTSEC-2026-0751）。
+协议零变更：`EVENT_SCHEMA_VERSION` 仍是 16，`CONFIG_VERSION` 仍是 2。
+
+### 为什么是 patch
+
+- 两条通告都是同一个依赖的版本抬升（同一个 API、同一种行为，只是不再落在受影响区间）；
+- gpui-kit 1.2.0 没有移除我们用到的任何 API，也没有新能力落到配置格式或日志形状。
+
+### 依赖：gpui-kit 1.1.0 → 1.2.0
+
+`gpui-kit` 自身的 `src` 与 1.1.0 **完全一致** —— 这次是版本推进：`gpui-base`、
+`gpui-component`、`gpui-component-macros`、`gpui-kit-assets` 1.1.0 → 1.2.0，
+`gpui-fast*` 全家 0.1.24 → 0.1.25，lock 里还少了一个 `ordered-float`。公开 API 只少
+两处，我们都不碰（gpui-base 一处 `pub fn new` 换签名、gpui-component 内部
+`DialogId` 不再导出）。声明同步：`gpui-kit = "1.2.0"`、`gpui-component = "1.2.0"`。
+
+### vendor/zed-xim-ctext：复核后仍需保留
+
+升级没有动到中文输入法那条链：
+
+```
+gpui-kit 1.2.0 → gpui_platform =0.3.0 → gpui_platform_linux 0.3.0
+                → zed-xim =0.3.0 → zed-xim-ctext =0.3.0   （= vendor 那份）
+```
+
+- crates.io 的 `zed-xim-ctext` **仍然只有那个裁剪版 0.3.0**（完整的 0.5.1 解码器只在
+  `xim-ctext` 名下），ADR-0051 那两个 `Err` 契约点没人修；
+- 我们没开 `gpui-fast` 特性，未打补丁的 `xim-ctext` 不在树里；
+- CI 的 `zed-xim-ctext patch is in effect` 在新 lock 下依旧 success。
+
+结论写进了 `[patch.crates-io]` 的注释（含复核日期与版本），下次不必重新推一遍。
+
+### 通告：RUSTSEC-2026-0752（zbus 服务端接口树死锁）
+
+zbus 的服务端在等某接口时锁着对象树；期间有方法注册 / 注销对象就会互相死等，服务
+从此答不上话，只能重启。要求 `^5.19.3` **或** `>=6.12.0` —— 而 0.30.6 的两条
+（5.19.2 与 6.10.0）**都**落在受影响区间：
+
+| 包 | 0.30.6 | 现在 | 通告要求 |
+|---|---|---|---|
+| zbus（5.x 链） | 5.19.2 | **5.19.3** | `^5.19.3` |
+| zbus（6.x 链） | 6.10.0 | **6.12.0** | `>=6.12.0` |
+
+连带 `zbus_macros` 5.19.3 / 6.12.0、`zbus_utils` 6.3.0、`zoter` 0.3.1，并少了
+`zocket` 0.2.1。
+
+### 通告：RUSTSEC-2026-0751（zgvariant 反序列化）
+
+`zgvariant` 2.0.0 反序列化时每个容器都存一份签名，于是 10 kB 的嵌套数据能占 200 MB；
+深度嵌套的 maybe 或字符串里的转义还会爆栈、某些转换直接 panic。要求 `>=2.1.0`。
+它在 `oo7 0.7.3`（`zgvariant ^2.0`）→ `gpui_platform_linux 0.3.0` 那条链上：
+
+| 包 | 0.30.6 | 现在 | 通告要求 |
+|---|---|---|---|
+| zgvariant | 2.0.0 | **2.1.0** | `>=2.1.0` |
+
+连带 `zgvariant_derive` 2.1.0。
+
+### 验证
+
+- `cargo deny check` 四项（licenses / bans / sources / advisories）全过
+- workspace 全量：**1877** 项通过（与 0.30.6 持平）
+- `cargo clippy --workspace --all-targets -- -D warnings`、`cargo fmt --all --check`
+- CI（`e80c7f2`）：6 个 job 全绿，含 Linux 上的 `zed-xim-ctext patch is in effect`
+
 ## 0.30.6 — 2026-12-31
 
 **两处真 bug**：Windows 上 `canonicalize()` 的 `\\?\` 前缀被原样印进技能 / MCP 的
