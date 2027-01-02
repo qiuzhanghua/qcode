@@ -49,6 +49,10 @@ members = [
 # 0.1.24 之后才改到 zed-xim 0.3.0。ci.yml 的 xim 检查因此两头都守：vendor 必须
 # 在树里，且 `xim-ctext` 不在（2026-12-21，见 ADR-0051 注记）。
 #
+# 2026-12-31 在 gpui-kit 1.2.0 / gpui-fast-linux 0.1.25 上复核过：`gpui_platform`
+# 仍钉 0.3.0，`gpui_platform_linux 0.3.0` 仍要 `zed-xim =0.3.0`，而 crates.io 的
+# `zed-xim-ctext` 仍然只有那个裁剪版 0.3.0 —— 所以这份 vendor 还得留着。
+#
 # It says `version = "0.3.0"` because zed-xim requires `=0.3.0` and cargo
 # silently ignores a patch outside the requirement — the build would succeed and
 # the Chinese-IME crash would come back. See ADR-0051's 2026-12-21 note.

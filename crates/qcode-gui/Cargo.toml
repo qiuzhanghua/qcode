@@ -29,7 +29,10 @@ qcode-terminal = { version = "0.30.0", path = "../qcode-terminal" }
 # 1.0 起 `gpui_kit::*` re-export 官方 `gpui` crate 族（替代 gpui-pre），Windows 后端换成
 # gpui_platform_windows；0.3.16 的两个 fork 补丁（IsWindow 守卫 / HLSL 门控）上游已修，
 # vendor 无需恢复（见 workspace Cargo.toml 注释）。
-gpui-kit = "1.0.0"
+# 1.2.0 的 gpui-kit 自身 src 与 1.1.0 一字不差（只是 gpui-base / gpui-component 1.2.0、
+# gpui-fast 0.1.25 的版本推进），`gpui_platform` 仍钉 0.3.0 —— 所以 XIM 那条
+# `zed-xim 0.3.0 -> zed-xim-ctext 0.3.0` 的链子没变，vendor/zed-xim-ctext 照旧需要。
+gpui-kit = "1.2.0"
 qcode-image = { version = "0.30.0", path = "../qcode-image" }
 base64.workspace = true
 tokio = { workspace = true, features = ["sync", "rt", "time", "net"] }
@@ -78,7 +81,7 @@ tempfile.workspace = true
 # 只为证明「一次 set_locale 同时翻转框架文案」（ADR-0105 §2 的核心主张，也是
 # §1 那个剪贴板 bug 的验收）。已在依赖树里（gpui-kit 的 `component` 特性），
 # 这里只是把边显式化，不新增 crate。
-gpui-component = "1.0.0"
+gpui-component = "1.2.0"
 # Not a duplicate of the [dependencies] entry above: an integration test only
 # sees its own declared deps, and `tests/backend.rs` spawns a real flooding
 # terminal to prove it cannot starve the scheduler's beat (ADR-0062).
